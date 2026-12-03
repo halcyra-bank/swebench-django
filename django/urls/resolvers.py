@@ -31,9 +31,19 @@ from .utils import get_callable
 
 class ResolverMatch:
     def __init__(self, func, args, kwargs, url_name=None, app_names=None, namespaces=None, route=None, tried=None):
-        self.func = func
-        self.args = args
-        self.kwargs = kwargs
+        # Handle functools.partial objects by unwrapping them
+        if isinstance(func, functools.partial):
+            # Extract the underlying function and merge args/kwargs
+            self.func = func.func
+            # Merge partial's args with the provided args
+            self.args = func.args + args
+            # Merge partial's kwargs with the provided kwargs (provided kwargs take precedence)
+            self.kwargs = dict(func.keywords, **kwargs)
+        else:
+            self.func = func
+            self.args = args
+            self.kwargs = kwargs
+
         self.url_name = url_name
         self.route = route
         self.tried = tried
@@ -45,12 +55,12 @@ class ResolverMatch:
         self.namespaces = [x for x in namespaces if x] if namespaces else []
         self.namespace = ':'.join(self.namespaces)
 
-        if not hasattr(func, '__name__'):
+        if not hasattr(self.func, '__name__'):
             # A class-based view
-            self._func_path = func.__class__.__module__ + '.' + func.__class__.__name__
+            self._func_path = self.func.__class__.__module__ + '.' + self.func.__class__.__name__
         else:
             # A function-based view
-            self._func_path = func.__module__ + '.' + func.__name__
+            self._func_path = self.func.__module__ + '.' + self.func.__name__
 
         view_path = url_name or self._func_path
         self.view_name = ':'.join(self.namespaces + [view_path])
