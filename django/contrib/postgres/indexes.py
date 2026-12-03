@@ -1,8 +1,6 @@
-from functools import cached_property
-
+from django.db import NotSupportedError
 from django.db.models import Func, Index
-
-from .utils import CheckPostgresInstalledMixin
+from django.utils.functional import cached_property
 
 __all__ = [
     "BloomIndex",
@@ -15,7 +13,7 @@ __all__ = [
 ]
 
 
-class PostgresIndex(CheckPostgresInstalledMixin, Index):
+class PostgresIndex(Index):
     @cached_property
     def max_name_length(self):
         # Allow an index name longer than 30 characters when the suffix is
@@ -27,7 +25,7 @@ class PostgresIndex(CheckPostgresInstalledMixin, Index):
     def create_sql(self, model, schema_editor, using="", **kwargs):
         self.check_supported(schema_editor)
         statement = super().create_sql(
-            model, schema_editor, using=" USING %s" % (using or self.suffix), **kwargs
+            model, schema_editor, using=" USING %s" % self.suffix, **kwargs
         )
         with_params = self.get_with_params()
         if with_params:
@@ -119,27 +117,20 @@ class BrinIndex(PostgresIndex):
 class BTreeIndex(PostgresIndex):
     suffix = "btree"
 
-    def __init__(self, *expressions, fillfactor=None, deduplicate_items=None, **kwargs):
+    def __init__(self, *expressions, fillfactor=None, **kwargs):
         self.fillfactor = fillfactor
-        self.deduplicate_items = deduplicate_items
         super().__init__(*expressions, **kwargs)
 
     def deconstruct(self):
         path, args, kwargs = super().deconstruct()
         if self.fillfactor is not None:
             kwargs["fillfactor"] = self.fillfactor
-        if self.deduplicate_items is not None:
-            kwargs["deduplicate_items"] = self.deduplicate_items
         return path, args, kwargs
 
     def get_with_params(self):
         with_params = []
         if self.fillfactor is not None:
             with_params.append("fillfactor = %d" % self.fillfactor)
-        if self.deduplicate_items is not None:
-            with_params.append(
-                "deduplicate_items = %s" % ("on" if self.deduplicate_items else "off")
-            )
         return with_params
 
 
@@ -196,6 +187,13 @@ class GistIndex(PostgresIndex):
             with_params.append("fillfactor = %d" % self.fillfactor)
         return with_params
 
+    def check_supported(self, schema_editor):
+        if (
+            self.include
+            and not schema_editor.connection.features.supports_covering_gist_indexes
+        ):
+            raise NotSupportedError("Covering GiST indexes require PostgreSQL 12+.")
+
 
 class HashIndex(PostgresIndex):
     suffix = "hash"
@@ -236,10 +234,16 @@ class SpGistIndex(PostgresIndex):
             with_params.append("fillfactor = %d" % self.fillfactor)
         return with_params
 
+    def check_supported(self, schema_editor):
+        if (
+            self.include
+            and not schema_editor.connection.features.supports_covering_spgist_indexes
+        ):
+            raise NotSupportedError("Covering SP-GiST indexes require PostgreSQL 14+.")
+
 
 class OpClass(Func):
     template = "%(expressions)s %(name)s"
-    constraint_validation_compatible = False
 
     def __init__(self, expression, name):
         super().__init__(expression, name=name)

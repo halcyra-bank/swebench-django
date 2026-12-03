@@ -6,14 +6,12 @@ themselves do not have to (and could be backed by things other than SQL
 databases). The abstraction barrier only works one way: this module has to know
 all about the internals of models in order to get the information it needs.
 """
-
 import copy
 import difflib
 import functools
 import sys
-import warnings
 from collections import Counter, namedtuple
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from itertools import chain, count, product
 from string import ascii_uppercase
 
@@ -24,16 +22,14 @@ from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import (
     BaseExpression,
     Col,
-    ColPairs,
     Exists,
     F,
     OuterRef,
-    RawSQL,
     Ref,
     ResolvedOuterRef,
-    Value,
 )
 from django.db.models.fields import Field
+from django.db.models.fields.related_lookups import MultiColSource
 from django.db.models.lookups import Lookup
 from django.db.models.query_utils import (
     Q,
@@ -42,35 +38,14 @@ from django.db.models.query_utils import (
 )
 from django.db.models.sql.constants import INNER, LOUTER, ORDER_DIR, SINGLE
 from django.db.models.sql.datastructures import BaseTable, Empty, Join, MultiJoin
-from django.db.models.sql.where import AND, OR, XOR, ExtraWhere, NothingNode, WhereNode
-from django.utils.deprecation import RemovedInDjango2028Warning
-from django.utils.regex_helper import _lazy_re_compile
+from django.db.models.sql.where import AND, OR, ExtraWhere, NothingNode, WhereNode
+from django.utils.functional import cached_property
 from django.utils.tree import Node
-from django.utils.warnings import django_file_prefixes
 
 __all__ = ["Query", "RawQuery"]
 
-# RemovedInDjango2028Warning: When the deprecation ends, replace with:
-# Quotation marks ('"`[]), whitespace characters, control characters,
-# semicolons, percent signs, hashes, or inline SQL comments are
-# forbidden in column aliases.
-# FORBIDDEN_ALIAS_PATTERN = _lazy_re_compile(
-#   r"['`\"\]\[;\s\x00-\x1F\x7F-\x9F]|%|#|--|/\*|\*/"
-# )
-# Quotation marks ('"`[]), whitespace characters, control characters,
-# semicolons, hashes, or inline SQL comments are forbidden in column aliases.
-FORBIDDEN_ALIAS_PATTERN = _lazy_re_compile(
-    r"['`\"\]\[;\s\x00-\x1F\x7F-\x9F]|#|--|/\*|\*/"
-)
-
-# Inspired from
-# https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-IDENTIFIERS
-EXPLAIN_OPTIONS_PATTERN = _lazy_re_compile(r"[\w-]+")
-
 
 def get_field_names_from_opts(opts):
-    if opts is None:
-        return set()
     return set(
         chain.from_iterable(
             (f.name, f.attname) if f.concrete else (f.name,) for f in opts.get_fields()
@@ -78,72 +53,12 @@ def get_field_names_from_opts(opts):
     )
 
 
-def get_paths_from_expression(expr):
-    if isinstance(expr, F):
-        yield expr.name
-    elif hasattr(expr, "flatten"):
-        for child in expr.flatten():
-            if isinstance(child, F):
-                yield child.name
-            elif isinstance(child, Q):
-                yield from get_children_from_q(child)
-
-
 def get_children_from_q(q):
     for child in q.children:
         if isinstance(child, Node):
             yield from get_children_from_q(child)
-        elif isinstance(child, tuple):
-            lhs, rhs = child
-            yield lhs
-            if hasattr(rhs, "resolve_expression"):
-                yield from get_paths_from_expression(rhs)
-        elif hasattr(child, "resolve_expression"):
-            yield from get_paths_from_expression(child)
-
-
-def get_child_with_renamed_prefix(prefix, replacement, child):
-    from django.db.models.query import QuerySet
-
-    if isinstance(child, Node):
-        return rename_prefix_from_q(prefix, replacement, child)
-    if isinstance(child, tuple):
-        lhs, rhs = child
-        if lhs.startswith(prefix + LOOKUP_SEP):
-            lhs = lhs.replace(prefix, replacement, 1)
-        if not isinstance(rhs, F) and hasattr(rhs, "resolve_expression"):
-            rhs = get_child_with_renamed_prefix(prefix, replacement, rhs)
-        return lhs, rhs
-
-    if isinstance(child, F):
-        child = child.copy()
-        if child.name.startswith(prefix + LOOKUP_SEP):
-            child.name = child.name.replace(prefix, replacement, 1)
-    elif isinstance(child, QuerySet):
-        # QuerySet may contain OuterRef() references which cannot work properly
-        # without repointing to the filtered annotation and will spawn a
-        # different JOIN. Always raise ValueError instead of providing partial
-        # support in other cases.
-        raise ValueError(
-            "Passing a QuerySet within a FilteredRelation is not supported."
-        )
-    elif hasattr(child, "resolve_expression"):
-        child = child.copy()
-        child.set_source_expressions(
-            [
-                get_child_with_renamed_prefix(prefix, replacement, grand_child)
-                for grand_child in child.get_source_expressions()
-            ]
-        )
-    return child
-
-
-def rename_prefix_from_q(prefix, replacement, q):
-    return Q.create(
-        [get_child_with_renamed_prefix(prefix, replacement, c) for c in q.children],
-        q.connector,
-        q.negated,
-    )
+        else:
+            yield child
 
 
 JoinInfo = namedtuple(
@@ -246,7 +161,6 @@ class Query(BaseExpression):
 
     filter_is_sticky = False
     subquery = False
-    contains_subquery = False
 
     # SQL-related attributes.
     # Select and related select clauses are expressions to use in the SELECT
@@ -277,7 +191,6 @@ class Query(BaseExpression):
     # Holds the selects defined by a call to values() or values_list()
     # excluding annotation_select and extra_select.
     values_select = ()
-    selected = None
 
     # SQL annotation-related attributes.
     annotation_select_mask = None
@@ -313,9 +226,10 @@ class Query(BaseExpression):
         self.alias_map = {}
         # Whether to provide alias to columns during reference resolving.
         self.alias_cols = alias_cols
-        # Sometimes the query contains references to aliases in outer queries
-        # (as a result of split_exclude). Correct alias quoting needs to know
-        # these aliases too. Map external tables to whether they are aliased.
+        # Sometimes the query contains references to aliases in outer queries (as
+        # a result of split_exclude). Correct alias quoting needs to know these
+        # aliases too.
+        # Map external tables to whether they are aliased.
         self.external_aliases = {}
         self.table_map = {}  # Maps table names to list of aliases.
         self.used_aliases = set()
@@ -337,7 +251,13 @@ class Query(BaseExpression):
         elif len(self.annotation_select) == 1:
             return next(iter(self.annotation_select.values())).output_field
 
-    @functools.cached_property
+    @property
+    def has_select_fields(self):
+        return bool(
+            self.select or self.annotation_select_mask or self.extra_select_mask
+        )
+
+    @cached_property
     def base_table(self):
         for alias in self.alias_map:
             return alias
@@ -381,13 +301,12 @@ class Query(BaseExpression):
         processing. Normally, this is self.model._meta, but it can be changed
         by subclasses.
         """
-        if self.model:
-            return self.model._meta
+        return self.model._meta
 
     def clone(self):
         """
         Return a copy of the current Query. A lightweight alternative to
-        deepcopy().
+        to deepcopy().
         """
         obj = Empty()
         obj.__class__ = self.__class__
@@ -402,8 +321,6 @@ class Query(BaseExpression):
         obj.annotations = self.annotations.copy()
         if self.annotation_select_mask is not None:
             obj.annotation_select_mask = self.annotation_select_mask.copy()
-        if self.selected is not None:
-            obj.selected = self.selected.copy()
         if self.combined_queries:
             obj.combined_queries = tuple(
                 [query.clone() for query in self.combined_queries]
@@ -456,64 +373,77 @@ class Query(BaseExpression):
             alias = None
         return target.get_col(alias, field)
 
-    def get_aggregation(self, using, aggregate_exprs):
+    def rewrite_cols(self, annotation, col_cnt):
+        # We must make sure the inner query has the referred columns in it.
+        # If we are aggregating over an annotation, then Django uses Ref()
+        # instances to note this. However, if we are annotating over a column
+        # of a related model, then it might be that column isn't part of the
+        # SELECT clause of the inner query, and we must manually make sure
+        # the column is selected. An example case is:
+        #    .aggregate(Sum('author__awards'))
+        # Resolving this expression results in a join to author, but there
+        # is no guarantee the awards column of author is in the select clause
+        # of the query. Thus we must manually add the column to the inner
+        # query.
+        orig_exprs = annotation.get_source_expressions()
+        new_exprs = []
+        for expr in orig_exprs:
+            # FIXME: These conditions are fairly arbitrary. Identify a better
+            # method of having expressions decide which code path they should
+            # take.
+            if isinstance(expr, Ref):
+                # Its already a Ref to subquery (see resolve_ref() for
+                # details)
+                new_exprs.append(expr)
+            elif isinstance(expr, (WhereNode, Lookup)):
+                # Decompose the subexpressions further. The code here is
+                # copied from the else clause, but this condition must appear
+                # before the contains_aggregate/is_summary condition below.
+                new_expr, col_cnt = self.rewrite_cols(expr, col_cnt)
+                new_exprs.append(new_expr)
+            else:
+                # Reuse aliases of expressions already selected in subquery.
+                for col_alias, selected_annotation in self.annotation_select.items():
+                    if selected_annotation is expr:
+                        new_expr = Ref(col_alias, expr)
+                        break
+                else:
+                    # An expression that is not selected the subquery.
+                    if isinstance(expr, Col) or (
+                        expr.contains_aggregate and not expr.is_summary
+                    ):
+                        # Reference column or another aggregate. Select it
+                        # under a non-conflicting alias.
+                        col_cnt += 1
+                        col_alias = "__col%d" % col_cnt
+                        self.annotations[col_alias] = expr
+                        self.append_annotation_mask([col_alias])
+                        new_expr = Ref(col_alias, expr)
+                    else:
+                        # Some other expression not referencing database values
+                        # directly. Its subexpression might contain Cols.
+                        new_expr, col_cnt = self.rewrite_cols(expr, col_cnt)
+                new_exprs.append(new_expr)
+        annotation.set_source_expressions(new_exprs)
+        return annotation, col_cnt
+
+    def get_aggregation(self, using, added_aggregate_names):
         """
         Return the dictionary with the values of the existing aggregations.
         """
-        if not aggregate_exprs:
+        if not self.annotation_select:
             return {}
-        # Store annotation mask prior to temporarily adding aggregations for
-        # resolving purpose to facilitate their subsequent removal.
-        refs_subquery = False
-        refs_window = False
-        replacements = {}
-        annotation_select_mask = self.annotation_select_mask
-        for alias, aggregate_expr in aggregate_exprs.items():
-            self.check_alias(alias)
-            aggregate = aggregate_expr.resolve_expression(
-                self, allow_joins=True, reuse=None, summarize=True
-            )
-            if not aggregate.contains_aggregate:
-                raise TypeError("%s is not an aggregate expression" % alias)
-            # Temporarily add aggregate to annotations to allow remaining
-            # members of `aggregates` to resolve against each others.
-            self.append_annotation_mask([alias])
-            aggregate_refs = aggregate.get_refs()
-            refs_subquery |= any(
-                getattr(self.annotations[ref], "contains_subquery", False)
-                for ref in aggregate_refs
-            )
-            refs_window |= any(
-                getattr(self.annotations[ref], "contains_over_clause", True)
-                for ref in aggregate_refs
-            )
-            aggregate = aggregate.replace_expressions(replacements)
-            self.annotations[alias] = aggregate
-            replacements[Ref(alias, aggregate)] = aggregate
-        # Stash resolved aggregates now that they have been allowed to resolve
-        # against each other.
-        aggregates = {alias: self.annotations.pop(alias) for alias in aggregate_exprs}
-        self.set_annotation_mask(annotation_select_mask)
-        # Existing usage of aggregation can be determined by the presence of
-        # selected aggregates but also by filters against aliased aggregates.
-        _, having, qualify = self.where.split_having_qualify()
-        has_existing_aggregation = (
-            any(
-                getattr(annotation, "contains_aggregate", True)
-                for annotation in self.annotations.values()
-            )
-            or having
-        )
-        set_returning_annotations = {
-            alias
-            for alias, annotation in self.annotation_select.items()
-            if getattr(annotation, "set_returning", False)
-        }
+        existing_annotations = [
+            annotation
+            for alias, annotation in self.annotations.items()
+            if alias not in added_aggregate_names
+        ]
         # Decide if we need to use a subquery.
         #
-        # Existing aggregations would cause incorrect results as
-        # get_aggregation() must produce just one result and thus must not use
-        # GROUP BY.
+        # Existing annotations would cause incorrect results as get_aggregation()
+        # must produce just one result and thus must not use GROUP BY. But we
+        # aren't smart enough to remove the existing annotations from the
+        # query, so those would force us to use GROUP BY.
         #
         # If the query has limit or distinct, or uses set operations, then
         # those operations must be done in a subquery so that the query
@@ -522,13 +452,9 @@ class Query(BaseExpression):
         if (
             isinstance(self.group_by, tuple)
             or self.is_sliced
-            or has_existing_aggregation
-            or refs_subquery
-            or refs_window
-            or qualify
+            or existing_annotations
             or self.distinct
             or self.combinator
-            or set_returning_annotations
         ):
             from django.db.models.sql.subqueries import AggregateQuery
 
@@ -541,91 +467,56 @@ class Query(BaseExpression):
             # Queries with distinct_fields need ordering and when a limit is
             # applied we must take the slice from the ordered query. Otherwise
             # no need for ordering.
-            if inner_query.orderby_issubset_groupby:
-                inner_query.clear_ordering(force=False)
+            inner_query.clear_ordering(force=False)
             if not inner_query.distinct:
                 # If the inner query uses default select and it has some
                 # aggregate annotations, then we must make sure the inner
                 # query is grouped by the main model's primary key. However,
                 # clearing the select clause can alter results if distinct is
                 # used.
-                if inner_query.default_cols and has_existing_aggregation:
+                has_existing_aggregate_annotations = any(
+                    annotation
+                    for annotation in existing_annotations
+                    if getattr(annotation, "contains_aggregate", True)
+                )
+                if inner_query.default_cols and has_existing_aggregate_annotations:
                     inner_query.group_by = (
                         self.model._meta.pk.get_col(inner_query.get_initial_alias()),
                     )
                 inner_query.default_cols = False
-                if not qualify and not self.combinator:
-                    # Mask existing annotations that are not referenced by
-                    # aggregates to be pushed to the outer query unless
-                    # filtering against window functions or if the query is
-                    # combined as both would require complex realiasing logic.
-                    annotation_mask = set()
-                    if isinstance(self.group_by, tuple):
-                        for expr in self.group_by:
-                            annotation_mask |= expr.get_refs()
-                    for aggregate in aggregates.values():
-                        annotation_mask |= aggregate.get_refs()
-                    # Avoid eliding expressions that might have an incidence on
-                    # the implicit grouping logic.
-                    for annotation_alias, annotation in self.annotation_select.items():
-                        if annotation.get_group_by_cols():
-                            annotation_mask.add(annotation_alias)
-                    inner_query.set_annotation_mask(annotation_mask)
-                    # Annotations that possibly return multiple rows cannot
-                    # be masked as they might have an incidence on the query.
-                    annotation_mask |= set_returning_annotations
 
-            # Add aggregates to the outer AggregateQuery. This requires making
-            # sure all columns referenced by the aggregates are selected in the
-            # inner query. It is achieved by retrieving all column references
-            # by the aggregates, explicitly selecting them in the inner query,
-            # and making sure the aggregates are repointed to them.
-            col_refs = {}
-            for alias, aggregate in aggregates.items():
-                replacements = {}
-                for col in self._gen_cols([aggregate], resolve_refs=False):
-                    if not (col_ref := col_refs.get(col)):
-                        index = len(col_refs) + 1
-                        col_alias = f"__col{index}"
-                        col_ref = Ref(col_alias, col)
-                        col_refs[col] = col_ref
-                        inner_query.add_annotation(col, col_alias)
-                    replacements[col] = col_ref
-                outer_query.annotations[alias] = aggregate.replace_expressions(
-                    replacements
-                )
+            relabels = {t: "subquery" for t in inner_query.alias_map}
+            relabels[None] = "subquery"
+            # Remove any aggregates marked for reduction from the subquery
+            # and move them to the outer AggregateQuery.
+            col_cnt = 0
+            for alias, expression in list(inner_query.annotation_select.items()):
+                annotation_select_mask = inner_query.annotation_select_mask
+                if expression.is_summary:
+                    expression, col_cnt = inner_query.rewrite_cols(expression, col_cnt)
+                    outer_query.annotations[alias] = expression.relabeled_clone(
+                        relabels
+                    )
+                    del inner_query.annotations[alias]
+                    annotation_select_mask.remove(alias)
+                # Make sure the annotation_select wont use cached results.
+                inner_query.set_annotation_mask(inner_query.annotation_select_mask)
             if (
                 inner_query.select == ()
                 and not inner_query.default_cols
                 and not inner_query.annotation_select_mask
             ):
                 # In case of Model.objects[0:3].count(), there would be no
-                # field selected in the inner query, yet we must use a
-                # subquery. So, make sure at least one field is selected.
+                # field selected in the inner query, yet we must use a subquery.
+                # So, make sure at least one field is selected.
                 inner_query.select = (
                     self.model._meta.pk.get_col(inner_query.get_initial_alias()),
                 )
         else:
             outer_query = self
             self.select = ()
-            self.selected = None
             self.default_cols = False
             self.extra = {}
-            if self.annotations:
-                # Inline reference to existing annotations and mask them as
-                # they are unnecessary given only the summarized aggregations
-                # are requested.
-                replacements = {
-                    Ref(alias, annotation): annotation
-                    for alias, annotation in self.annotations.items()
-                }
-                self.annotations = {
-                    alias: aggregate.replace_expressions(replacements)
-                    for alias, aggregate in aggregates.items()
-                }
-            else:
-                self.annotations = aggregates
-            self.set_annotation_mask(aggregates)
 
         empty_set_result = [
             expression.empty_result_set_value
@@ -640,13 +531,9 @@ class Query(BaseExpression):
         result = compiler.execute_sql(SINGLE)
         if result is None:
             result = empty_set_result
-        else:
-            cols = outer_query.annotation_select.values()
-            converters = compiler.get_converters(cols)
-            rows = compiler.apply_converters((result,), converters)
-            if compiler.has_composite_fields(cols):
-                rows = compiler.composite_fields_to_tuples(rows, cols)
-            result = next(rows)
+
+        converters = compiler.get_converters(outer_query.annotation_select.values())
+        result = next(compiler.apply_converters((result,), converters))
 
         return dict(zip(outer_query.annotation_select, result))
 
@@ -655,14 +542,15 @@ class Query(BaseExpression):
         Perform a COUNT() query using the current filter constraints.
         """
         obj = self.clone()
-        return obj.get_aggregation(using, {"__count": Count("*")})["__count"]
+        obj.add_annotation(Count("*"), alias="__count", is_summary=True)
+        return obj.get_aggregation(using, ["__count"])["__count"]
 
     def has_filters(self):
         return self.where
 
-    def exists(self, limit=True):
+    def exists(self, using, limit=True):
         q = self.clone()
-        if not (q.distinct and q.is_sliced):
+        if not q.distinct:
             if q.group_by is True:
                 q.add_fields(
                     (f.attname for f in self.model._meta.concrete_fields), False
@@ -672,29 +560,27 @@ class Query(BaseExpression):
                 q.set_group_by(allow_aliases=False)
             q.clear_select_clause()
         if q.combined_queries and q.combinator == "union":
+            limit_combined = connections[
+                using
+            ].features.supports_slicing_ordering_in_compound
             q.combined_queries = tuple(
-                combined_query.exists(limit=False)
+                combined_query.exists(using, limit=limit_combined)
                 for combined_query in q.combined_queries
             )
         q.clear_ordering(force=True)
-        if limit is True:
+        if limit:
             q.set_limits(high=1)
-        q.add_annotation(Value(1), "a")
+        q.add_extra({"a": 1}, None, None, None, None, None)
+        q.set_extra_mask(["a"])
         return q
 
     def has_results(self, using):
-        q = self.exists()
+        q = self.exists(using)
         compiler = q.get_compiler(using=using)
         return compiler.has_results()
 
     def explain(self, using, format=None, **options):
         q = self.clone()
-        for option_name in options:
-            if (
-                not EXPLAIN_OPTIONS_PATTERN.fullmatch(option_name)
-                or "--" in option_name
-            ):
-                raise ValueError(f"Invalid option name: {option_name!r}.")
         q.explain_info = ExplainInfo(format, options)
         compiler = q.get_compiler(using=using)
         return "\n".join(compiler.explain_query())
@@ -724,7 +610,6 @@ class Query(BaseExpression):
         # except if the alias is the base table since it must be present in the
         # query on both sides.
         initial_alias = self.get_initial_alias()
-        rhs = rhs.clone()
         rhs.bump_prefix(self, exclude={initial_alias})
 
         # Work out how to relabel the rhs aliases, if necessary.
@@ -815,68 +700,7 @@ class Query(BaseExpression):
         self.order_by = rhs.order_by or self.order_by
         self.extra_order_by = rhs.extra_order_by or self.extra_order_by
 
-    def _get_defer_select_mask(self, opts, mask, select_mask=None):
-        if select_mask is None:
-            select_mask = {}
-        select_mask[opts.pk] = {}
-        # All concrete fields and related objects that are not part of the
-        # defer mask must be included. If a relational field is encountered it
-        # gets added to the mask for it be considered if `select_related` and
-        # the cycle continues by recursively calling this function.
-        for field in opts.concrete_fields + opts.related_objects:
-            field_mask = mask.pop(field.name, None)
-            field_att_mask = None
-            if field_attname := getattr(field, "attname", None):
-                field_att_mask = mask.pop(field_attname, None)
-            if field_mask is None and field_att_mask is None:
-                select_mask.setdefault(field, {})
-            elif field_mask:
-                if not field.is_relation:
-                    raise FieldError(next(iter(field_mask)))
-                # Virtual fields such as many-to-many and generic foreign keys
-                # cannot be effectively deferred. Historically, they were
-                # allowed to be passed to QuerySet.defer(). Ignore such field
-                # references until a layer of validation at mask alteration
-                # time is eventually implemented.
-                if field.many_to_many:
-                    continue
-                field_select_mask = select_mask.setdefault(field, {})
-                related_model = field.related_model._meta.concrete_model
-                self._get_defer_select_mask(
-                    related_model._meta, field_mask, field_select_mask
-                )
-        # Remaining defer entries must be references to filtered relations
-        # otherwise they are surfaced as missing field errors.
-        for field_name, field_mask in mask.items():
-            if filtered_relation := self._filtered_relations.get(field_name):
-                relation = opts.get_field(filtered_relation.relation_name)
-                field_select_mask = select_mask.setdefault((field_name, relation), {})
-                related_model = relation.related_model._meta.concrete_model
-                self._get_defer_select_mask(
-                    related_model._meta, field_mask, field_select_mask
-                )
-            else:
-                opts.get_field(field_name)
-        return select_mask
-
-    def _get_only_select_mask(self, opts, mask, select_mask=None):
-        if select_mask is None:
-            select_mask = {}
-        select_mask[opts.pk] = {}
-        # Only include fields mentioned in the mask.
-        for field_name, field_mask in mask.items():
-            field = opts.get_field(field_name)
-            field_select_mask = select_mask.setdefault(field, {})
-            if field_mask:
-                if not field.is_relation:
-                    raise FieldError(next(iter(field_mask)))
-                related_model = field.remote_field.model._meta.concrete_model
-                self._get_only_select_mask(
-                    related_model._meta, field_mask, field_select_mask
-                )
-        return select_mask
-
-    def get_select_mask(self):
+    def deferred_to_data(self, target, callback):
         """
         Convert the self.deferred_loading data structure to an alternate data
         structure, describing the field that *will* be loaded. This is used to
@@ -884,19 +708,83 @@ class Query(BaseExpression):
         QuerySet class to work out which fields are being initialized on each
         model. Models that have all their fields included aren't mentioned in
         the result, only those that have field restrictions in place.
+
+        The "target" parameter is the instance that is populated (in place).
+        The "callback" is a function that is called whenever a (model, field)
+        pair need to be added to "target". It accepts three parameters:
+        "target", and the model and list of fields being added for that model.
         """
         field_names, defer = self.deferred_loading
         if not field_names:
-            return {}
-        mask = {}
+            return
+        orig_opts = self.get_meta()
+        seen = {}
+        must_include = {orig_opts.concrete_model: {orig_opts.pk}}
         for field_name in field_names:
-            part_mask = mask
-            for part in field_name.split(LOOKUP_SEP):
-                part_mask = part_mask.setdefault(part, {})
-        opts = self.get_meta()
+            parts = field_name.split(LOOKUP_SEP)
+            cur_model = self.model._meta.concrete_model
+            opts = orig_opts
+            for name in parts[:-1]:
+                old_model = cur_model
+                if name in self._filtered_relations:
+                    name = self._filtered_relations[name].relation_name
+                source = opts.get_field(name)
+                if is_reverse_o2o(source):
+                    cur_model = source.related_model
+                else:
+                    cur_model = source.remote_field.model
+                opts = cur_model._meta
+                # Even if we're "just passing through" this model, we must add
+                # both the current model's pk and the related reference field
+                # (if it's not a reverse relation) to the things we select.
+                if not is_reverse_o2o(source):
+                    must_include[old_model].add(source)
+                add_to_dict(must_include, cur_model, opts.pk)
+            field = opts.get_field(parts[-1])
+            is_reverse_object = field.auto_created and not field.concrete
+            model = field.related_model if is_reverse_object else field.model
+            model = model._meta.concrete_model
+            if model == opts.model:
+                model = cur_model
+            if not is_reverse_o2o(field):
+                add_to_dict(seen, model, field)
+
         if defer:
-            return self._get_defer_select_mask(opts, mask)
-        return self._get_only_select_mask(opts, mask)
+            # We need to load all fields for each model, except those that
+            # appear in "seen" (for all models that appear in "seen"). The only
+            # slight complexity here is handling fields that exist on parent
+            # models.
+            workset = {}
+            for model, values in seen.items():
+                for field in model._meta.local_fields:
+                    if field not in values:
+                        m = field.model._meta.concrete_model
+                        add_to_dict(workset, m, field)
+            for model, values in must_include.items():
+                # If we haven't included a model in workset, we don't add the
+                # corresponding must_include fields for that model, since an
+                # empty set means "include all fields". That's why there's no
+                # "else" branch here.
+                if model in workset:
+                    workset[model].update(values)
+            for model, values in workset.items():
+                callback(target, model, values)
+        else:
+            for model, values in must_include.items():
+                if model in seen:
+                    seen[model].update(values)
+                else:
+                    # As we've passed through this model, but not explicitly
+                    # included any fields, we have to make sure it's mentioned
+                    # so that only the "must include" fields are pulled in.
+                    seen[model] = values
+            # Now ensure that every model in the inheritance chain is mentioned
+            # in the parent list. Again, it must be mentioned to ensure that
+            # only "must include" fields are pulled in.
+            for model in orig_opts.get_parent_list():
+                seen.setdefault(model, set())
+            for model, values in seen.items():
+                callback(target, model, values)
 
     def table_alias(self, table_name, create=False, filtered_relation=None):
         """
@@ -939,11 +827,10 @@ class Query(BaseExpression):
         an outer join. If 'unconditional' is False, only promote the join if
         it is nullable or the parent join is an outer join.
 
-        The children promotion is done to avoid join chains that contain a
-        LOUTER b INNER c. So, if we have currently a INNER b INNER c and a->b
-        is promoted, then we must also promote b->c automatically, or otherwise
-        the promotion of a->b doesn't actually change anything in the query
-        results.
+        The children promotion is done to avoid join chains that contain a LOUTER
+        b INNER c. So, if we have currently a INNER b INNER c and a->b is promoted,
+        then we must also promote b->c automatically, or otherwise the promotion
+        of a->b doesn't actually change anything in the query results.
         """
         aliases = list(aliases)
         while aliases:
@@ -1005,8 +892,6 @@ class Query(BaseExpression):
         relabelling any references to them in select columns and the where
         clause.
         """
-        if not change_map:
-            return self
         # If keys and values of change_map were to intersect, an alias might be
         # updated twice (e.g. T4 -> T5, T5 -> T6, so also T4 -> T6) depending
         # on their order in change_map.
@@ -1040,21 +925,11 @@ class Query(BaseExpression):
                 if alias == old_alias:
                     table_aliases[pos] = new_alias
                     break
-
-        # 3. Rename the direct external aliases and the ones of combined
-        # queries (union, intersection, difference).
         self.external_aliases = {
             # Table is aliased or it's being changed and thus is aliased.
             change_map.get(alias, alias): (aliased or alias in change_map)
             for alias, aliased in self.external_aliases.items()
         }
-        for combined_query in self.combined_queries:
-            external_change_map = {
-                alias: aliased
-                for alias, aliased in change_map.items()
-                if alias in combined_query.external_aliases
-            }
-            combined_query.change_aliases(external_change_map)
 
     def bump_prefix(self, other_query, exclude=None):
         """
@@ -1119,10 +994,8 @@ class Query(BaseExpression):
         if self.alias_map:
             alias = self.base_table
             self.ref_alias(alias)
-        elif self.model:
-            alias = self.join(self.base_table_class(self.get_meta().db_table, None))
         else:
-            alias = None
+            alias = self.join(self.base_table_class(self.get_meta().db_table, None))
         return alias
 
     def count_active_tables(self):
@@ -1149,7 +1022,7 @@ class Query(BaseExpression):
         reuse_aliases = [
             a
             for a, j in self.alias_map.items()
-            if (reuse is None or a in reuse) and j == join
+            if (reuse is None or a in reuse) and j.equals(join)
         ]
         if reuse_aliases:
             if join.table_alias in reuse_aliases:
@@ -1173,18 +1046,6 @@ class Query(BaseExpression):
             join.join_type = join_type
         join.table_alias = alias
         self.alias_map[alias] = join
-        if filtered_relation := join.filtered_relation:
-            resolve_reuse = reuse
-            if resolve_reuse is not None:
-                resolve_reuse = set(reuse) | {alias}
-            joins_len = len(self.alias_map)
-            join.filtered_relation = filtered_relation.resolve_expression(
-                self, reuse=resolve_reuse
-            )
-            # Some joins were during expression resolving, they must be present
-            # before the one we just added.
-            if joins_len < len(self.alias_map):
-                self.alias_map[alias] = self.alias_map.pop(alias)
         return alias
 
     def join_parent_model(self, opts, model, alias, seen):
@@ -1220,48 +1081,20 @@ class Query(BaseExpression):
             alias = seen[int_model] = join_info.joins[-1]
         return alias or seen[None]
 
-    def check_alias(self, alias):
-        # RemovedInDjango2028Warning: When the deprecation ends, remove.
-        if "%" in alias:
-            warnings.warn(
-                "Using percent signs in a column alias is deprecated.",
-                category=RemovedInDjango2028Warning,
-                skip_file_prefixes=django_file_prefixes(),
-            )
-        if FORBIDDEN_ALIAS_PATTERN.search(alias):
-            raise ValueError(
-                "Column aliases cannot contain whitespace characters, hashes, "
-                # RemovedInDjango2028Warning: When the deprecation ends,
-                # replace with:
-                # "control characters, quotation marks, semicolons, percent "
-                # "signs, or SQL comments."
-                "control characters, quotation marks, semicolons, or SQL comments."
-            )
-
-    def add_annotation(self, annotation, alias, select=True):
+    def add_annotation(self, annotation, alias, is_summary=False, select=True):
         """Add a single annotation expression to the Query."""
-        self.check_alias(alias)
-        annotation = annotation.resolve_expression(self, allow_joins=True, reuse=None)
+        annotation = annotation.resolve_expression(
+            self, allow_joins=True, reuse=None, summarize=is_summary
+        )
         if select:
             self.append_annotation_mask([alias])
         else:
             self.set_annotation_mask(set(self.annotation_select).difference({alias}))
         self.annotations[alias] = annotation
-        if select and self.selected:
-            self.selected[alias] = alias
-
-    @property
-    def _subquery_fields_len(self):
-        if not self.has_select_fields or not self.select:
-            return len(self.model._meta.pk_fields)
-        return len(self.select) + sum(
-            len(expr.targets) - 1 for expr in self.select if isinstance(expr, ColPairs)
-        )
 
     def resolve_expression(self, query, *args, **kwargs):
         clone = self.clone()
-        # Subqueries need to use a different set of aliases than the outer
-        # query.
+        # Subqueries need to use a different set of aliases than the outer query.
         clone.bump_prefix(query)
         clone.subquery = True
         clone.where.resolve_expression(query, *args, **kwargs)
@@ -1296,14 +1129,12 @@ class Query(BaseExpression):
             if col.alias in self.external_aliases
         ]
 
-    def get_group_by_cols(self, wrapper=None):
-        # If wrapper is referenced by an alias for an explicit GROUP BY through
-        # values() a reference to this expression and not the self must be
-        # returned to ensure external column references are not grouped against
-        # as well.
+    def get_group_by_cols(self, alias=None):
+        if alias:
+            return [Ref(alias, self)]
         external_cols = self.get_external_cols()
         if any(col.possibly_multivalued for col in external_cols):
-            return [wrapper or self]
+            return [self]
         return external_cols
 
     def as_sql(self, compiler, connection):
@@ -1314,26 +1145,23 @@ class Query(BaseExpression):
             and not connection.features.ignores_unnecessary_order_by_in_subqueries
         ):
             self.clear_ordering(force=False)
-            for query in self.combined_queries:
-                query.clear_ordering(force=False)
         sql, params = self.get_compiler(connection=connection).as_sql()
         if self.subquery:
             sql = "(%s)" % sql
         return sql, params
 
-    def resolve_lookup_value(self, value, can_reuse, allow_joins, summarize=False):
+    def resolve_lookup_value(self, value, can_reuse, allow_joins):
         if hasattr(value, "resolve_expression"):
             value = value.resolve_expression(
                 self,
                 reuse=can_reuse,
                 allow_joins=allow_joins,
-                summarize=summarize,
             )
         elif isinstance(value, (list, tuple)):
             # The items of the iterable may be expressions and therefore need
             # to be resolved independently.
             values = (
-                self.resolve_lookup_value(sub_value, can_reuse, allow_joins, summarize)
+                self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
                 for sub_value in value
             )
             type_ = type(value)
@@ -1342,19 +1170,16 @@ class Query(BaseExpression):
             return type_(values)
         return value
 
-    def solve_lookup_type(self, lookup, summarize=False):
+    def solve_lookup_type(self, lookup):
         """
         Solve the lookup type from the lookup (e.g.: 'foobar__id__icontains').
         """
         lookup_splitted = lookup.split(LOOKUP_SEP)
         if self.annotations:
-            annotation, expression_lookups = refs_expression(
+            expression, expression_lookups = refs_expression(
                 lookup_splitted, self.annotations
             )
-            if annotation:
-                expression = self.annotations[annotation]
-                if summarize:
-                    expression = Ref(annotation, expression)
+            if expression:
                 return expression_lookups, (), expression
         _, field, _, lookup_parts = self.names_to_path(lookup_splitted, self.get_meta())
         field_parts = lookup_splitted[0 : len(lookup_splitted) - len(lookup_parts)]
@@ -1425,11 +1250,15 @@ class Query(BaseExpression):
         # __exact is the default lookup if one isn't given.
         *transforms, lookup_name = lookups or ["exact"]
         for name in transforms:
-            lhs = self.try_transform(lhs, name, lookups)
+            lhs = self.try_transform(lhs, name)
         # First try get_lookup() so that the lookup takes precedence if the lhs
         # supports both transform and lookup for the name.
         lookup_class = lhs.get_lookup(lookup_name)
         if not lookup_class:
+            if lhs.field.is_relation:
+                raise FieldError(
+                    "Related Field got invalid lookup: {}".format(lookup_name)
+                )
             # A lookup wasn't found. Try to interpret the name as a transform
             # and do an Exact lookup against it.
             lhs = self.try_transform(lhs, lookup_name)
@@ -1451,7 +1280,7 @@ class Query(BaseExpression):
         # DEFAULT_DB_ALIAS isn't nice but it's the best that can be done here.
         # A similar thing is done in is_nullable(), too.
         if (
-            lookup_name in ("exact", "iexact")
+            lookup_name == "exact"
             and lookup.rhs == ""
             and connections[DEFAULT_DB_ALIAS].features.interprets_empty_strings_as_nulls
         ):
@@ -1459,7 +1288,7 @@ class Query(BaseExpression):
 
         return lookup
 
-    def try_transform(self, lhs, name, lookups=None):
+    def try_transform(self, lhs, name):
         """
         Helper method for build_lookup(). Try to fetch and initialize
         a transform for name parameter from lhs.
@@ -1470,32 +1299,16 @@ class Query(BaseExpression):
         else:
             output_field = lhs.output_field.__class__
             suggested_lookups = difflib.get_close_matches(
-                name, lhs.output_field.get_lookups()
+                name, output_field.get_lookups()
             )
             if suggested_lookups:
                 suggestion = ", perhaps you meant %s?" % " or ".join(suggested_lookups)
             else:
                 suggestion = "."
-            if lookups is not None:
-                name_index = lookups.index(name)
-                unsupported_lookup = LOOKUP_SEP.join(lookups[name_index:])
-            else:
-                unsupported_lookup = name
             raise FieldError(
                 "Unsupported lookup '%s' for %s or join on the field not "
-                "permitted%s" % (unsupported_lookup, output_field.__name__, suggestion)
+                "permitted%s" % (name, output_field.__name__, suggestion)
             )
-
-    def get_names_to_join(self, expr):
-        """
-        Helper method for the resolution of expressions that could either be an
-        annotation alias (including FilteredRelation) or a field lookup.
-        """
-        return (
-            [expr]
-            if (expr in self._filtered_relations or expr in self.annotations)
-            else expr.split(LOOKUP_SEP)
-        )
 
     def build_filter(
         self,
@@ -1506,8 +1319,6 @@ class Query(BaseExpression):
         allow_joins=True,
         split_subq=True,
         check_filterable=True,
-        summarize=False,
-        update_join_types=True,
     ):
         """
         Build a WhereNode for a single filter clause but don't add it
@@ -1545,22 +1356,18 @@ class Query(BaseExpression):
                 allow_joins=allow_joins,
                 split_subq=split_subq,
                 check_filterable=check_filterable,
-                summarize=summarize,
-                update_join_types=update_join_types,
             )
         if hasattr(filter_expr, "resolve_expression"):
             if not getattr(filter_expr, "conditional", False):
                 raise TypeError("Cannot filter against a non-conditional expression.")
-            condition = filter_expr.resolve_expression(
-                self, allow_joins=allow_joins, reuse=can_reuse, summarize=summarize
-            )
+            condition = filter_expr.resolve_expression(self, allow_joins=allow_joins)
             if not isinstance(condition, Lookup):
                 condition = self.build_lookup(["exact"], condition, True)
             return WhereNode([condition], connector=AND), []
         arg, value = filter_expr
         if not arg:
             raise FieldError("Cannot parse keyword query %r" % arg)
-        lookups, parts, reffed_expression = self.solve_lookup_type(arg, summarize)
+        lookups, parts, reffed_expression = self.solve_lookup_type(arg)
 
         if check_filterable:
             self.check_filterable(reffed_expression)
@@ -1569,7 +1376,7 @@ class Query(BaseExpression):
             raise FieldError("Joined field references are not permitted in this query")
 
         pre_joins = self.alias_refcount.copy()
-        value = self.resolve_lookup_value(value, can_reuse, allow_joins, summarize)
+        value = self.resolve_lookup_value(value, can_reuse, allow_joins)
         used_joins = {
             k for k, v in self.alias_refcount.items() if v > pre_joins.get(k, 0)
         }
@@ -1615,10 +1422,18 @@ class Query(BaseExpression):
             can_reuse.update(join_list)
 
         if join_info.final_field.is_relation:
+            # No support for transforms for relational fields
+            num_lookups = len(lookups)
+            if num_lookups > 1:
+                raise FieldError(
+                    "Related Field got invalid lookup: {}".format(lookups[0])
+                )
             if len(targets) == 1:
                 col = self._get_col(targets[0], join_info.final_field, alias)
             else:
-                col = ColPairs(alias, targets, join_info.targets, join_info.final_field)
+                col = MultiColSource(
+                    alias, targets, join_info.targets, join_info.final_field
+                )
         else:
             col = self._get_col(targets[0], join_info.final_field, alias)
 
@@ -1626,53 +1441,43 @@ class Query(BaseExpression):
         lookup_type = condition.lookup_name
         clause = WhereNode([condition], connector=AND)
 
-        require_outer = False
-        if lookup_type == "isnull":
-            # Both `NOT (field IS NOT NULL)` and `field IS NULL` require an
-            # OUTER JOIN to effectively include related `NULL` values.
-            # Otherwise an INNER JOIN can be used as it excludes them.
-            require_outer = (
-                condition.rhs is False if current_negated else condition.rhs is True
-            )
-        elif current_negated and condition.rhs is not None:
+        require_outer = (
+            lookup_type == "isnull" and condition.rhs is True and not current_negated
+        )
+        if (
+            current_negated
+            and (lookup_type != "isnull" or condition.rhs is False)
+            and condition.rhs is not None
+        ):
             require_outer = True
-            # The condition added below will be SQL like this:
-            # `NOT (col IS NOT NULL)`, where the first NOT is added in
-            # upper layers of code. The reason for addition is that if col
-            # `IS NULL`, then `col != someval` will result in SQL "unknown"
-            # which isn't the same as in Python. The Python None handling
-            # is wanted, and it can be achieved by
-            # `(col != someval OR col IS NULL)` which is equivalent to
-            # `NOT (col = someval AND col IS NOT NULL)`. The second form is
-            # required here as the condition is negated per `current_negated`.
-            if (
-                self.is_nullable(targets[0])
-                or self.alias_map[join_list[-1]].join_type == LOUTER
-            ):
-                lookup_class = targets[0].get_lookup("isnull")
-                col = self._get_col(targets[0], join_info.targets[0], alias)
-                # Use OR + IS NULL when RHS `in` values include None.
+            if lookup_type != "isnull":
+                # The condition added here will be SQL like this:
+                # NOT (col IS NOT NULL), where the first NOT is added in
+                # upper layers of code. The reason for addition is that if col
+                # is null, then col != someval will result in SQL "unknown"
+                # which isn't the same as in Python. The Python None handling
+                # is wanted, and it can be gotten by
+                # (col IS NULL OR col != someval)
+                #   <=>
+                # NOT (col IS NOT NULL AND col = someval).
                 if (
-                    lookup_type == "in"
-                    # Check containers (not strings or bytes).
-                    and isinstance(condition.rhs, Iterable)
-                    and not isinstance(condition.rhs, (str, bytes))
-                    and any(v is None for v in condition.rhs)
+                    self.is_nullable(targets[0])
+                    or self.alias_map[join_list[-1]].join_type == LOUTER
                 ):
-                    clause.add(lookup_class(col, True), OR)
-                else:
+                    lookup_class = targets[0].get_lookup("isnull")
+                    col = self._get_col(targets[0], join_info.targets[0], alias)
                     clause.add(lookup_class(col, False), AND)
-            # If someval is a nullable column, someval IS NOT NULL is
-            # added.
-            if isinstance(value, Col) and self.is_nullable(value.target):
-                lookup_class = value.target.get_lookup("isnull")
-                clause.add(lookup_class(value, False), AND)
+                # If someval is a nullable column, someval IS NOT NULL is
+                # added.
+                if isinstance(value, Col) and self.is_nullable(value.target):
+                    lookup_class = value.target.get_lookup("isnull")
+                    clause.add(lookup_class(value, False), AND)
         return clause, used_joins if not require_outer else ()
 
     def add_filter(self, filter_lhs, filter_rhs):
         self.add_q(Q((filter_lhs, filter_rhs)))
 
-    def add_q(self, q_object, reuse_all=False):
+    def add_q(self, q_object):
         """
         A preprocessor for the internal _add_q(). Responsible for doing final
         join promotion.
@@ -1686,11 +1491,7 @@ class Query(BaseExpression):
         existing_inner = {
             a for a in self.alias_map if self.alias_map[a].join_type == INNER
         }
-        if reuse_all:
-            can_reuse = set(self.alias_map)
-        else:
-            can_reuse = self.used_aliases
-        clause, _ = self._add_q(q_object, can_reuse)
+        clause, _ = self._add_q(q_object, self.used_aliases)
         if clause:
             self.where.add(clause, AND)
         self.demote_joins(existing_inner)
@@ -1710,12 +1511,10 @@ class Query(BaseExpression):
         allow_joins=True,
         split_subq=True,
         check_filterable=True,
-        summarize=False,
-        update_join_types=True,
     ):
         """Add a Q-object to the current filter."""
         connector = q_object.connector
-        current_negated ^= q_object.negated
+        current_negated = current_negated ^ q_object.negated
         branch_negated = branch_negated or q_object.negated
         target_clause = WhereNode(connector=connector, negated=q_object.negated)
         joinpromoter = JoinPromoter(
@@ -1730,26 +1529,44 @@ class Query(BaseExpression):
                 allow_joins=allow_joins,
                 split_subq=split_subq,
                 check_filterable=check_filterable,
-                summarize=summarize,
-                update_join_types=update_join_types,
             )
             joinpromoter.add_votes(needed_inner)
             if child_clause:
                 target_clause.add(child_clause, connector)
-        if update_join_types:
-            needed_inner = joinpromoter.update_join_types(self)
-        else:
-            needed_inner = []
+        needed_inner = joinpromoter.update_join_types(self)
         return target_clause, needed_inner
 
+    def build_filtered_relation_q(
+        self, q_object, reuse, branch_negated=False, current_negated=False
+    ):
+        """Add a FilteredRelation object to the current filter."""
+        connector = q_object.connector
+        current_negated ^= q_object.negated
+        branch_negated = branch_negated or q_object.negated
+        target_clause = WhereNode(connector=connector, negated=q_object.negated)
+        for child in q_object.children:
+            if isinstance(child, Node):
+                child_clause = self.build_filtered_relation_q(
+                    child,
+                    reuse=reuse,
+                    branch_negated=branch_negated,
+                    current_negated=current_negated,
+                )
+            else:
+                child_clause, _ = self.build_filter(
+                    child,
+                    can_reuse=reuse,
+                    branch_negated=branch_negated,
+                    current_negated=current_negated,
+                    allow_joins=True,
+                    split_subq=False,
+                )
+            target_clause.add(child_clause, connector)
+        return target_clause
+
     def add_filtered_relation(self, filtered_relation, alias):
-        if "." in alias:
-            raise ValueError(
-                "FilteredRelation doesn't support aliases with periods "
-                "(got %r)." % alias
-            )
-        self.check_alias(alias)
         filtered_relation.alias = alias
+        lookups = dict(get_children_from_q(filtered_relation.condition))
         relation_lookup_parts, relation_field_parts, _ = self.solve_lookup_type(
             filtered_relation.relation_name
         )
@@ -1758,7 +1575,7 @@ class Query(BaseExpression):
                 "FilteredRelation's relation_name cannot contain lookups "
                 "(got %r)." % filtered_relation.relation_name
             )
-        for lookup in get_children_from_q(filtered_relation.condition):
+        for lookup in chain(lookups):
             lookup_parts, lookup_field_parts, _ = self.solve_lookup_type(lookup)
             shift = 2 if not lookup_parts else 1
             lookup_field_path = lookup_field_parts[:-shift]
@@ -1770,18 +1587,12 @@ class Query(BaseExpression):
                             "relations outside the %r (got %r)."
                             % (filtered_relation.relation_name, lookup)
                         )
-            if len(lookup_field_parts) > len(relation_field_parts) + 1:
-                raise ValueError(
-                    "FilteredRelation's condition doesn't support nested "
-                    "relations deeper than the relation_name (got %r for "
-                    "%r)." % (lookup, filtered_relation.relation_name)
-                )
-        filtered_relation = filtered_relation.clone()
-        filtered_relation.condition = rename_prefix_from_q(
-            filtered_relation.relation_name,
-            alias,
-            filtered_relation.condition,
-        )
+                else:
+                    raise ValueError(
+                        "FilteredRelation's condition doesn't support nested "
+                        "relations deeper than the relation_name (got %r for "
+                        "%r)." % (lookup, filtered_relation.relation_name)
+                    )
         self._filtered_relations[filtered_relation.alias] = filtered_relation
 
     def names_to_path(self, names, opts, allow_many=True, fail_on_missing=False):
@@ -1802,18 +1613,16 @@ class Query(BaseExpression):
         path, names_with_path = [], []
         for pos, name in enumerate(names):
             cur_names_with_path = (name, [])
-            if name == "pk" and opts is not None:
+            if name == "pk":
                 name = opts.pk.name
 
             field = None
             filtered_relation = None
             try:
-                if opts is None:
-                    raise FieldDoesNotExist
                 field = opts.get_field(name)
             except FieldDoesNotExist:
-                if name in self.annotations:
-                    field = self.annotations[name].output_field
+                if name in self.annotation_select:
+                    field = self.annotation_select[name].output_field
                 elif name in self._filtered_relations and pos == 0:
                     filtered_relation = self._filtered_relations[name]
                     if LOOKUP_SEP in filtered_relation.relation_name:
@@ -1852,7 +1661,7 @@ class Query(BaseExpression):
                     available = sorted(
                         [
                             *get_field_names_from_opts(opts),
-                            *self.annotations,
+                            *self.annotation_select,
                             *self._filtered_relations,
                         ]
                     )
@@ -1864,7 +1673,7 @@ class Query(BaseExpression):
             # Check if we need any joins for concrete inheritance cases (the
             # field lives in parent, but we are currently in one of its
             # children)
-            if opts is not None and model is not opts.model:
+            if model is not opts.model:
                 path_to_parent = opts.get_path_to_parent(model)
                 if path_to_parent:
                     path.extend(path_to_parent)
@@ -1900,14 +1709,7 @@ class Query(BaseExpression):
                 break
         return path, final_field, targets, names[pos + 1 :]
 
-    def setup_joins(
-        self,
-        names,
-        opts,
-        alias,
-        can_reuse=None,
-        allow_many=True,
-    ):
+    def setup_joins(self, names, opts, alias, can_reuse=None, allow_many=True):
         """
         Compute the necessary table joins for the passage through the fields
         given in 'names'. 'opts' is the Options class for the current model
@@ -1925,9 +1727,9 @@ class Query(BaseExpression):
         Return the final field involved in the joins, the target field (used
         for any 'where' constraint), the final 'opts' value, the joins, the
         field path traveled to generate the joins, and a transform function
-        that takes a field and alias and is equivalent to
-        `field.get_col(alias)` in the simple case but wraps field transforms if
-        they were included in names.
+        that takes a field and alias and is equivalent to `field.get_col(alias)`
+        in the simple case but wraps field transforms if they were included in
+        names.
 
         The target field is the field containing the concrete value. Final
         field can be something different, for example foreign key pointing to
@@ -1985,7 +1787,6 @@ class Query(BaseExpression):
             final_transformer = functools.partial(
                 transform, name=name, previous=final_transformer
             )
-            final_transformer.has_transforms = True
         # Then, add the path to the query's joins. Note that we can't trim
         # joins at this stage - we will need the information about join type
         # of the trimmed joins.
@@ -2013,8 +1814,8 @@ class Query(BaseExpression):
             reuse = can_reuse if join.m2m else None
             alias = self.join(connection, reuse=reuse)
             joins.append(alias)
-            if join.filtered_relation and can_reuse is not None:
-                can_reuse.add(alias)
+            if filtered_relation:
+                filtered_relation.path = joins[:]
         return JoinInfo(final_field, targets, opts, joins, path, final_transformer)
 
     def trim_joins(self, targets, joins, path):
@@ -2050,7 +1851,7 @@ class Query(BaseExpression):
         return targets, joins[-1], joins
 
     @classmethod
-    def _gen_cols(cls, exprs, include_external=False, resolve_refs=True):
+    def _gen_cols(cls, exprs, include_external=False):
         for expr in exprs:
             if isinstance(expr, Col):
                 yield expr
@@ -2059,12 +1860,9 @@ class Query(BaseExpression):
             ):
                 yield from expr.get_external_cols()
             elif hasattr(expr, "get_source_expressions"):
-                if not resolve_refs and isinstance(expr, Ref):
-                    continue
                 yield from cls._gen_cols(
                     expr.get_source_expressions(),
                     include_external=include_external,
-                    resolve_refs=resolve_refs,
                 )
 
     @classmethod
@@ -2084,8 +1882,7 @@ class Query(BaseExpression):
                 # Summarize currently means we are doing an aggregate() query
                 # which is executed as a wrapped subquery if any of the
                 # aggregate() elements reference an existing annotation. In
-                # that case we need to return a Ref to the subquery's
-                # annotation.
+                # that case we need to return a Ref to the subquery's annotation.
                 if name not in self.annotation_select:
                     raise FieldError(
                         "Cannot aggregate over the '%s' alias. Use annotate() "
@@ -2160,8 +1957,8 @@ class Query(BaseExpression):
         alias = col.alias
         if alias in can_reuse:
             pk = select_field.model._meta.pk
-            # Need to add a restriction so that outer query's filters are in
-            # effect for the subquery, too.
+            # Need to add a restriction so that outer query's filters are in effect for
+            # the subquery, too.
             query.bump_prefix(self)
             lookup_class = select_field.get_lookup("exact")
             # Note that the query.select[0].alias is different from alias
@@ -2169,11 +1966,10 @@ class Query(BaseExpression):
             lookup = lookup_class(pk.get_col(query.select[0].alias), pk.get_col(alias))
             query.where.add(lookup, AND)
             query.external_aliases[alias] = True
-        else:
-            lookup_class = select_field.get_lookup("exact")
-            lookup = lookup_class(col, ResolvedOuterRef(trimmed_prefix))
-            query.where.add(lookup, AND)
 
+        lookup_class = select_field.get_lookup("exact")
+        lookup = lookup_class(col, ResolvedOuterRef(trimmed_prefix))
+        query.where.add(lookup, AND)
         condition, needed_inner = self.build_filter(Exists(query))
 
         if contains_louter:
@@ -2185,10 +1981,11 @@ class Query(BaseExpression):
             )
             condition.add(or_null_condition, OR)
             # Note that the end result will be:
-            #   NOT EXISTS (inner_q) OR outercol IS NULL
-            # this might look crazy but due to how NULL works, this seems to be
-            # correct. If the IS NULL check is removed, then if outercol
-            # IS NULL we will not match the row.
+            # (outercol NOT IN innerq AND outercol IS NOT NULL) OR outercol IS NULL.
+            # This might look crazy but due to how IN works, this seems to be
+            # correct. If the IS NOT NULL check is removed then outercol NOT
+            # IN will return UNKNOWN. If the IS NULL check is removed, then if
+            # outercol IS NULL we will not match the row.
         return condition, needed_inner
 
     def set_empty(self):
@@ -2237,8 +2034,7 @@ class Query(BaseExpression):
         """
         Return True if adding filters to this instance is still possible.
 
-        Typically, this means no limits or offsets have been put on the
-        results.
+        Typically, this means no limits or offsets have been put on the results.
         """
         return not self.is_sliced
 
@@ -2249,7 +2045,6 @@ class Query(BaseExpression):
         self.select_related = False
         self.set_extra_mask(())
         self.set_annotation_mask(())
-        self.selected = None
 
     def clear_select_fields(self):
         """
@@ -2259,12 +2054,10 @@ class Query(BaseExpression):
         """
         self.select = ()
         self.values_select = ()
-        self.selected = None
 
     def add_select_col(self, col, name):
         self.select += (col,)
         self.values_select += (name,)
-        self.selected[name] = len(self.select) - 1
 
     def set_select(self, cols):
         self.default_cols = False
@@ -2288,32 +2081,18 @@ class Query(BaseExpression):
         try:
             cols = []
             for name in field_names:
-                names_to_join = self.get_names_to_join(name)
                 # Join promotion note - we must not remove any rows here, so
                 # if there is no existing joins, use outer join.
                 join_info = self.setup_joins(
-                    names_to_join, opts, alias, allow_many=allow_m2m
+                    name.split(LOOKUP_SEP), opts, alias, allow_many=allow_m2m
                 )
                 targets, final_alias, joins = self.trim_joins(
                     join_info.targets,
                     join_info.joins,
                     join_info.path,
                 )
-                if len(targets) > 1:
-                    transformed_targets = [
-                        join_info.transform_function(target, final_alias)
-                        for target in targets
-                    ]
-                    cols.append(
-                        ColPairs(
-                            final_alias if self.alias_cols else None,
-                            [col.target for col in transformed_targets],
-                            [col.output_field for col in transformed_targets],
-                            join_info.final_field,
-                        )
-                    )
-                else:
-                    cols.append(join_info.transform_function(targets[0], final_alias))
+                for target in targets:
+                    cols.append(join_info.transform_function(target, final_alias))
             if cols:
                 self.set_select(cols)
         except MultiJoin:
@@ -2323,6 +2102,11 @@ class Query(BaseExpression):
                 # For lookups spanning over relationships, show the error
                 # from the model on which the lookup failed.
                 raise
+            elif name in self.annotations:
+                raise FieldError(
+                    "Cannot select the '%s' alias. Use annotate() to promote "
+                    "it." % name
+                )
             else:
                 names = sorted(
                     [
@@ -2351,15 +2135,15 @@ class Query(BaseExpression):
             if isinstance(item, str):
                 if item == "?":
                     continue
-                item = item.removeprefix("-")
+                if item.startswith("-"):
+                    item = item[1:]
                 if item in self.annotations:
                     continue
                 if self.extra and item in self.extra:
                     continue
-                names_to_join = self.get_names_to_join(item)
                 # names_to_path() validates the lookup. A descriptive
                 # FieldError will be raise if it's not.
-                self.names_to_path(names_to_join, self.model._meta)
+                self.names_to_path(item.split(LOOKUP_SEP), self.model._meta)
             elif not hasattr(item, "resolve_expression"):
                 errors.append(item)
             if getattr(item, "contains_aggregate", False):
@@ -2373,34 +2157,6 @@ class Query(BaseExpression):
             self.order_by += ordering
         else:
             self.default_ordering = False
-
-    @property
-    def orderby_issubset_groupby(self):
-        if self.extra_order_by:
-            # Raw SQL from extra(order_by=...) can't be reliably compared
-            # against resolved OrderBy/Col expressions. Treat as not a subset.
-            return False
-        if self.group_by in (None, True):
-            # There is either no aggregation at all (None), or the group by
-            # is generated automatically from model fields (True), in which
-            # case the order by is necessarily a subset of them.
-            return True
-        if not self.order_by:
-            # Although an empty set is always a subset, there's no point in
-            # clearing ordering when there isn't any. Avoid the clone() below.
-            return True
-        # Don't pollute the original query (might disrupt joins).
-        q = self.clone()
-        order_by_set = set()
-        for order_by in q.order_by:
-            if hasattr(order_by, "resolve_expression"):
-                order_by_set.add(order_by.resolve_expression(q))
-            elif order_by == "?":
-                # Random ordering can't be compared against group by.
-                return False
-            else:
-                order_by_set.add(F(order_by.removeprefix("-")).resolve_expression(q))
-        return order_by_set.issubset(self.group_by)
 
     def clear_ordering(self, force=False, clear_default=True):
         """
@@ -2417,11 +2173,6 @@ class Query(BaseExpression):
         self.extra_order_by = ()
         if clear_default:
             self.default_ordering = False
-        # Ordering is cleared on combined queries with clear_default=False
-        # when union() and analogues are called, so percolate any possible
-        # clear_default=True.
-        for query in self.combined_queries:
-            query.clear_ordering(force=False, clear_default=clear_default)
 
     def set_group_by(self, allow_aliases=True):
         """
@@ -2432,30 +2183,24 @@ class Query(BaseExpression):
         primary key, and the query would be equivalent, the optimization
         will be made automatically.
         """
-        if allow_aliases and self.values_select:
-            # If grouping by aliases is allowed assign selected value aliases
-            # by moving them to annotations.
-            group_by_annotations = {}
-            values_select = {}
-            for alias, expr in zip(self.values_select, self.select):
-                if isinstance(expr, Col):
-                    values_select[alias] = expr
-                else:
-                    group_by_annotations[alias] = expr
-            self.annotations = {**group_by_annotations, **self.annotations}
-            self.append_annotation_mask(group_by_annotations)
-            self.select = tuple(values_select.values())
-            self.values_select = tuple(values_select)
-            if self.selected is not None:
-                for index, value_select in enumerate(values_select):
-                    self.selected[value_select] = index
+        # Column names from JOINs to check collisions with aliases.
+        if allow_aliases:
+            column_names = set()
+            seen_models = set()
+            for join in list(self.alias_map.values())[1:]:  # Skip base table.
+                model = join.join_field.related_model
+                if model not in seen_models:
+                    column_names.update(
+                        {field.column for field in model._meta.local_concrete_fields}
+                    )
+                    seen_models.add(model)
+
         group_by = list(self.select)
-        for alias, annotation in self.annotation_select.items():
-            if not (group_by_cols := annotation.get_group_by_cols()):
-                continue
-            if allow_aliases and not annotation.contains_aggregate:
-                group_by.append(Ref(alias, annotation))
-            else:
+        if self.annotation_select:
+            for alias, annotation in self.annotation_select.items():
+                if not allow_aliases or alias in column_names:
+                    alias = None
+                group_by_cols = annotation.get_group_by_cols(alias=alias)
                 group_by.extend(group_by_cols)
         self.group_by = tuple(group_by)
 
@@ -2491,7 +2236,6 @@ class Query(BaseExpression):
             else:
                 param_iter = iter([])
             for name, entry in select.items():
-                self.check_alias(name)
                 entry = str(entry)
                 entry_params = []
                 pos = entry.find("%s")
@@ -2522,8 +2266,8 @@ class Query(BaseExpression):
         """
         # Fields on related models are stored in the literal double-underscore
         # format, so that we can use a set datastructure. We do the foo__bar
-        # splitting and handling when computing the SQL column names (as part
-        # of get_columns()).
+        # splitting and handling when computing the SQL column names (as part of
+        # get_columns()).
         existing, defer = self.deferred_loading
         if defer:
             # Add to existing deferred names.
@@ -2561,23 +2305,35 @@ class Query(BaseExpression):
             # Replace any existing "immediate load" field names.
             self.deferred_loading = frozenset(field_names), False
 
+    def get_loaded_field_names(self):
+        """
+        If any fields are marked to be deferred, return a dictionary mapping
+        models to a set of names in those fields that will be loaded. If a
+        model is not in the returned dictionary, none of its fields are
+        deferred.
+
+        If no fields are marked for deferral, return an empty dictionary.
+        """
+        # We cache this because we call this function multiple times
+        # (compiler.fill_related_selections, query.iterator)
+        try:
+            return self._loaded_field_names_cache
+        except AttributeError:
+            collection = {}
+            self.deferred_to_data(collection, self.get_loaded_field_names_cb)
+            self._loaded_field_names_cache = collection
+            return collection
+
+    def get_loaded_field_names_cb(self, target, model, fields):
+        """Callback used by get_deferred_field_names()."""
+        target[model] = {f.attname for f in fields}
+
     def set_annotation_mask(self, names):
         """Set the mask of annotations that will be returned by the SELECT."""
         if names is None:
             self.annotation_select_mask = None
         else:
             self.annotation_select_mask = set(names)
-            if self.selected:
-                # Prune the masked annotations.
-                self.selected = {
-                    key: value
-                    for key, value in self.selected.items()
-                    if not isinstance(value, str)
-                    or value in self.annotation_select_mask
-                }
-                # Append the unmasked annotations.
-                for name in names:
-                    self.selected[name] = name
         self._annotation_select_cache = None
 
     def append_annotation_mask(self, names):
@@ -2595,19 +2351,12 @@ class Query(BaseExpression):
             self.extra_select_mask = set(names)
         self._extra_select_cache = None
 
-    @property
-    def has_select_fields(self):
-        return self.selected is not None
-
     def set_values(self, fields):
         self.select_related = False
         self.clear_deferred_loading()
         self.clear_select_fields()
 
-        selected = {}
         if fields:
-            for field in fields:
-                self.check_alias(field)
             field_names = []
             extra_names = []
             annotation_names = []
@@ -2615,49 +2364,21 @@ class Query(BaseExpression):
                 # Shortcut - if there are no extra or annotations, then
                 # the values() clause must be just field names.
                 field_names = list(fields)
-                selected = dict(zip(fields, range(len(fields))))
             else:
                 self.default_cols = False
                 for f in fields:
-                    if extra := self.extra_select.get(f):
+                    if f in self.extra_select:
                         extra_names.append(f)
-                        selected[f] = RawSQL(*extra)
-                    # Check exact aliases before considering transforms like
-                    # "published__year", since an alias can contain LOOKUP_SEP.
-                    elif (alias := f) in self.annotations or (
-                        (alias := f.split(LOOKUP_SEP, 1)[0]) in self.annotations
-                    ):
-                        if alias not in self.annotation_select:
-                            if self.annotation_select:
-                                raise FieldError(
-                                    f"Cannot select the '{alias}' alias. It was "
-                                    f"excluded by a previous values() or "
-                                    f"values_list() call. Include '{alias}' in "
-                                    f"that call to select it."
-                                )
-                            else:
-                                raise FieldError(
-                                    f"Cannot select the '{alias}' alias. Use "
-                                    f"annotate() to promote it."
-                                )
-                        if f not in self.annotations:
-                            # Resolve transforms.
-                            self.annotations[f] = self.resolve_ref(f)
+                    elif f in self.annotation_select:
                         annotation_names.append(f)
-                        selected[f] = f
                     else:
-                        # Call `names_to_path` to ensure a FieldError including
-                        # annotations about to be masked as valid choices if
-                        # `f` is not resolvable.
-                        if self.annotation_select:
-                            self.names_to_path(f.split(LOOKUP_SEP), self.model._meta)
-                        selected[f] = len(field_names)
                         field_names.append(f)
             self.set_extra_mask(extra_names)
             self.set_annotation_mask(annotation_names)
+            selected = frozenset(field_names + extra_names + annotation_names)
         else:
             field_names = [f.attname for f in self.model._meta.concrete_fields]
-            selected = dict.fromkeys(field_names, None)
+            selected = frozenset(field_names)
         # Selected annotations must be known before setting the GROUP BY
         # clause.
         if self.group_by is True:
@@ -2680,7 +2401,6 @@ class Query(BaseExpression):
 
         self.values_select = tuple(field_names)
         self.add_fields(field_names, True)
-        self.selected = selected if fields else None
 
     @property
     def annotation_select(self):
@@ -2727,9 +2447,8 @@ class Query(BaseExpression):
         cols in split_exclude().
 
         Return a lookup usable for doing outerq.filter(lookup=self) and a
-        boolean indicating if the joins in the prefix contain a LEFT OUTER
-        join.
-        """
+        boolean indicating if the joins in the prefix contain a LEFT OUTER join.
+        _"""
         all_paths = []
         for _, paths in names_with_path:
             all_paths.extend(paths)
@@ -2776,10 +2495,9 @@ class Query(BaseExpression):
             if extra_restriction:
                 self.where.add(extra_restriction, AND)
         else:
-            # TODO: It might be possible to trim more joins from the start of
-            # the inner query if it happens to have a longer join chain
-            # containing the values in select_fields. Lets punt this one for
-            # now.
+            # TODO: It might be possible to trim more joins from the start of the
+            # inner query if it happens to have a longer join chain containing the
+            # values in select_fields. Lets punt this one for now.
             select_fields = [r[1] for r in join_field.related_fields]
             select_alias = lookup_tables[trimmed_paths]
         # The found starting point is likely a join_class instead of a
@@ -2828,6 +2546,25 @@ def get_order_dir(field, default="ASC"):
     return field, dirn[0]
 
 
+def add_to_dict(data, key, value):
+    """
+    Add "value" to the set of values for "key", whether or not "key" already
+    exists.
+    """
+    if key in data:
+        data[key].add(value)
+    else:
+        data[key] = {value}
+
+
+def is_reverse_o2o(field):
+    """
+    Check if the given field is reverse-o2o. The field is expected to be some
+    sort of relation field or related object.
+    """
+    return field.is_relation and field.one_to_one and not field.concrete
+
+
 class JoinPromoter:
     """
     A class to abstract away join promotion problems for complex filter
@@ -2837,24 +2574,13 @@ class JoinPromoter:
     def __init__(self, connector, num_children, negated):
         self.connector = connector
         self.negated = negated
-        if connector == AND:
-            if negated:
+        if self.negated:
+            if connector == AND:
                 self.effective_connector = OR
             else:
                 self.effective_connector = AND
-        elif connector == OR:
-            if negated:
-                self.effective_connector = AND
-            else:
-                self.effective_connector = OR
-        elif connector == XOR:
-            # Non-negated XOR follows OR's join promotion rules.
-            # Negated XOR promotes joins to LOUTER because an INNER JOIN
-            # could remove matching rows too early.
-            if negated:
-                self.effective_connector = XOR
-            else:
-                self.effective_connector = OR
+        else:
+            self.effective_connector = self.connector
         self.num_children = num_children
         # Maps of table alias to how many times it is seen as required for
         # inner and/or outer joins.
@@ -2885,9 +2611,6 @@ class JoinPromoter:
         # The effective_connector is used so that NOT (a AND b) is treated
         # similarly to (a OR b) for join promotion.
         for table, votes in self.votes.items():
-            if self.effective_connector == XOR:
-                to_promote.add(table)
-                continue
             # We must use outer joins in OR case when the join isn't contained
             # in all of the joins. Otherwise the INNER JOIN itself could remove
             # valid results. Consider the case where a model with rel_a and
@@ -2898,7 +2621,7 @@ class JoinPromoter:
             # to rel_a would remove a valid match from the query. So, we need
             # to promote any existing INNER to LOUTER (it is possible this
             # promotion in turn will be demoted later on).
-            if self.effective_connector == OR and votes < self.num_children:
+            if self.effective_connector == "OR" and votes < self.num_children:
                 to_promote.add(table)
             # If connector is AND and there is a filter that can match only
             # when there is a joinable row, then use INNER. For example, in
@@ -2910,8 +2633,8 @@ class JoinPromoter:
             #     (rel_a__col__icontains=Alex | rel_a__col__icontains=Russell)
             # then if rel_a doesn't produce any rows, the whole condition
             # can't match. Hence we can safely use INNER join.
-            if self.effective_connector == AND or (
-                self.effective_connector == OR and votes == self.num_children
+            if self.effective_connector == "AND" or (
+                self.effective_connector == "OR" and votes == self.num_children
             ):
                 to_demote.add(table)
             # Finally, what happens in cases where we have:

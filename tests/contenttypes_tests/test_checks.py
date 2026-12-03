@@ -11,25 +11,21 @@ from django.test.utils import isolate_apps
 
 @isolate_apps("contenttypes_tests", attr_name="apps")
 class GenericForeignKeyTests(SimpleTestCase):
-    databases = "__all__"
-
     def test_missing_content_type_field(self):
         class TaggedItem(models.Model):
             # no content_type field
             object_id = models.PositiveIntegerField()
             content_object = GenericForeignKey()
 
-        field = TaggedItem._meta.get_field("content_object")
-
         expected = [
             checks.Error(
                 "The GenericForeignKey content type references the nonexistent "
                 "field 'TaggedItem.content_type'.",
-                obj=field,
+                obj=TaggedItem.content_object,
                 id="contenttypes.E002",
             )
         ]
-        self.assertEqual(field.check(), expected)
+        self.assertEqual(TaggedItem.content_object.check(), expected)
 
     def test_invalid_content_type_field(self):
         class Model(models.Model):
@@ -37,10 +33,8 @@ class GenericForeignKeyTests(SimpleTestCase):
             object_id = models.PositiveIntegerField()
             content_object = GenericForeignKey("content_type", "object_id")
 
-        field = Model._meta.get_field("content_object")
-
         self.assertEqual(
-            field.check(),
+            Model.content_object.check(),
             [
                 checks.Error(
                     "'Model.content_type' is not a ForeignKey.",
@@ -48,7 +42,7 @@ class GenericForeignKeyTests(SimpleTestCase):
                         "GenericForeignKeys must use a ForeignKey to "
                         "'contenttypes.ContentType' as the 'content_type' field."
                     ),
-                    obj=field,
+                    obj=Model.content_object,
                     id="contenttypes.E003",
                 )
             ],
@@ -62,10 +56,8 @@ class GenericForeignKeyTests(SimpleTestCase):
             object_id = models.PositiveIntegerField()
             content_object = GenericForeignKey("content_type", "object_id")
 
-        field = Model._meta.get_field("content_object")
-
         self.assertEqual(
-            field.check(),
+            Model.content_object.check(),
             [
                 checks.Error(
                     "'Model.content_type' is not a ForeignKey to "
@@ -74,29 +66,8 @@ class GenericForeignKeyTests(SimpleTestCase):
                         "GenericForeignKeys must use a ForeignKey to "
                         "'contenttypes.ContentType' as the 'content_type' field."
                     ),
-                    obj=field,
+                    obj=Model.content_object,
                     id="contenttypes.E004",
-                )
-            ],
-        )
-
-    def test_content_type_db_on_delete(self):
-        class Model(models.Model):
-            content_type = models.ForeignKey(ContentType, models.DB_CASCADE)
-            object_id = models.PositiveIntegerField()
-            content_object = GenericForeignKey("content_type", "object_id")
-
-        field = Model._meta.get_field("content_object")
-
-        self.assertEqual(
-            field.check(),
-            [
-                checks.Error(
-                    "'Model.content_type' cannot use the database-level on_delete "
-                    "variant.",
-                    hint="Change the on_delete rule to the non-database variant.",
-                    obj=field,
-                    id="contenttypes.E006",
                 )
             ],
         )
@@ -107,15 +78,13 @@ class GenericForeignKeyTests(SimpleTestCase):
             # missing object_id field
             content_object = GenericForeignKey()
 
-        field = TaggedItem._meta.get_field("content_object")
-
         self.assertEqual(
-            field.check(),
+            TaggedItem.content_object.check(),
             [
                 checks.Error(
                     "The GenericForeignKey object ID references the nonexistent "
                     "field 'object_id'.",
-                    obj=field,
+                    obj=TaggedItem.content_object,
                     id="contenttypes.E001",
                 )
             ],
@@ -127,14 +96,12 @@ class GenericForeignKeyTests(SimpleTestCase):
             object_id = models.PositiveIntegerField()
             content_object_ = GenericForeignKey("content_type", "object_id")
 
-        field = Model._meta.get_field("content_object_")
-
         self.assertEqual(
-            field.check(),
+            Model.content_object_.check(),
             [
                 checks.Error(
                     "Field names must not end with an underscore.",
-                    obj=field,
+                    obj=Model.content_object_,
                     id="fields.E001",
                 )
             ],

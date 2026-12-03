@@ -1,11 +1,8 @@
 import copy
 import inspect
 import warnings
-from collections import defaultdict
 from functools import partialmethod
 from itertools import chain
-
-from asgiref.sync import sync_to_async
 
 import django
 from django.apps import apps
@@ -17,7 +14,6 @@ from django.core.exceptions import (
     FieldError,
     MultipleObjectsReturned,
     ObjectDoesNotExist,
-    ObjectNotUpdated,
     ValidationError,
 )
 from django.db import (
@@ -28,19 +24,10 @@ from django.db import (
     router,
     transaction,
 )
-from django.db.models import (
-    NOT_PROVIDED,
-    Expression,
-    ExpressionWrapper,
-    IntegerField,
-    Max,
-    Value,
-)
+from django.db.models import NOT_PROVIDED, ExpressionWrapper, IntegerField, Max, Value
 from django.db.models.constants import LOOKUP_SEP
-from django.db.models.deletion import CASCADE, DO_NOTHING, Collector, DatabaseOnDelete
-from django.db.models.expressions import DatabaseDefault
-from django.db.models.fetch_modes import FETCH_ONE
-from django.db.models.fields.composite import CompositePrimaryKey
+from django.db.models.constraints import CheckConstraint, UniqueConstraint
+from django.db.models.deletion import CASCADE, Collector
 from django.db.models.fields.related import (
     ForeignObjectRel,
     OneToOneField,
@@ -58,7 +45,7 @@ from django.db.models.signals import (
     pre_init,
     pre_save,
 )
-from django.db.models.utils import AltersData, make_model_tuple
+from django.db.models.utils import make_model_tuple
 from django.utils.encoding import force_str
 from django.utils.hashable import make_hashable
 from django.utils.text import capfirst, get_text_list
@@ -180,23 +167,6 @@ class ModelBase(type):
                     attached_to=new_class,
                 ),
             )
-            new_class.add_to_class(
-                "NotUpdated",
-                subclass_exception(
-                    "NotUpdated",
-                    tuple(
-                        x.NotUpdated
-                        for x in parents
-                        if hasattr(x, "_meta") and not x._meta.abstract
-                    )
-                    # Subclass DatabaseError as well for backward compatibility
-                    # reasons as __subclasshook__ is not taken into account on
-                    # exception handling.
-                    or (ObjectNotUpdated, DatabaseError),
-                    module,
-                    attached_to=new_class,
-                ),
-            )
             if base_meta and not base_meta.abstract:
                 # Non-abstract child classes inherit some attributes from their
                 # non-abstract parent (unless an ABC comes before it in the
@@ -258,7 +228,7 @@ class ModelBase(type):
 
         # Collect the parent links for multi-table inheritance.
         parent_links = {}
-        for base in reversed([new_class, *parents]):
+        for base in reversed([new_class] + parents):
             # Conceptually equivalent to `if base is Model`.
             if not hasattr(base, "_meta"):
                 continue
@@ -356,7 +326,7 @@ class ModelBase(type):
                 new_class._meta.parents.update(base_parents)
 
             # Inherit private fields (like GenericForeignKey) from the parent
-            # class if they are not overridden.
+            # class
             for field in base._meta.private_fields:
                 if field.name in field_names:
                     if not base._meta.abstract:
@@ -369,10 +339,7 @@ class ModelBase(type):
                                 base.__name__,
                             )
                         )
-                elif (
-                    field.name not in new_class.__dict__
-                    and field.name not in inherited_attributes
-                ):
+                else:
                     field = copy.deepcopy(field)
                     if not base._meta.abstract:
                         field.mti_inherited = True
@@ -466,19 +433,18 @@ class ModelBase(type):
         return cls._meta.default_manager
 
 
-class ModelStateFieldsCacheDescriptor:
+class ModelStateCacheDescriptor:
+    """
+    Upon first access, replace itself with an empty dictionary on the instance.
+    """
+
+    def __set_name__(self, owner, name):
+        self.attribute_name = name
+
     def __get__(self, instance, cls=None):
         if instance is None:
             return self
-        res = instance.fields_cache = {}
-        return res
-
-
-class ModelStateFetchModeDescriptor:
-    def __get__(self, instance, cls=None):
-        if instance is None:
-            return self
-        res = instance.fetch_mode = FETCH_ONE
+        res = instance.__dict__[self.attribute_name] = {}
         return res
 
 
@@ -491,21 +457,23 @@ class ModelState:
     # explicit (non-auto) PKs. This impacts validation only; it has no effect
     # on the actual save.
     adding = True
-    fields_cache = ModelStateFieldsCacheDescriptor()
-    fetch_mode = ModelStateFetchModeDescriptor()
-    peers = ()
+    fields_cache = ModelStateCacheDescriptor()
+    related_managers_cache = ModelStateCacheDescriptor()
 
     def __getstate__(self):
         state = self.__dict__.copy()
-        # Weak references can't be pickled.
-        state.pop("peers", None)
+        if "fields_cache" in state:
+            state["fields_cache"] = self.fields_cache.copy()
+        # Manager instances stored in related_managers_cache won't necessarily
+        # be deserializable if they were dynamically created via an inner
+        # scope, e.g. create_forward_many_to_many_manager() and
+        # create_generic_related_manager().
+        if "related_managers_cache" in state:
+            state["related_managers_cache"] = {}
         return state
 
-    def __del__(self):
-        self.fields_cache.clear()
 
-
-class Model(AltersData, metaclass=ModelBase):
+class Model(metaclass=ModelBase):
     def __init__(self, *args, **kwargs):
         # Alias some things as locals to avoid repeat global lookups
         cls = self.__class__
@@ -520,10 +488,10 @@ class Model(AltersData, metaclass=ModelBase):
         # Set up the storage for instance state
         self._state = ModelState()
 
-        # There is a rather weird disparity here; if kwargs, it's set, then
-        # args overrides it. It should be one or the other; don't duplicate the
-        # work The reason for the kwargs check is that standard iterator passes
-        # in by args, and instantiation for iteration is 33% faster.
+        # There is a rather weird disparity here; if kwargs, it's set, then args
+        # overrides it. It should be one or the other; don't duplicate the work
+        # The reason for the kwargs check is that standard iterator passes in by
+        # args, and instantiation for iteration is 33% faster.
         if len(args) > len(opts.concrete_fields):
             # Daft, but matches old exception sans the err msg.
             raise IndexError("Number of args exceeds number of fields")
@@ -531,9 +499,9 @@ class Model(AltersData, metaclass=ModelBase):
         if not kwargs:
             fields_iter = iter(opts.concrete_fields)
             # The ordering of the zip calls matter - zip throws StopIteration
-            # when an iter throws it. So if the first iter throws it, the
-            # second is *not* consumed. We rely on this, so don't change the
-            # order without changing the logic.
+            # when an iter throws it. So if the first iter throws it, the second
+            # is *not* consumed. We rely on this, so don't change the order
+            # without changing the logic.
             for val, field in zip(args, fields_iter):
                 if val is _DEFERRED:
                     continue
@@ -557,7 +525,7 @@ class Model(AltersData, metaclass=ModelBase):
         for field in fields_iter:
             is_related_object = False
             # Virtual field
-            if field.column is None or field.generated:
+            if field.attname not in kwargs and field.column is None:
                 continue
             if kwargs:
                 if isinstance(field.remote_field, ForeignObjectRel):
@@ -567,8 +535,7 @@ class Model(AltersData, metaclass=ModelBase):
                         is_related_object = True
                     except KeyError:
                         try:
-                            # Object instance wasn't passed in -- must be an
-                            # ID.
+                            # Object instance wasn't passed in -- must be an ID.
                             val = kwargs.pop(field.attname)
                         except KeyError:
                             val = field.get_default()
@@ -622,7 +589,7 @@ class Model(AltersData, metaclass=ModelBase):
         post_init.send(sender=cls, instance=self)
 
     @classmethod
-    def from_db(cls, db, field_names, values, *, fetch_mode=None):
+    def from_db(cls, db, field_names, values):
         if len(values) != len(cls._meta.concrete_fields):
             values_iter = iter(values)
             values = [
@@ -632,8 +599,6 @@ class Model(AltersData, metaclass=ModelBase):
         new = cls(*values)
         new._state.adding = False
         new._state.db = db
-        if fetch_mode is not None:
-            new._state.fetch_mode = fetch_mode
         return new
 
     def __repr__(self):
@@ -647,12 +612,13 @@ class Model(AltersData, metaclass=ModelBase):
             return NotImplemented
         if self._meta.concrete_model != other._meta.concrete_model:
             return False
-        if not self._is_pk_set():
+        my_pk = self.pk
+        if my_pk is None:
             return self is other
-        return self.pk == other.pk
+        return my_pk == other.pk
 
     def __hash__(self):
-        if not self._is_pk_set():
+        if self.pk is None:
             raise TypeError("Model instances without primary key value are unhashable")
         return hash(self.pk)
 
@@ -666,7 +632,6 @@ class Model(AltersData, metaclass=ModelBase):
         """Hook to allow choosing the attributes to pickle."""
         state = self.__dict__.copy()
         state["_state"] = copy.copy(state["_state"])
-        state["_state"].fields_cache = state["_state"].fields_cache.copy()
         # memoryview cannot be pickled, so cast it to bytes and store
         # separately.
         _memoryview_attrs = []
@@ -713,21 +678,6 @@ class Model(AltersData, metaclass=ModelBase):
 
     pk = property(_get_pk_val, _set_pk_val)
 
-    def _is_pk_set(self, meta=None):
-        pk_val = self._get_pk_val(meta)
-
-        def _is_unset(value):
-            return (
-                value is None
-                # Empty value when db_default is used.
-                or isinstance(value, DatabaseDefault)
-            )
-
-        return not (
-            _is_unset(pk_val)
-            or (isinstance(pk_val, tuple) and any(_is_unset(f) for f in pk_val))
-        )
-
     def get_deferred_fields(self):
         """
         Return a set containing names of deferred fields for this instance.
@@ -738,7 +688,7 @@ class Model(AltersData, metaclass=ModelBase):
             if f.attname not in self.__dict__
         }
 
-    def refresh_from_db(self, using=None, fields=None, from_queryset=None):
+    def refresh_from_db(self, using=None, fields=None):
         """
         Reload field values from the database.
 
@@ -750,15 +700,14 @@ class Model(AltersData, metaclass=ModelBase):
         should be an iterable of field attnames. If fields is None, then
         all non-deferred fields are reloaded.
 
-        When fetching deferred fields for a single instance (the FETCH_ONE
-        fetch mode), the deferred loading uses this method.
+        When accessing deferred fields of an instance, the deferred loading
+        of the field will call this method.
         """
         if fields is None:
             self._prefetched_objects_cache = {}
         else:
             prefetched_objects_cache = getattr(self, "_prefetched_objects_cache", ())
-            fields = set(fields)
-            for field in fields.copy():
+            for field in fields:
                 if field in prefetched_objects_cache:
                     del prefetched_objects_cache[field]
                     fields.remove(field)
@@ -770,62 +719,41 @@ class Model(AltersData, metaclass=ModelBase):
                     "are not allowed in fields." % LOOKUP_SEP
                 )
 
-        if from_queryset is None:
-            hints = {"instance": self}
-            from_queryset = self.__class__._base_manager.db_manager(using, hints=hints)
-        elif using is not None:
-            from_queryset = from_queryset.using(using)
-
-        db_instance_qs = from_queryset.filter(pk=self.pk)
+        hints = {"instance": self}
+        db_instance_qs = self.__class__._base_manager.db_manager(
+            using, hints=hints
+        ).filter(pk=self.pk)
 
         # Use provided fields, if not set then reload all non-deferred fields.
         deferred_fields = self.get_deferred_fields()
         if fields is not None:
+            fields = list(fields)
             db_instance_qs = db_instance_qs.only(*fields)
         elif deferred_fields:
-            db_instance_qs = db_instance_qs.only(
-                *{
-                    f.attname
-                    for f in self._meta.concrete_fields
-                    if f.attname not in deferred_fields
-                }
-            )
+            fields = [
+                f.attname
+                for f in self._meta.concrete_fields
+                if f.attname not in deferred_fields
+            ]
+            db_instance_qs = db_instance_qs.only(*fields)
 
         db_instance = db_instance_qs.get()
         non_loaded_fields = db_instance.get_deferred_fields()
-        for field in self._meta.fields:
+        for field in self._meta.concrete_fields:
             if field.attname in non_loaded_fields:
                 # This field wasn't refreshed - skip ahead.
                 continue
-            if field.concrete:
-                setattr(self, field.attname, getattr(db_instance, field.attname))
-            # Clear or copy cached foreign keys.
-            if field.is_relation:
-                if field.is_cached(db_instance):
-                    field.set_cached_value(self, field.get_cached_value(db_instance))
-                elif field.is_cached(self):
-                    field.delete_cached_value(self)
+            setattr(self, field.attname, getattr(db_instance, field.attname))
+            # Clear cached foreign keys.
+            if field.is_relation and field.is_cached(self):
+                field.delete_cached_value(self)
 
         # Clear cached relations.
-        for rel in self._meta.related_objects:
-            if (fields is None or rel.name in fields) and rel.is_cached(self):
-                rel.delete_cached_value(self)
-
-        # Clear cached private relations.
-        for field in self._meta.private_fields:
-            if (
-                (fields is None or field.name in fields)
-                and field.is_relation
-                and field.is_cached(self)
-            ):
+        for field in self._meta.related_objects:
+            if field.is_cached(self):
                 field.delete_cached_value(self)
 
         self._state.db = db_instance._state.db
-
-    async def arefresh_from_db(self, using=None, fields=None, from_queryset=None):
-        return await sync_to_async(self.refresh_from_db)(
-            using=using, fields=fields, from_queryset=from_queryset
-        )
 
     def serializable_value(self, field_name):
         """
@@ -845,12 +773,7 @@ class Model(AltersData, metaclass=ModelBase):
         return getattr(self, field.attname)
 
     def save(
-        self,
-        *,
-        force_insert=False,
-        force_update=False,
-        using=None,
-        update_fields=None,
+        self, force_insert=False, force_update=False, using=None, update_fields=None
     ):
         """
         Save the current instance. Override this in a subclass if you want to
@@ -860,18 +783,13 @@ class Model(AltersData, metaclass=ModelBase):
         that the "save" must be an SQL insert or update (or equivalent for
         non-SQL backends), respectively. Normally, they should not be set.
         """
-
         self._prepare_related_fields_for_save(operation_name="save")
 
         using = using or router.db_for_write(self.__class__, instance=self)
         if force_insert and (force_update or update_fields):
             raise ValueError("Cannot force both insert and updating in model saving.")
 
-        deferred_non_generated_fields = {
-            f.attname
-            for f in self._meta.concrete_fields
-            if f.attname not in self.__dict__ and f.generated is False
-        }
+        deferred_fields = self.get_deferred_fields()
         if update_fields is not None:
             # If update_fields is empty, skip the save. We do also check for
             # no-op saves later on for inheritance cases. This bailout is
@@ -880,30 +798,32 @@ class Model(AltersData, metaclass=ModelBase):
                 return
 
             update_fields = frozenset(update_fields)
-            field_names = self._meta._non_pk_concrete_field_names
-            not_updatable_fields = update_fields.difference(field_names)
+            field_names = set()
 
-            if not_updatable_fields:
+            for field in self._meta.concrete_fields:
+                if not field.primary_key:
+                    field_names.add(field.name)
+
+                    if field.name != field.attname:
+                        field_names.add(field.attname)
+
+            non_model_fields = update_fields.difference(field_names)
+
+            if non_model_fields:
                 raise ValueError(
                     "The following fields do not exist in this model, are m2m "
-                    "fields, primary keys, or are non-concrete fields: %s"
-                    % ", ".join(not_updatable_fields)
+                    "fields, or are non-concrete fields: %s"
+                    % ", ".join(non_model_fields)
                 )
 
         # If saving to the same database, and this model is deferred, then
         # automatically do an "update_fields" save on the loaded fields.
-        elif (
-            not force_insert
-            and deferred_non_generated_fields
-            and using == self._state.db
-            and self._is_pk_set()
-        ):
+        elif not force_insert and deferred_fields and using == self._state.db:
             field_names = set()
-            pk_fields = self._meta.pk_fields
             for field in self._meta.concrete_fields:
-                if field not in pk_fields and not hasattr(field, "through"):
+                if not field.primary_key and not hasattr(field, "through"):
                     field_names.add(field.attname)
-            loaded_fields = field_names.difference(deferred_non_generated_fields)
+            loaded_fields = field_names.difference(deferred_fields)
             if loaded_fields:
                 update_fields = frozenset(loaded_fields)
 
@@ -915,43 +835,6 @@ class Model(AltersData, metaclass=ModelBase):
         )
 
     save.alters_data = True
-
-    async def asave(
-        self,
-        *,
-        force_insert=False,
-        force_update=False,
-        using=None,
-        update_fields=None,
-    ):
-        return await sync_to_async(self.save)(
-            force_insert=force_insert,
-            force_update=force_update,
-            using=using,
-            update_fields=update_fields,
-        )
-
-    asave.alters_data = True
-
-    @classmethod
-    def _validate_force_insert(cls, force_insert):
-        if force_insert is False:
-            return ()
-        if force_insert is True:
-            return (cls,)
-        if not isinstance(force_insert, tuple):
-            raise TypeError("force_insert must be a bool or tuple.")
-        for member in force_insert:
-            if not isinstance(member, ModelBase):
-                raise TypeError(
-                    f"Invalid force_insert member. {member!r} must be a model subclass."
-                )
-            if not issubclass(cls, member):
-                raise TypeError(
-                    f"Invalid force_insert member. {member.__qualname__} must be a "
-                    f"base of {cls.__qualname__}."
-                )
-        return force_insert
 
     def save_base(
         self,
@@ -994,11 +877,7 @@ class Model(AltersData, metaclass=ModelBase):
         with context_manager:
             parent_inserted = False
             if not raw:
-                # Validate force insert only when parents are inserted.
-                force_insert = self._validate_force_insert(force_insert)
-                parent_inserted = self._save_parents(
-                    cls, using, update_fields, force_insert
-                )
+                parent_inserted = self._save_parents(cls, using, update_fields)
             updated = self._save_table(
                 raw,
                 cls,
@@ -1025,14 +904,10 @@ class Model(AltersData, metaclass=ModelBase):
 
     save_base.alters_data = True
 
-    def _save_parents(
-        self, cls, using, update_fields, force_insert, updated_parents=None
-    ):
+    def _save_parents(self, cls, using, update_fields):
         """Save all the parents of cls using values from self."""
         meta = cls._meta
         inserted = False
-        if updated_parents is None:
-            updated_parents = {}
         for parent, field in meta.parents.items():
             # Make sure the link fields are synced between parent and self.
             if (
@@ -1041,24 +916,16 @@ class Model(AltersData, metaclass=ModelBase):
                 and getattr(self, field.attname) is not None
             ):
                 setattr(self, parent._meta.pk.attname, getattr(self, field.attname))
-            if (parent_updated := updated_parents.get(parent)) is None:
-                parent_inserted = self._save_parents(
-                    cls=parent,
-                    using=using,
-                    update_fields=update_fields,
-                    force_insert=force_insert,
-                    updated_parents=updated_parents,
-                )
-                updated = self._save_table(
-                    cls=parent,
-                    using=using,
-                    update_fields=update_fields,
-                    force_insert=parent_inserted or issubclass(parent, force_insert),
-                )
-                if not updated:
-                    inserted = True
-                updated_parents[parent] = updated
-            elif not parent_updated:
+            parent_inserted = self._save_parents(
+                cls=parent, using=using, update_fields=update_fields
+            )
+            updated = self._save_table(
+                cls=parent,
+                using=using,
+                update_fields=update_fields,
+                force_insert=parent_inserted,
+            )
+            if not updated:
                 inserted = True
             # Set the parent's PK value to self.
             if field:
@@ -1086,26 +953,20 @@ class Model(AltersData, metaclass=ModelBase):
         for a single table.
         """
         meta = cls._meta
-        pk_fields = meta.pk_fields
-        non_pks_non_generated = [
-            f
-            for f in meta.local_concrete_fields
-            if f not in pk_fields and not f.generated
-        ]
+        non_pks = [f for f in meta.local_concrete_fields if not f.primary_key]
 
         if update_fields:
-            non_pks_non_generated = [
+            non_pks = [
                 f
-                for f in non_pks_non_generated
+                for f in non_pks
                 if f.name in update_fields or f.attname in update_fields
             ]
 
-        if not self._is_pk_set(meta) and not isinstance(
-            getattr(self, meta.pk.attname), DatabaseDefault
-        ):
+        pk_val = self._get_pk_val(meta)
+        if pk_val is None:
             pk_val = meta.pk.get_pk_value_on_save(self)
             setattr(self, meta.pk.attname, pk_val)
-        pk_set = self._is_pk_set(meta)
+        pk_set = pk_val is not None
         if not pk_set and (force_update or update_fields):
             raise ValueError("Cannot force an update in save() with no primary key.")
         updated = False
@@ -1113,13 +974,12 @@ class Model(AltersData, metaclass=ModelBase):
         if (
             not raw
             and not force_insert
-            and not force_update
             and self._state.adding
-            and all(f.has_default() or f.has_db_default() for f in meta.pk_fields)
+            and meta.pk.default
+            and meta.pk.default is not NOT_PROVIDED
         ):
             force_insert = True
-        # If possible, try an UPDATE. If that doesn't update anything, do an
-        # INSERT.
+        # If possible, try an UPDATE. If that doesn't update anything, do an INSERT.
         if pk_set and not force_insert:
             base_qs = cls._base_manager.using(using)
             values = [
@@ -1128,40 +988,16 @@ class Model(AltersData, metaclass=ModelBase):
                     None,
                     (getattr(self, f.attname) if raw else f.pre_save(self, False)),
                 )
-                for f in non_pks_non_generated
+                for f in non_pks
             ]
             forced_update = update_fields or force_update
-            pk_val = self._get_pk_val(meta)
-            returning_fields = [
-                f
-                for f in meta.local_concrete_fields
-                if (
-                    f.generated
-                    and f.referenced_fields.intersection(non_pks_non_generated)
-                )
-            ]
-            for field, _model, value in values:
-                if (update_fields is None or field.name in update_fields) and hasattr(
-                    value, "resolve_expression"
-                ):
-                    returning_fields.append(field)
-            results = self._do_update(
-                base_qs,
-                using,
-                pk_val,
-                values,
-                update_fields,
-                forced_update,
-                returning_fields,
+            updated = self._do_update(
+                base_qs, using, pk_val, values, update_fields, forced_update
             )
-            if updated := bool(results):
-                self._assign_returned_values(results[0], returning_fields)
-            elif force_update:
-                raise self.NotUpdated("Forced update did not affect any rows.")
-            elif update_fields:
-                raise self.NotUpdated(
-                    "Save with update_fields did not affect any rows."
-                )
+            if force_update and not updated:
+                raise DatabaseError("Forced update did not affect any rows.")
+            if update_fields and not updated:
+                raise DatabaseError("Save with update_fields did not affect any rows.")
         if not updated:
             if meta.order_with_respect_to:
                 # If this is a model with an order_with_respect_to
@@ -1180,76 +1016,46 @@ class Model(AltersData, metaclass=ModelBase):
                         ),
                     )["_order__max"]
                 )
-            insert_fields = [
-                f
-                for f in meta.local_concrete_fields
-                if not f.generated and (pk_set or f is not meta.auto_field)
-            ]
-            returning_fields = list(meta.db_returning_fields)
-            can_return_columns_from_insert = connections[
-                using
-            ].features.can_return_columns_from_insert
-            for field in insert_fields:
-                value = (
-                    getattr(self, field.attname)
-                    if raw
-                    else field.pre_save(self, add=True)
-                )
-                if hasattr(value, "resolve_expression"):
-                    if field not in returning_fields:
-                        returning_fields.append(field)
-                elif (
-                    field.db_returning
-                    and not can_return_columns_from_insert
-                    and not (pk_set and field is meta.auto_field)
-                ):
-                    returning_fields.remove(field)
+            fields = meta.local_concrete_fields
+            if not pk_set:
+                fields = [f for f in fields if f is not meta.auto_field]
+
+            returning_fields = meta.db_returning_fields
             results = self._do_insert(
-                cls._base_manager, using, insert_fields, returning_fields, raw
+                cls._base_manager, using, fields, returning_fields, raw
             )
             if results:
-                self._assign_returned_values(results[0], returning_fields)
+                for value, field in zip(results[0], returning_fields):
+                    setattr(self, field.attname, value)
         return updated
 
-    def _do_update(
-        self,
-        base_qs,
-        using,
-        pk_val,
-        values,
-        update_fields,
-        forced_update,
-        returning_fields,
-    ):
+    def _do_update(self, base_qs, using, pk_val, values, update_fields, forced_update):
         """
-        Try to update the model. Return a list of updated fields if the model
-        was updated (if an update query was done and a matching row was
-        found in the DB).
+        Try to update the model. Return True if the model was updated (if an
+        update query was done and a matching row was found in the DB).
         """
         filtered = base_qs.filter(pk=pk_val)
         if not values:
             # We can end up here when saving a model in inheritance chain where
             # update_fields doesn't target any field in current model. In that
-            # case we just say the update succeeded. Another case ending up
-            # here is a model with just PK - in that case check that the PK
-            # still exists.
-            if update_fields is not None or filtered.exists():
-                return [()]
-            return []
+            # case we just say the update succeeded. Another case ending up here
+            # is a model with just PK - in that case check that the PK still
+            # exists.
+            return update_fields is not None or filtered.exists()
         if self._meta.select_on_save and not forced_update:
-            # It may happen that the object is deleted from the DB right after
-            # this check, causing the subsequent UPDATE to return zero matching
-            # rows. The same result can occur in some rare cases when the
-            # database returns zero despite the UPDATE being executed
-            # successfully (a row is matched and updated). In order to
-            # distinguish these two cases, the object's existence in the
-            # database is again checked for if the UPDATE query returns 0.
-            if not filtered.exists():
-                return []
-            if results := filtered._update(values, returning_fields):
-                return results
-            return [()] if filtered.exists() else []
-        return filtered._update(values, returning_fields)
+            return (
+                filtered.exists()
+                and
+                # It may happen that the object is deleted from the DB right after
+                # this check, causing the subsequent UPDATE to return zero matching
+                # rows. The same result can occur in some rare cases when the
+                # database returns zero despite the UPDATE being executed
+                # successfully (a row is matched and updated). In order to
+                # distinguish these two cases, the object's existence in the
+                # database is again checked for if the UPDATE query returns 0.
+                (filtered._update(values) > 0 or filtered.exists())
+            )
+        return filtered._update(values) > 0
 
     def _do_insert(self, manager, using, fields, returning_fields, raw):
         """
@@ -1264,20 +1070,10 @@ class Model(AltersData, metaclass=ModelBase):
             raw=raw,
         )
 
-    def _assign_returned_values(self, returned_values, returning_fields):
-        returning_fields_iter = iter(returning_fields)
-        for value, field in zip(returned_values, returning_fields_iter):
-            setattr(self, field.attname, value)
-        # Defer all fields that were meant to be updated with their database
-        # resolved values but couldn't as they are effectively stale.
-        for field in returning_fields_iter:
-            self.__dict__.pop(field.attname, None)
-
     def _prepare_related_fields_for_save(self, operation_name, fields=None):
         # Ensure that a model instance without a PK hasn't been assigned to
-        # a ForeignKey, GenericForeignKey or OneToOneField on this model. If
-        # the field is nullable, allowing the save would result in silent data
-        # loss.
+        # a ForeignKey or OneToOneField on this model. If the field is
+        # nullable, allowing the save would result in silent data loss.
         for field in self._meta.concrete_fields:
             if fields and field not in fields:
                 continue
@@ -1293,7 +1089,7 @@ class Model(AltersData, metaclass=ModelBase):
                 # database to raise an IntegrityError if applicable. If
                 # constraints aren't supported by the database, there's the
                 # unavoidable risk of data corruption.
-                if not obj._is_pk_set():
+                if obj.pk is None:
                     # Remove the object from a related instance cache.
                     if not field.remote_field.multiple:
                         field.remote_field.delete_cached_value(obj)
@@ -1301,36 +1097,19 @@ class Model(AltersData, metaclass=ModelBase):
                         "%s() prohibited to prevent data loss due to unsaved "
                         "related object '%s'." % (operation_name, field.name)
                     )
-                if (
-                    field_val := getattr(self, field.attname)
-                ) in field.empty_values or isinstance(field_val, Expression):
-                    # Set related object if it has been saved after an
-                    # assignment.
-                    setattr(self, field.name, obj)
+                elif getattr(self, field.attname) in field.empty_values:
+                    # Use pk from related object if it has been saved after
+                    # an assignment.
+                    setattr(self, field.attname, obj.pk)
                 # If the relationship's pk/to_field was changed, clear the
                 # cached relationship.
                 if getattr(obj, field.target_field.attname) != getattr(
                     self, field.attname
                 ):
                     field.delete_cached_value(self)
-        # GenericForeignKeys are private.
-        for field in self._meta.private_fields:
-            if fields and field not in fields:
-                continue
-            if (
-                field.is_relation
-                and field.is_cached(self)
-                and hasattr(field, "fk_field")
-            ):
-                obj = field.get_cached_value(self, default=None)
-                if obj and not obj._is_pk_set():
-                    raise ValueError(
-                        f"{operation_name}() prohibited to prevent data loss due to "
-                        f"unsaved related object '{field.name}'."
-                    )
 
     def delete(self, using=None, keep_parents=False):
-        if not self._is_pk_set():
+        if self.pk is None:
             raise ValueError(
                 "%s object can't be deleted because its %s attribute is set "
                 "to None." % (self._meta.object_name, self._meta.pk.attname)
@@ -1342,14 +1121,6 @@ class Model(AltersData, metaclass=ModelBase):
 
     delete.alters_data = True
 
-    async def adelete(self, using=None, keep_parents=False):
-        return await sync_to_async(self.delete)(
-            using=using,
-            keep_parents=keep_parents,
-        )
-
-    adelete.alters_data = True
-
     def _get_FIELD_display(self, field):
         value = getattr(self, field.attname)
         choices_dict = dict(make_hashable(field.flatchoices))
@@ -1359,13 +1130,13 @@ class Model(AltersData, metaclass=ModelBase):
         )
 
     def _get_next_or_previous_by_FIELD(self, field, is_next, **kwargs):
-        if not self._is_pk_set():
+        if not self.pk:
             raise ValueError("get_next/get_previous cannot be used on unsaved objects.")
         op = "gt" if is_next else "lt"
         order = "" if is_next else "-"
         param = getattr(self, field.attname)
-        q = Q.create([(field.name, param), (f"pk__{op}", self.pk)], connector=Q.AND)
-        q = Q.create([q, (f"{field.name}__{op}", param)], connector=Q.OR)
+        q = Q((field.name, param), (f"pk__{op}", self.pk), _connector=Q.AND)
+        q = Q(q, (f"{field.name}__{op}", param), _connector=Q.OR)
         qs = (
             self.__class__._default_manager.using(self._state.db)
             .filter(**kwargs)
@@ -1402,54 +1173,8 @@ class Model(AltersData, metaclass=ModelBase):
             setattr(self, cachename, obj)
         return getattr(self, cachename)
 
-    def _get_field_expression_map(self, meta, exclude=None):
-        if exclude is None:
-            exclude = set()
-        meta = meta or self._meta
-        field_map = {}
-        generated_fields = []
-        for field in meta.local_fields:
-            if field.name in exclude:
-                continue
-            if field.generated:
-                if any(
-                    ref[0] in exclude
-                    for ref in self._get_expr_references(field.expression)
-                ):
-                    continue
-                generated_fields.append(field)
-                continue
-            if (
-                isinstance(field.remote_field, ForeignObjectRel)
-                and field not in meta.local_concrete_fields
-            ):
-                value = tuple(
-                    getattr(self, from_field) for from_field in field.from_fields
-                )
-                if len(value) == 1:
-                    value = value[0]
-            elif field.concrete:
-                value = getattr(self, field.attname)
-            else:
-                continue
-            if not value or not hasattr(value, "resolve_expression"):
-                value = Value(value, field)
-            field_map[field.name] = value
-            field_map[field.attname] = value
-        if "pk" not in exclude:
-            field_map["pk"] = Value(self.pk, meta.pk)
-        if generated_fields:
-            replacements = {F(name): value for name, value in field_map.items()}
-            for generated_field in generated_fields:
-                field_map[generated_field.name] = ExpressionWrapper(
-                    generated_field.expression.replace_expressions(replacements),
-                    generated_field.output_field,
-                )
-
-        return field_map
-
     def prepare_database_save(self, field):
-        if not self._is_pk_set():
+        if self.pk is None:
             raise ValueError(
                 "Unsaved model instance %r cannot be used in an ORM query." % self
             )
@@ -1460,8 +1185,7 @@ class Model(AltersData, metaclass=ModelBase):
         Hook for doing any extra model-wide validation after clean() has been
         called on every field by self.clean_fields. Any ValidationError raised
         by this method will not be associated with a particular field; it will
-        have a special-case association with the field defined by
-        NON_FIELD_ERRORS.
+        have a special-case association with the field defined by NON_FIELD_ERRORS.
         """
         pass
 
@@ -1481,7 +1205,7 @@ class Model(AltersData, metaclass=ModelBase):
         if errors:
             raise ValidationError(errors)
 
-    def _get_unique_checks(self, exclude=None, include_meta_constraints=False):
+    def _get_unique_checks(self, exclude=None):
         """
         Return a list of checks to perform. Since validate_unique() could be
         called from a ModelForm, some fields may have been excluded; we can't
@@ -1490,19 +1214,17 @@ class Model(AltersData, metaclass=ModelBase):
         but they need to be passed in via the exclude argument.
         """
         if exclude is None:
-            exclude = set()
+            exclude = []
         unique_checks = []
 
         unique_togethers = [(self.__class__, self._meta.unique_together)]
-        constraints = []
-        if include_meta_constraints:
-            constraints = [(self.__class__, self._meta.total_unique_constraints)]
-        for parent_class in self._meta.all_parents:
+        constraints = [(self.__class__, self._meta.total_unique_constraints)]
+        for parent_class in self._meta.get_parent_list():
             if parent_class._meta.unique_together:
                 unique_togethers.append(
                     (parent_class, parent_class._meta.unique_together)
                 )
-            if include_meta_constraints and parent_class._meta.total_unique_constraints:
+            if parent_class._meta.total_unique_constraints:
                 constraints.append(
                     (parent_class, parent_class._meta.total_unique_constraints)
                 )
@@ -1513,11 +1235,10 @@ class Model(AltersData, metaclass=ModelBase):
                     # Add the check if the field isn't excluded.
                     unique_checks.append((model_class, tuple(check)))
 
-        if include_meta_constraints:
-            for model_class, model_constraints in constraints:
-                for constraint in model_constraints:
-                    if not any(name in exclude for name in constraint.fields):
-                        unique_checks.append((model_class, constraint.fields))
+        for model_class, model_constraints in constraints:
+            for constraint in model_constraints:
+                if not any(name in exclude for name in constraint.fields):
+                    unique_checks.append((model_class, constraint.fields))
 
         # These are checks for the unique_for_<date/year/month>.
         date_checks = []
@@ -1526,18 +1247,13 @@ class Model(AltersData, metaclass=ModelBase):
         # the list of checks.
 
         fields_with_class = [(self.__class__, self._meta.local_fields)]
-        for parent_class in self._meta.all_parents:
+        for parent_class in self._meta.get_parent_list():
             fields_with_class.append((parent_class, parent_class._meta.local_fields))
 
         for model_class, fields in fields_with_class:
             for f in fields:
                 name = f.name
                 if name in exclude:
-                    continue
-                if isinstance(f, CompositePrimaryKey):
-                    names = tuple(field.name for field in f.fields)
-                    if exclude.isdisjoint(names):
-                        unique_checks.append((model_class, names))
                     continue
                 if f.unique:
                     unique_checks.append((model_class, (name,)))
@@ -1561,20 +1277,13 @@ class Model(AltersData, metaclass=ModelBase):
                 f = self._meta.get_field(field_name)
                 lookup_value = getattr(self, f.attname)
                 # TODO: Handle multiple backends with different feature flags.
-                if (
-                    lookup_value is None
-                    or (
-                        lookup_value == ""
-                        and connection.features.interprets_empty_strings_as_nulls
-                    )
-                    or (
-                        isinstance(lookup_value, DatabaseDefault)
-                        and not isinstance(lookup_value.expression, Value)
-                    )
+                if lookup_value is None or (
+                    lookup_value == ""
+                    and connection.features.interprets_empty_strings_as_nulls
                 ):
                     # no value, skip the lookup
                     continue
-                if f in model_class._meta.pk_fields and not self._state.adding:
+                if f.primary_key and not self._state.adding:
                     # no need to check for unique primary key when editing
                     continue
                 lookup_kwargs[str(field_name)] = lookup_value
@@ -1592,7 +1301,7 @@ class Model(AltersData, metaclass=ModelBase):
             # allows single model to have effectively multiple primary keys.
             # Refs #17615.
             model_class_pk = self._get_pk_val(model_class._meta)
-            if not self._state.adding and self._is_pk_set(model_class._meta):
+            if not self._state.adding and model_class_pk is not None:
                 qs = qs.exclude(pk=model_class_pk)
             if qs.exists():
                 if len(unique_check) == 1:
@@ -1610,7 +1319,7 @@ class Model(AltersData, metaclass=ModelBase):
         for model_class, lookup_type, field, unique_for in date_checks:
             lookup_kwargs = {}
             # there's a ticket to add a date lookup, we can remove this special
-            # case if that makes its way in
+            # case if that makes it's way in
             date = getattr(self, unique_for)
             if date is None:
                 continue
@@ -1627,7 +1336,7 @@ class Model(AltersData, metaclass=ModelBase):
             qs = model_class._default_manager.filter(**lookup_kwargs)
             # Exclude the current object from the query if we are editing an
             # instance (as opposed to creating a new one)
-            if not self._state.adding and self._is_pk_set():
+            if not self._state.adding and self.pk is not None:
                 qs = qs.exclude(pk=self.pk)
 
             if qs.exists():
@@ -1685,44 +1394,16 @@ class Model(AltersData, metaclass=ModelBase):
                 params=params,
             )
 
-    def get_constraints(self):
-        constraints = [(self.__class__, self._meta.constraints)]
-        for parent_class in self._meta.all_parents:
-            if parent_class._meta.constraints:
-                constraints.append((parent_class, parent_class._meta.constraints))
-        return constraints
-
-    def validate_constraints(self, exclude=None):
-        constraints = self.get_constraints()
-        using = router.db_for_write(self.__class__, instance=self)
-
-        errors = {}
-        for model_class, model_constraints in constraints:
-            for constraint in model_constraints:
-                try:
-                    constraint.validate(model_class, self, exclude=exclude, using=using)
-                except ValidationError as e:
-                    if (
-                        getattr(e, "code", None) == "unique"
-                        and len(constraint.fields) == 1
-                    ):
-                        errors.setdefault(constraint.fields[0], []).append(e)
-                    else:
-                        errors = e.update_error_dict(errors)
-        if errors:
-            raise ValidationError(errors)
-
-    def full_clean(self, exclude=None, validate_unique=True, validate_constraints=True):
+    def full_clean(self, exclude=None, validate_unique=True):
         """
-        Call clean_fields(), clean(), validate_unique(), and
-        validate_constraints() on the model. Raise a ValidationError for any
-        errors that occur.
+        Call clean_fields(), clean(), and validate_unique() on the model.
+        Raise a ValidationError for any errors that occur.
         """
         errors = {}
         if exclude is None:
-            exclude = set()
+            exclude = []
         else:
-            exclude = set(exclude)
+            exclude = list(exclude)
 
         try:
             self.clean_fields(exclude=exclude)
@@ -1740,19 +1421,9 @@ class Model(AltersData, metaclass=ModelBase):
         if validate_unique:
             for name in errors:
                 if name != NON_FIELD_ERRORS and name not in exclude:
-                    exclude.add(name)
+                    exclude.append(name)
             try:
                 self.validate_unique(exclude=exclude)
-            except ValidationError as e:
-                errors = e.update_error_dict(errors)
-
-        # Run constraints checks, but only for fields that passed validation.
-        if validate_constraints:
-            for name in errors:
-                if name != NON_FIELD_ERRORS and name not in exclude:
-                    exclude.add(name)
-            try:
-                self.validate_constraints(exclude=exclude)
             except ValidationError as e:
                 errors = e.update_error_dict(errors)
 
@@ -1765,19 +1436,16 @@ class Model(AltersData, metaclass=ModelBase):
         of all validation errors if any occur.
         """
         if exclude is None:
-            exclude = set()
+            exclude = []
 
         errors = {}
         for f in self._meta.fields:
-            if f.name in exclude or f.generated:
+            if f.name in exclude:
                 continue
             # Skip validation for empty fields with blank=True. The developer
             # is responsible for making sure they have a valid value.
             raw_value = getattr(self, f.attname)
             if f.blank and raw_value in f.empty_values:
-                continue
-            # Skip validation for empty fields when db_default is used.
-            if isinstance(raw_value, DatabaseDefault):
                 continue
             try:
                 setattr(self, f.attname, f.clean(raw_value, self))
@@ -1800,7 +1468,6 @@ class Model(AltersData, metaclass=ModelBase):
                 *cls._check_fields(**kwargs),
                 *cls._check_m2m_through_same_relationship(),
                 *cls._check_long_column_names(databases),
-                *cls._check_related_fields(),
             ]
             clash_errors = (
                 *cls._check_id_field(),
@@ -1815,97 +1482,47 @@ class Model(AltersData, metaclass=ModelBase):
             if not clash_errors:
                 errors.extend(cls._check_column_name_clashes())
             errors += [
+                *cls._check_index_together(),
                 *cls._check_unique_together(),
                 *cls._check_indexes(databases),
                 *cls._check_ordering(),
                 *cls._check_constraints(databases),
-                *cls._check_db_table_comment(databases),
-                *cls._check_composite_pk(),
+                *cls._check_default_pk(),
             ]
 
         return errors
 
     @classmethod
-    def _check_composite_pk(cls):
-        errors = []
-        meta = cls._meta
-        pk = meta.pk
-
-        if meta.proxy or not isinstance(pk, CompositePrimaryKey):
-            return errors
-
-        seen_columns = defaultdict(list)
-
-        for field_name in pk.field_names:
-            hint = None
-
-            try:
-                field = meta.get_field(field_name)
-            except FieldDoesNotExist:
-                field = None
-
-            if not field:
-                hint = f"{field_name!r} is not a valid field."
-            elif not field.column:
-                hint = f"{field_name!r} field has no column."
-            elif field.null:
-                hint = f"{field_name!r} field may not set 'null=True'."
-            elif field.generated:
-                hint = f"{field_name!r} field is a generated field."
-            elif field not in meta.local_fields:
-                hint = f"{field_name!r} field is not a local field."
-            else:
-                seen_columns[field.column].append(field_name)
-
-            if hint:
-                errors.append(
-                    checks.Error(
-                        f"{field_name!r} cannot be included in the composite primary "
-                        "key.",
-                        hint=hint,
-                        obj=cls,
-                        id="models.E042",
-                    )
-                )
-
-        for column, field_names in seen_columns.items():
-            if len(field_names) > 1:
-                field_name, *rest = field_names
-                duplicates = ", ".join(repr(field) for field in rest)
-                errors.append(
-                    checks.Error(
-                        f"{duplicates} cannot be included in the composite primary "
-                        "key.",
-                        hint=f"{duplicates} and {field_name!r} are the same fields.",
-                        obj=cls,
-                        id="models.E042",
-                    )
-                )
-
-        return errors
-
-    @classmethod
-    def _check_db_table_comment(cls, databases):
-        if not cls._meta.db_table_comment:
-            return []
-        errors = []
-        for db in databases:
-            if not router.allow_migrate_model(db, cls):
-                continue
-            connection = connections[db]
-            if not (
-                connection.features.supports_comments
-                or "supports_comments" in cls._meta.required_db_features
-            ):
-                errors.append(
-                    checks.Warning(
-                        f"{connection.display_name} does not support comments on "
-                        f"tables (db_table_comment).",
-                        obj=cls,
-                        id="models.W046",
-                    )
-                )
-        return errors
+    def _check_default_pk(cls):
+        if (
+            not cls._meta.abstract
+            and cls._meta.pk.auto_created
+            and
+            # Inherited PKs are checked in parents models.
+            not (
+                isinstance(cls._meta.pk, OneToOneField)
+                and cls._meta.pk.remote_field.parent_link
+            )
+            and not settings.is_overridden("DEFAULT_AUTO_FIELD")
+            and cls._meta.app_config
+            and not cls._meta.app_config._is_default_auto_field_overridden
+        ):
+            return [
+                checks.Warning(
+                    f"Auto-created primary key used when not defining a "
+                    f"primary key type, by default "
+                    f"'{settings.DEFAULT_AUTO_FIELD}'.",
+                    hint=(
+                        f"Configure the DEFAULT_AUTO_FIELD setting or the "
+                        f"{cls._meta.app_config.__class__.__qualname__}."
+                        f"default_auto_field attribute to point to a subclass "
+                        f"of AutoField, e.g. 'django.db.models.BigAutoField'."
+                    ),
+                    obj=cls,
+                    id="models.W042",
+                ),
+            ]
+        return []
 
     @classmethod
     def _check_swappable(cls):
@@ -1967,9 +1584,7 @@ class Model(AltersData, metaclass=ModelBase):
 
     @classmethod
     def _check_m2m_through_same_relationship(cls):
-        """
-        Check if no relationship model is used by more than one m2m field.
-        """
+        """Check if no relationship model is used by more than one m2m field."""
 
         errors = []
         seen_intermediary_signatures = []
@@ -2029,7 +1644,7 @@ class Model(AltersData, metaclass=ModelBase):
         used_fields = {}  # name or attname -> field
 
         # Check that multi-inheritance doesn't cause field name shadowing.
-        for parent in cls._meta.all_parents:
+        for parent in cls._meta.get_parent_list():
             for f in parent._meta.local_fields:
                 clash = used_fields.get(f.name) or used_fields.get(f.attname) or None
                 if clash:
@@ -2049,25 +1664,10 @@ class Model(AltersData, metaclass=ModelBase):
         # Check that fields defined in the model don't clash with fields from
         # parents, including auto-generated fields like multi-table inheritance
         # child accessors.
-        for parent in cls._meta.all_parents:
+        for parent in cls._meta.get_parent_list():
             for f in parent._meta.get_fields():
                 if f not in used_fields:
                     used_fields[f.name] = f
-
-        # Check that parent links in diamond-shaped MTI models don't clash.
-        for parent_link in cls._meta.parents.values():
-            if not parent_link:
-                continue
-            clash = used_fields.get(parent_link.name) or None
-            if clash:
-                errors.append(
-                    checks.Error(
-                        f"The field '{parent_link.name}' clashes with the field "
-                        f"'{clash.name}' from model '{clash.model._meta}'.",
-                        obj=cls,
-                        id="models.E006",
-                    )
-                )
 
         for f in cls._meta.local_fields:
             clash = used_fields.get(f.name) or used_fields.get(f.attname) or None
@@ -2094,13 +1694,12 @@ class Model(AltersData, metaclass=ModelBase):
 
     @classmethod
     def _check_column_name_clashes(cls):
-        # Store a list of column names which have already been used by other
-        # fields.
+        # Store a list of column names which have already been used by other fields.
         used_column_names = []
         errors = []
 
         for f in cls._meta.local_fields:
-            column_name = f.column
+            _, column_name = f.get_attname_column()
 
             # Ensure the column name is not already in use.
             if column_name and column_name in used_column_names:
@@ -2147,7 +1746,7 @@ class Model(AltersData, metaclass=ModelBase):
         errors = []
         property_names = cls._meta._property_names
         related_field_accessors = (
-            f.attname
+            f.get_attname()
             for f in cls._meta._get_fields(reverse=False)
             if f.is_relation and f.related_model is not None
         )
@@ -2176,6 +1775,35 @@ class Model(AltersData, metaclass=ModelBase):
                 )
             )
         return errors
+
+    @classmethod
+    def _check_index_together(cls):
+        """Check the value of "index_together" option."""
+        if not isinstance(cls._meta.index_together, (tuple, list)):
+            return [
+                checks.Error(
+                    "'index_together' must be a list or tuple.",
+                    obj=cls,
+                    id="models.E008",
+                )
+            ]
+
+        elif any(
+            not isinstance(fields, (tuple, list)) for fields in cls._meta.index_together
+        ):
+            return [
+                checks.Error(
+                    "All 'index_together' elements must be lists or tuples.",
+                    obj=cls,
+                    id="models.E009",
+                )
+            ]
+
+        else:
+            errors = []
+            for fields in cls._meta.index_together:
+                errors.extend(cls._check_local_fields(fields, "index_together"))
+            return errors
 
     @classmethod
     def _check_unique_together(cls):
@@ -2209,13 +1837,93 @@ class Model(AltersData, metaclass=ModelBase):
 
     @classmethod
     def _check_indexes(cls, databases):
+        """Check fields, names, and conditions of indexes."""
         errors = []
+        references = set()
+        for index in cls._meta.indexes:
+            # Index name can't start with an underscore or a number, restricted
+            # for cross-database compatibility with Oracle.
+            if index.name[0] == "_" or index.name[0].isdigit():
+                errors.append(
+                    checks.Error(
+                        "The index name '%s' cannot start with an underscore "
+                        "or a number." % index.name,
+                        obj=cls,
+                        id="models.E033",
+                    ),
+                )
+            if len(index.name) > index.max_name_length:
+                errors.append(
+                    checks.Error(
+                        "The index name '%s' cannot be longer than %d "
+                        "characters." % (index.name, index.max_name_length),
+                        obj=cls,
+                        id="models.E034",
+                    ),
+                )
+            if index.contains_expressions:
+                for expression in index.expressions:
+                    references.update(
+                        ref[0] for ref in cls._get_expr_references(expression)
+                    )
         for db in databases:
             if not router.allow_migrate_model(db, cls):
                 continue
             connection = connections[db]
-            for index in cls._meta.indexes:
-                errors.extend(index.check(cls, connection))
+            if not (
+                connection.features.supports_partial_indexes
+                or "supports_partial_indexes" in cls._meta.required_db_features
+            ) and any(index.condition is not None for index in cls._meta.indexes):
+                errors.append(
+                    checks.Warning(
+                        "%s does not support indexes with conditions."
+                        % connection.display_name,
+                        hint=(
+                            "Conditions will be ignored. Silence this warning "
+                            "if you don't care about it."
+                        ),
+                        obj=cls,
+                        id="models.W037",
+                    )
+                )
+            if not (
+                connection.features.supports_covering_indexes
+                or "supports_covering_indexes" in cls._meta.required_db_features
+            ) and any(index.include for index in cls._meta.indexes):
+                errors.append(
+                    checks.Warning(
+                        "%s does not support indexes with non-key columns."
+                        % connection.display_name,
+                        hint=(
+                            "Non-key columns will be ignored. Silence this "
+                            "warning if you don't care about it."
+                        ),
+                        obj=cls,
+                        id="models.W040",
+                    )
+                )
+            if not (
+                connection.features.supports_expression_indexes
+                or "supports_expression_indexes" in cls._meta.required_db_features
+            ) and any(index.contains_expressions for index in cls._meta.indexes):
+                errors.append(
+                    checks.Warning(
+                        "%s does not support indexes on expressions."
+                        % connection.display_name,
+                        hint=(
+                            "An index won't be created. Silence this warning "
+                            "if you don't care about it."
+                        ),
+                        obj=cls,
+                        id="models.W043",
+                    )
+                )
+        fields = [
+            field for index in cls._meta.indexes for field, _ in index.fields_orders
+        ]
+        fields += [include for index in cls._meta.indexes for include in index.include]
+        fields += references
+        errors.extend(cls._check_local_fields(fields, "indexes"))
         return errors
 
     @classmethod
@@ -2259,30 +1967,6 @@ class Model(AltersData, metaclass=ModelBase):
                             ),
                             obj=cls,
                             id="models.E013",
-                        )
-                    )
-                elif isinstance(field, models.CompositePrimaryKey):
-                    errors.append(
-                        checks.Error(
-                            f"{option!r} refers to a CompositePrimaryKey "
-                            f"{field_name!r}, but CompositePrimaryKeys are not "
-                            f"permitted in {option!r}.",
-                            obj=cls,
-                            id="models.E048",
-                        )
-                    )
-                elif (
-                    isinstance(field.remote_field, ForeignObjectRel)
-                    and field not in cls._meta.local_concrete_fields
-                    and len(field.from_fields) > 1
-                ):
-                    errors.append(
-                        checks.Error(
-                            f"{option!r} refers to a ForeignObject {field_name!r} with "
-                            "multiple 'from_fields', which is not supported for that "
-                            "option.",
-                            obj=cls,
-                            id="models.E049",
                         )
                     )
                 elif field not in cls._meta.local_fields:
@@ -2332,7 +2016,7 @@ class Model(AltersData, metaclass=ModelBase):
         fields = (f for f in fields if isinstance(f, str) and f != "?")
 
         # Convert "-field" to "field".
-        fields = (f.removeprefix("-") for f in fields)
+        fields = ((f[1:] if f.startswith("-") else f) for f in fields)
 
         # Separate related fields and non-related fields.
         _fields = []
@@ -2384,11 +2068,9 @@ class Model(AltersData, metaclass=ModelBase):
         opts = cls._meta
         valid_fields = set(
             chain.from_iterable(
-                (
-                    (f.name, f.attname)
-                    if not (f.auto_created and not f.concrete)
-                    else (f.field.related_query_name(),)
-                )
+                (f.name, f.attname)
+                if not (f.auto_created and not f.concrete)
+                else (f.field.related_query_name(),)
                 for f in chain(opts.fields, opts.related_objects)
             )
         )
@@ -2439,11 +2121,13 @@ class Model(AltersData, metaclass=ModelBase):
             return errors
 
         for f in cls._meta.local_fields:
+            _, column_name = f.get_attname_column()
+
             # Check if auto-generated name for the field is too long
             # for the database.
             if (
                 f.db_column is None
-                and (column_name := f.column) is not None
+                and column_name is not None
                 and len(column_name) > allowed_len
             ):
                 errors.append(
@@ -2465,9 +2149,10 @@ class Model(AltersData, metaclass=ModelBase):
             # Check if auto-generated name for the M2M field is too long
             # for the database.
             for m2m in f.remote_field.through._meta.local_fields:
+                _, rel_name = m2m.get_attname_column()
                 if (
                     m2m.db_column is None
-                    and (rel_name := m2m.column) is not None
+                    and rel_name is not None
                     and len(rel_name) > allowed_len
                 ):
                     errors.append(
@@ -2485,36 +2170,6 @@ class Model(AltersData, metaclass=ModelBase):
                     )
 
         return errors
-
-    @classmethod
-    def _check_related_fields(cls):
-        has_db_variant = False
-        has_python_variant = False
-        hint = None
-        for rel in cls._meta.get_fields():
-            if rel.related_model:
-                if not (on_delete := getattr(rel.remote_field, "on_delete", None)):
-                    continue
-                if isinstance(on_delete, DatabaseOnDelete):
-                    has_db_variant = True
-                elif on_delete != DO_NOTHING:
-                    has_python_variant = True
-                elif hasattr(rel, "bulk_related_objects"):
-                    # Generic relations use Python-level cascading despite
-                    # on_delete=DO_NOTHING.
-                    has_python_variant = True
-                    hint = "Generic relations use Python-level cascading."
-                if has_db_variant and has_python_variant:
-                    return [
-                        checks.Error(
-                            "The model cannot have related fields with both "
-                            "database-level and Python-level on_delete variants.",
-                            obj=cls,
-                            hint=hint,
-                            id="models.E050",
-                        )
-                    ]
-        return []
 
     @classmethod
     def _get_expr_references(cls, expr):
@@ -2539,8 +2194,170 @@ class Model(AltersData, metaclass=ModelBase):
             if not router.allow_migrate_model(db, cls):
                 continue
             connection = connections[db]
+            if not (
+                connection.features.supports_table_check_constraints
+                or "supports_table_check_constraints" in cls._meta.required_db_features
+            ) and any(
+                isinstance(constraint, CheckConstraint)
+                for constraint in cls._meta.constraints
+            ):
+                errors.append(
+                    checks.Warning(
+                        "%s does not support check constraints."
+                        % connection.display_name,
+                        hint=(
+                            "A constraint won't be created. Silence this "
+                            "warning if you don't care about it."
+                        ),
+                        obj=cls,
+                        id="models.W027",
+                    )
+                )
+            if not (
+                connection.features.supports_partial_indexes
+                or "supports_partial_indexes" in cls._meta.required_db_features
+            ) and any(
+                isinstance(constraint, UniqueConstraint)
+                and constraint.condition is not None
+                for constraint in cls._meta.constraints
+            ):
+                errors.append(
+                    checks.Warning(
+                        "%s does not support unique constraints with "
+                        "conditions." % connection.display_name,
+                        hint=(
+                            "A constraint won't be created. Silence this "
+                            "warning if you don't care about it."
+                        ),
+                        obj=cls,
+                        id="models.W036",
+                    )
+                )
+            if not (
+                connection.features.supports_deferrable_unique_constraints
+                or "supports_deferrable_unique_constraints"
+                in cls._meta.required_db_features
+            ) and any(
+                isinstance(constraint, UniqueConstraint)
+                and constraint.deferrable is not None
+                for constraint in cls._meta.constraints
+            ):
+                errors.append(
+                    checks.Warning(
+                        "%s does not support deferrable unique constraints."
+                        % connection.display_name,
+                        hint=(
+                            "A constraint won't be created. Silence this "
+                            "warning if you don't care about it."
+                        ),
+                        obj=cls,
+                        id="models.W038",
+                    )
+                )
+            if not (
+                connection.features.supports_covering_indexes
+                or "supports_covering_indexes" in cls._meta.required_db_features
+            ) and any(
+                isinstance(constraint, UniqueConstraint) and constraint.include
+                for constraint in cls._meta.constraints
+            ):
+                errors.append(
+                    checks.Warning(
+                        "%s does not support unique constraints with non-key "
+                        "columns." % connection.display_name,
+                        hint=(
+                            "A constraint won't be created. Silence this "
+                            "warning if you don't care about it."
+                        ),
+                        obj=cls,
+                        id="models.W039",
+                    )
+                )
+            if not (
+                connection.features.supports_expression_indexes
+                or "supports_expression_indexes" in cls._meta.required_db_features
+            ) and any(
+                isinstance(constraint, UniqueConstraint)
+                and constraint.contains_expressions
+                for constraint in cls._meta.constraints
+            ):
+                errors.append(
+                    checks.Warning(
+                        "%s does not support unique constraints on "
+                        "expressions." % connection.display_name,
+                        hint=(
+                            "A constraint won't be created. Silence this "
+                            "warning if you don't care about it."
+                        ),
+                        obj=cls,
+                        id="models.W044",
+                    )
+                )
+            fields = set(
+                chain.from_iterable(
+                    (*constraint.fields, *constraint.include)
+                    for constraint in cls._meta.constraints
+                    if isinstance(constraint, UniqueConstraint)
+                )
+            )
+            references = set()
             for constraint in cls._meta.constraints:
-                errors.extend(constraint.check(cls, connection))
+                if isinstance(constraint, UniqueConstraint):
+                    if (
+                        connection.features.supports_partial_indexes
+                        or "supports_partial_indexes"
+                        not in cls._meta.required_db_features
+                    ) and isinstance(constraint.condition, Q):
+                        references.update(
+                            cls._get_expr_references(constraint.condition)
+                        )
+                    if (
+                        connection.features.supports_expression_indexes
+                        or "supports_expression_indexes"
+                        not in cls._meta.required_db_features
+                    ) and constraint.contains_expressions:
+                        for expression in constraint.expressions:
+                            references.update(cls._get_expr_references(expression))
+                elif isinstance(constraint, CheckConstraint):
+                    if (
+                        connection.features.supports_table_check_constraints
+                        or "supports_table_check_constraints"
+                        not in cls._meta.required_db_features
+                    ) and isinstance(constraint.check, Q):
+                        references.update(cls._get_expr_references(constraint.check))
+            for field_name, *lookups in references:
+                # pk is an alias that won't be found by opts.get_field.
+                if field_name != "pk":
+                    fields.add(field_name)
+                if not lookups:
+                    # If it has no lookups it cannot result in a JOIN.
+                    continue
+                try:
+                    if field_name == "pk":
+                        field = cls._meta.pk
+                    else:
+                        field = cls._meta.get_field(field_name)
+                    if not field.is_relation or field.many_to_many or field.one_to_many:
+                        continue
+                except FieldDoesNotExist:
+                    continue
+                # JOIN must happen at the first lookup.
+                first_lookup = lookups[0]
+                if (
+                    hasattr(field, "get_transform")
+                    and hasattr(field, "get_lookup")
+                    and field.get_transform(first_lookup) is None
+                    and field.get_lookup(first_lookup) is None
+                ):
+                    errors.append(
+                        checks.Error(
+                            "'constraints' refers to the joined field '%s'."
+                            % LOOKUP_SEP.join([field_name] + lookups),
+                            obj=cls,
+                            id="models.E041",
+                        )
+                    )
+            errors.extend(cls._check_local_fields(fields, "constraints"))
         return errors
 
 

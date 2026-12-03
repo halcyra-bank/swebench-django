@@ -13,8 +13,6 @@ docs/_build/
 docs/locale/
 node_modules/
 tests/coverage_html/
-tests/.coverage*
-tests/*.sqlite3
+tests/.coverage
 build/
 tests/report/
-tests/screenshots/

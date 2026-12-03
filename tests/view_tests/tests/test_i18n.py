@@ -1,9 +1,6 @@
 import gettext
 import json
 from os import path
-from unittest import mock
-
-from playwright_tests import PlaywrightTestCase
 
 from django.conf import settings
 from django.test import (
@@ -13,6 +10,7 @@ from django.test import (
     modify_settings,
     override_settings,
 )
+from django.test.selenium import SeleniumTestCase
 from django.urls import reverse
 from django.utils.translation import get_language, override
 from django.views.i18n import JavaScriptCatalog, get_formats
@@ -40,7 +38,7 @@ class SetLanguageTests(TestCase):
         lang_code = self._get_inactive_language_code()
         post_data = {"language": lang_code, "next": "/"}
         response = self.client.post(
-            "/i18n/setlang/", post_data, headers={"referer": "/i_should_not_be_used/"}
+            "/i18n/setlang/", post_data, HTTP_REFERER="/i_should_not_be_used/"
         )
         self.assertRedirects(response, "/")
         # The language is set in a cookie.
@@ -82,7 +80,7 @@ class SetLanguageTests(TestCase):
         )
         # Insecure URL in HTTP referer.
         response = self.client.post(
-            "/i18n/setlang/", secure=True, headers={"referer": non_https_next_url}
+            "/i18n/setlang/", secure=True, HTTP_REFERER=non_https_next_url
         )
         self.assertEqual(response.url, "/")
         self.assertEqual(
@@ -96,9 +94,7 @@ class SetLanguageTests(TestCase):
         """
         lang_code = self._get_inactive_language_code()
         post_data = {"language": lang_code}
-        response = self.client.post(
-            "/i18n/setlang/", post_data, headers={"referer": "/i18n/"}
-        )
+        response = self.client.post("/i18n/setlang/", post_data, HTTP_REFERER="/i18n/")
         self.assertRedirects(response, "/i18n/", fetch_redirect_response=False)
         self.assertEqual(
             self.client.cookies[settings.LANGUAGE_COOKIE_NAME].value, lang_code
@@ -125,7 +121,7 @@ class SetLanguageTests(TestCase):
         lang_code = self._get_inactive_language_code()
         post_data = {"language": lang_code, "next": "/"}
         response = self.client.post(
-            "/i18n/setlang/", post_data, headers={"accept": "application/json"}
+            "/i18n/setlang/", post_data, HTTP_ACCEPT="application/json"
         )
         self.assertRedirects(response, "/")
         self.assertEqual(
@@ -154,7 +150,7 @@ class SetLanguageTests(TestCase):
         lang_code = self._get_inactive_language_code()
         post_data = {"language": lang_code}
         response = self.client.post(
-            "/i18n/setlang/", post_data, headers={"accept": "application/json"}
+            "/i18n/setlang/", post_data, HTTP_ACCEPT="application/json"
         )
         self.assertEqual(response.status_code, 204)
         self.assertEqual(
@@ -169,7 +165,7 @@ class SetLanguageTests(TestCase):
         lang_code = self._get_inactive_language_code()
         post_data = {"language": lang_code, "next": "//unsafe/redirection/"}
         response = self.client.post(
-            "/i18n/setlang/", post_data, headers={"accept": "application/json"}
+            "/i18n/setlang/", post_data, HTTP_ACCEPT="application/json"
         )
         self.assertEqual(response.url, "/")
         self.assertEqual(
@@ -217,7 +213,7 @@ class SetLanguageTests(TestCase):
         # %C3%A4 decodes to ä, %26 to &.
         encoded_url = "/test-setlang/%C3%A4/?foo=bar&baz=alpha%26omega"
         response = self.client.post(
-            "/i18n/setlang/", {"language": lang_code}, headers={"referer": encoded_url}
+            "/i18n/setlang/", {"language": lang_code}, HTTP_REFERER=encoded_url
         )
         self.assertRedirects(response, encoded_url, fetch_redirect_response=False)
         self.assertEqual(
@@ -234,7 +230,7 @@ class SetLanguageTests(TestCase):
             "/i18n/setlang/",
             data={"language": "nl"},
             follow=True,
-            headers={"referer": "/en/translated/"},
+            HTTP_REFERER="/en/translated/",
         )
         self.assertEqual(self.client.cookies[settings.LANGUAGE_COOKIE_NAME].value, "nl")
         self.assertRedirects(response, "/nl/vertaald/")
@@ -243,7 +239,7 @@ class SetLanguageTests(TestCase):
             "/i18n/setlang/",
             data={"language": "en"},
             follow=True,
-            headers={"referer": "/nl/vertaald/"},
+            HTTP_REFERER="/nl/vertaald/",
         )
         self.assertRedirects(response, "/en/translated/")
 
@@ -273,9 +269,8 @@ class I18NViewTests(SimpleTestCase):
                     response.headers["Content-Type"], 'text/javascript; charset="utf-8"'
                 )
                 # response content must include a line like:
-                # "this is to be translated": <value of trans_txt Python
-                # variable> json.dumps() is used to be able to check Unicode
-                # strings.
+                # "this is to be translated": <value of trans_txt Python variable>
+                # json.dumps() is used to be able to check Unicode strings.
                 self.assertContains(response, json.dumps(trans_txt), 1)
                 if lang_code == "fr":
                     # Message with context (msgctxt)
@@ -297,7 +292,7 @@ class I18NViewTests(SimpleTestCase):
         """
         with override("de"):
             response = self.client.get("/jsoni18n/")
-            data = json.loads(response.text)
+            data = json.loads(response.content.decode())
             self.assertIn("catalog", data)
             self.assertIn("formats", data)
             self.assertEqual(
@@ -331,7 +326,7 @@ class I18NViewTests(SimpleTestCase):
         """
         with self.settings(LANGUAGE_CODE="es"), override("en-us"):
             response = self.client.get("/jsoni18n/")
-            data = json.loads(response.text)
+            data = json.loads(response.content.decode())
             self.assertIn("catalog", data)
             self.assertIn("formats", data)
             self.assertIn("plural", data)
@@ -348,27 +343,6 @@ class I18NViewTests(SimpleTestCase):
             response = self.client.get("/jsi18n/")
             self.assertContains(response, "il faut le traduire")
             self.assertNotContains(response, "Untranslated string")
-
-    def test_jsi18n_fallback_language_with_custom_locale_dir(self):
-        """
-        The fallback language works when there are several levels of fallback
-        translation catalogs.
-        """
-        locale_paths = [
-            path.join(
-                path.dirname(path.dirname(path.abspath(__file__))),
-                "custom_locale_path",
-            ),
-        ]
-        with self.settings(LOCALE_PATHS=locale_paths), override("es_MX"):
-            response = self.client.get("/jsi18n/")
-            self.assertContains(
-                response, "custom_locale_path: esto tiene que ser traducido"
-            )
-            response = self.client.get("/jsi18n_no_packages/")
-            self.assertContains(
-                response, "custom_locale_path: esto tiene que ser traducido"
-            )
 
     def test_i18n_fallback_language_plural(self):
         """
@@ -419,9 +393,8 @@ class I18NViewTests(SimpleTestCase):
     def test_non_english_default_english_userpref(self):
         """
         Same as above with the difference that there IS an 'en' translation
-        available. The JavaScript i18n view must return a NON empty language
-        catalog with the proper English translations. See #13726 for more
-        details.
+        available. The JavaScript i18n view must return a NON empty language catalog
+        with the proper English translations. See #13726 for more details.
         """
         with self.settings(LANGUAGE_CODE="fr"), override("en-us"):
             response = self.client.get("/jsi18n_english_translation/")
@@ -511,23 +484,10 @@ class I18NViewTests(SimpleTestCase):
         with self.assertRaisesMessage(ValueError, msg):
             view(request, packages="unknown_package+unknown_package2")
 
-    def test_template_encoding(self):
-        """
-        The template is loaded directly, not via a template loader, and should
-        be opened as utf-8 charset as is the default specified on template
-        engines.
-        """
-        from django.views.i18n import Path
-
-        view = JavaScriptCatalog.as_view()
-        request = RequestFactory().get("/")
-        with mock.patch.object(Path, "open") as m:
-            view(request)
-            m.assert_called_once_with(encoding="utf-8")
-
 
 @override_settings(ROOT_URLCONF="view_tests.urls")
-class I18nPlaywrightTests(PlaywrightTestCase):
+class I18nSeleniumTests(SeleniumTestCase):
+
     # The test cases use fixtures & translations from these apps.
     available_apps = [
         "django.contrib.admin",
@@ -538,15 +498,26 @@ class I18nPlaywrightTests(PlaywrightTestCase):
 
     @override_settings(LANGUAGE_CODE="de")
     def test_javascript_gettext(self):
-        self.page.goto(self.live_server_url + "/jsi18n_template/")
-        self.expect(self.page.locator("#gettext")).to_have_text("Entfernen")
-        self.expect(self.page.locator("#ngettext_sing")).to_have_text("1 Element")
-        self.expect(self.page.locator("#ngettext_plur")).to_have_text("455 Elemente")
-        self.expect(self.page.locator("#ngettext_onnonplural")).to_have_text("Bild")
-        self.expect(self.page.locator("#pgettext")).to_have_text("Kann")
-        self.expect(self.page.locator("#npgettext_sing")).to_have_text("1 Resultat")
-        self.expect(self.page.locator("#npgettext_plur")).to_have_text("455 Resultate")
-        self.expect(self.page.locator("#formats")).to_have_text(
+        from selenium.webdriver.common.by import By
+
+        self.selenium.get(self.live_server_url + "/jsi18n_template/")
+        elem = self.selenium.find_element(By.ID, "gettext")
+        self.assertEqual(elem.text, "Entfernen")
+        elem = self.selenium.find_element(By.ID, "ngettext_sing")
+        self.assertEqual(elem.text, "1 Element")
+        elem = self.selenium.find_element(By.ID, "ngettext_plur")
+        self.assertEqual(elem.text, "455 Elemente")
+        elem = self.selenium.find_element(By.ID, "ngettext_onnonplural")
+        self.assertEqual(elem.text, "Bild")
+        elem = self.selenium.find_element(By.ID, "pgettext")
+        self.assertEqual(elem.text, "Kann")
+        elem = self.selenium.find_element(By.ID, "npgettext_sing")
+        self.assertEqual(elem.text, "1 Resultat")
+        elem = self.selenium.find_element(By.ID, "npgettext_plur")
+        self.assertEqual(elem.text, "455 Resultate")
+        elem = self.selenium.find_element(By.ID, "formats")
+        self.assertEqual(
+            elem.text,
             "DATE_INPUT_FORMATS is an object; DECIMAL_SEPARATOR is a string; "
             "FIRST_DAY_OF_WEEK is a number;",
         )
@@ -554,10 +525,14 @@ class I18nPlaywrightTests(PlaywrightTestCase):
     @modify_settings(INSTALLED_APPS={"append": ["view_tests.app1", "view_tests.app2"]})
     @override_settings(LANGUAGE_CODE="fr")
     def test_multiple_catalogs(self):
-        self.page.goto(self.live_server_url + "/jsi18n_multi_catalogs/")
-        self.expect(self.page.locator("#app1string")).to_have_text(
-            "il faut traduire cette chaîne de caractères de app1",
+        from selenium.webdriver.common.by import By
+
+        self.selenium.get(self.live_server_url + "/jsi18n_multi_catalogs/")
+        elem = self.selenium.find_element(By.ID, "app1string")
+        self.assertEqual(
+            elem.text, "il faut traduire cette chaîne de caractères de app1"
         )
-        self.expect(self.page.locator("#app2string")).to_have_text(
-            "il faut traduire cette chaîne de caractères de app2",
+        elem = self.selenium.find_element(By.ID, "app2string")
+        self.assertEqual(
+            elem.text, "il faut traduire cette chaîne de caractères de app2"
         )

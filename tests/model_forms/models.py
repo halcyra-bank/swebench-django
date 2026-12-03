@@ -21,9 +21,6 @@ class Category(models.Model):
     slug = models.SlugField(max_length=20)
     url = models.CharField("The URL", max_length=40)
 
-    class Meta:
-        ordering = ("pk",)
-
     def __str__(self):
         return self.name
 
@@ -135,7 +132,7 @@ class WriterProfile(models.Model):
 
 
 class Document(models.Model):
-    myfile = models.FileField(storage=temp_storage, upload_to="unused", blank=True)
+    myfile = models.FileField(upload_to="unused", blank=True)
 
 
 class TextFile(models.Model):
@@ -374,11 +371,8 @@ class FlexibleDatePost(models.Model):
     posted = models.DateField(blank=True, null=True)
 
 
-class Color(models.Model):
+class Colour(models.Model):
     name = models.CharField(max_length=50)
-
-    class Meta:
-        ordering = ("name",)
 
     def __iter__(self):
         yield from range(5)
@@ -387,12 +381,9 @@ class Color(models.Model):
         return self.name
 
 
-class ColorfulItem(models.Model):
+class ColourfulItem(models.Model):
     name = models.CharField(max_length=50)
-    colors = models.ManyToManyField(Color)
-
-    class Meta:
-        ordering = ("pk",)
+    colours = models.ManyToManyField(Colour)
 
 
 class CustomErrorMessage(models.Model):
@@ -469,7 +460,7 @@ class Photo(models.Model):
         self._savecount = 0
 
     def save(self, force_insert=False, force_update=False):
-        super().save(force_insert=force_insert, force_update=force_update)
+        super().save(force_insert, force_update)
         self._savecount += 1
 
 
@@ -527,44 +518,3 @@ class Dice(models.Model):
         through=NumbersToDice,
         limit_choices_to=models.Q(value__gte=1),
     )
-
-
-class ConstraintsModel(models.Model):
-    name = models.CharField(max_length=100)
-    category = models.CharField(max_length=50, default="uncategorized")
-    price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
-
-    class Meta:
-        required_db_features = {"supports_table_check_constraints"}
-        constraints = [
-            models.UniqueConstraint(
-                "name",
-                "category",
-                name="unique_name_category",
-                violation_error_message="This product already exists.",
-            ),
-            models.CheckConstraint(
-                condition=models.Q(price__gt=0),
-                name="price_gte_zero",
-                violation_error_message="Price must be greater than zero.",
-            ),
-        ]
-
-
-class AttnameConstraintsModel(models.Model):
-    left = models.ForeignKey(
-        "self", related_name="+", null=True, on_delete=models.SET_NULL
-    )
-    right = models.ForeignKey(
-        "self", related_name="+", null=True, on_delete=models.SET_NULL
-    )
-
-    class Meta:
-        required_db_features = {"supports_table_check_constraints"}
-        constraints = [
-            models.CheckConstraint(
-                name="%(app_label)s_%(class)s_left_not_right",
-                # right_id here is the ForeignKey's attname, not name.
-                condition=~models.Q(left=models.F("right_id")),
-            ),
-        ]

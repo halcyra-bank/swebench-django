@@ -1,25 +1,19 @@
 import platform
 import unittest
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from unittest import mock
 
 from django.test import SimpleTestCase
 from django.utils.datastructures import MultiValueDict
 from django.utils.http import (
-    MAX_HEADER_LENGTH,
-    MAX_URL_LENGTH,
     base36_to_int,
-    content_disposition_header,
     escape_leading_slashes,
     http_date,
     int_to_base36,
     is_same_domain,
     parse_etags,
-    parse_header_parameters,
     parse_http_date,
     quote_etag,
-    split_directive_names,
-    split_header_value,
     url_has_allowed_host_and_scheme,
     urlencode,
     urlsafe_base64_decode,
@@ -38,7 +32,18 @@ class URLEncodeTests(SimpleTestCase):
 
     def test_dict(self):
         result = urlencode({"a": 1, "b": 2, "c": 3})
-        self.assertEqual(result, "a=1&b=2&c=3")
+        # Dictionaries are treated as unordered.
+        self.assertIn(
+            result,
+            [
+                "a=1&b=2&c=3",
+                "a=1&c=3&b=2",
+                "b=2&a=1&c=3",
+                "b=2&c=3&a=1",
+                "c=3&a=1&b=2",
+                "c=3&b=2&a=1",
+            ],
+        )
 
     def test_dict_containing_sequence_not_doseq(self):
         self.assertEqual(urlencode({"a": [1, 2]}, doseq=False), "a=%5B1%2C+2%5D")
@@ -72,7 +77,14 @@ class URLEncodeTests(SimpleTestCase):
             ),
             doseq=True,
         )
-        self.assertEqual(result, "name=Adrian&name=Simon&position=Developer")
+        # MultiValueDicts are similarly unordered.
+        self.assertIn(
+            result,
+            [
+                "name=Adrian&name=Simon&position=Developer",
+                "position=Developer&name=Adrian&name=Simon",
+            ],
+        )
 
     def test_dict_with_bytes_values(self):
         self.assertEqual(urlencode({"a": b"abc"}, doseq=True), "a=abc")
@@ -164,7 +176,6 @@ class URLHasAllowedHostAndSchemeTests(unittest.TestCase):
             r"http:/\example.com",
             'javascript:alert("XSS")',
             "\njavascript:alert(x)",
-            "java\nscript:alert(x)",
             "\x08//example.com",
             r"http://otherserver\@example.com",
             r"http:\\testserver\@example.com",
@@ -277,21 +288,6 @@ class URLHasAllowedHostAndSchemeTests(unittest.TestCase):
                     False,
                 )
 
-    def test_max_url_length(self):
-        allowed_host = "example.com"
-        max_extra_characters = "é" * (MAX_URL_LENGTH - len(allowed_host) - 1)
-        max_length_boundary_url = f"{allowed_host}/{max_extra_characters}"
-        cases = [
-            (max_length_boundary_url, True),
-            (max_length_boundary_url + "ú", False),
-        ]
-        for url, expected in cases:
-            with self.subTest(url=url):
-                self.assertIs(
-                    url_has_allowed_host_and_scheme(url, allowed_hosts={allowed_host}),
-                    expected,
-                )
-
 
 class URLSafeBase64Tests(unittest.TestCase):
     def test_roundtrip(self):
@@ -323,64 +319,6 @@ class IsSameDomainTests(unittest.TestCase):
             self.assertIs(is_same_domain(*pair), False)
 
 
-class SplitHeaderValueTests(unittest.TestCase):
-    def test_basic(self):
-        tests = [
-            ("", []),
-            ("no-store", ["no-store"]),
-            ("no-store, max-age=0", ["no-store", "max-age=0"]),
-            # Trailing/leading commas from header concatenation.
-            ("no-store,", ["no-store"]),
-            (",no-store", ["no-store"]),
-            # Whitespace around tokens.
-            (" no-store , max-age=0 ", ["no-store", "max-age=0"]),
-            # Semicolons are not separators with the default sep.
-            ("text/html; charset=utf-8", ["text/html; charset=utf-8"]),
-            ("a; b, c; d", ["a; b", "c; d"]),
-        ]
-        for value, expected in tests:
-            with self.subTest(value=value):
-                self.assertEqual(list(split_header_value(value)), expected)
-
-    def test_custom_sep(self):
-        tests = [
-            ("", []),
-            ("text/html", ["text/html"]),
-            ("text/html; charset=utf-8", ["text/html", "charset=utf-8"]),
-            # Trailing/leading separators.
-            ("text/html;", ["text/html"]),
-            (";text/html", ["text/html"]),
-            # Whitespace around tokens.
-            (" text/html ; charset=utf-8 ", ["text/html", "charset=utf-8"]),
-        ]
-        for value, expected in tests:
-            with self.subTest(value=value):
-                self.assertEqual(list(split_header_value(value, sep=";")), expected)
-
-
-class SplitDirectiveNamesTests(unittest.TestCase):
-    def test_basic(self):
-        tests = [
-            ("", []),
-            ("no-store", ["no-store"]),
-            # Names are lowercased.
-            ("No-Store, PRIVATE", ["no-store", "private"]),
-            # Qualified values are dropped, leaving the directive name.
-            ('private="Set-Cookie"', ["private"]),
-            ('no-cache="Set-Cookie", max-age=0', ["no-cache", "max-age"]),
-            # Whitespace around the "=" is stripped from the name.
-            ('private ="Set-Cookie"', ["private"]),
-            ("no-cache = foo", ["no-cache"]),
-            # Superstrings are preserved (not confused for shorter names).
-            ("myprivate", ["myprivate"]),
-            # A nameless directive yields an empty name.
-            ('="Set-Cookie"', [""]),
-        ]
-        for value, expected in tests:
-            with self.subTest(value=value):
-                self.assertEqual(list(split_directive_names(value)), expected)
-
-
 class ETagProcessingTests(unittest.TestCase):
     def test_parsing(self):
         self.assertEqual(
@@ -389,7 +327,7 @@ class ETagProcessingTests(unittest.TestCase):
         )
         self.assertEqual(parse_etags("*"), ["*"])
 
-        # Ignore RFC 2616 ETags that are invalid according to RFC 9110.
+        # Ignore RFC 2616 ETags that are invalid according to RFC 7232.
         self.assertEqual(parse_etags(r'"etag", "e\"t\"ag"'), ['"etag"'])
 
     def test_quoting(self):
@@ -406,61 +344,62 @@ class HttpDateProcessingTests(unittest.TestCase):
     def test_parsing_rfc1123(self):
         parsed = parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT")
         self.assertEqual(
-            datetime.fromtimestamp(parsed, UTC),
-            datetime(1994, 11, 6, 8, 49, 37, tzinfo=UTC),
+            datetime.fromtimestamp(parsed, timezone.utc),
+            datetime(1994, 11, 6, 8, 49, 37, tzinfo=timezone.utc),
         )
 
     @unittest.skipIf(platform.architecture()[0] == "32bit", "The Year 2038 problem.")
-    @mock.patch("django.utils.http.datetime")
+    @mock.patch("django.utils.http.datetime.datetime")
     def test_parsing_rfc850(self, mocked_datetime):
         mocked_datetime.side_effect = datetime
-        now_1 = datetime(2019, 11, 6, 8, 49, 37, tzinfo=UTC)
-        now_2 = datetime(2020, 11, 6, 8, 49, 37, tzinfo=UTC)
-        now_3 = datetime(2048, 11, 6, 8, 49, 37, tzinfo=UTC)
+        mocked_datetime.now = mock.Mock()
+        now_1 = datetime(2019, 11, 6, 8, 49, 37, tzinfo=timezone.utc)
+        now_2 = datetime(2020, 11, 6, 8, 49, 37, tzinfo=timezone.utc)
+        now_3 = datetime(2048, 11, 6, 8, 49, 37, tzinfo=timezone.utc)
         tests = (
             (
                 now_1,
                 "Tuesday, 31-Dec-69 08:49:37 GMT",
-                datetime(2069, 12, 31, 8, 49, 37, tzinfo=UTC),
+                datetime(2069, 12, 31, 8, 49, 37, tzinfo=timezone.utc),
             ),
             (
                 now_1,
                 "Tuesday, 10-Nov-70 08:49:37 GMT",
-                datetime(1970, 11, 10, 8, 49, 37, tzinfo=UTC),
+                datetime(1970, 11, 10, 8, 49, 37, tzinfo=timezone.utc),
             ),
             (
                 now_1,
                 "Sunday, 06-Nov-94 08:49:37 GMT",
-                datetime(1994, 11, 6, 8, 49, 37, tzinfo=UTC),
+                datetime(1994, 11, 6, 8, 49, 37, tzinfo=timezone.utc),
             ),
             (
                 now_2,
                 "Wednesday, 31-Dec-70 08:49:37 GMT",
-                datetime(2070, 12, 31, 8, 49, 37, tzinfo=UTC),
+                datetime(2070, 12, 31, 8, 49, 37, tzinfo=timezone.utc),
             ),
             (
                 now_2,
                 "Friday, 31-Dec-71 08:49:37 GMT",
-                datetime(1971, 12, 31, 8, 49, 37, tzinfo=UTC),
+                datetime(1971, 12, 31, 8, 49, 37, tzinfo=timezone.utc),
             ),
             (
                 now_3,
                 "Sunday, 31-Dec-00 08:49:37 GMT",
-                datetime(2000, 12, 31, 8, 49, 37, tzinfo=UTC),
+                datetime(2000, 12, 31, 8, 49, 37, tzinfo=timezone.utc),
             ),
             (
                 now_3,
                 "Friday, 31-Dec-99 08:49:37 GMT",
-                datetime(1999, 12, 31, 8, 49, 37, tzinfo=UTC),
+                datetime(1999, 12, 31, 8, 49, 37, tzinfo=timezone.utc),
             ),
         )
         for now, rfc850str, expected_date in tests:
             with self.subTest(rfc850str=rfc850str):
                 mocked_datetime.now.return_value = now
                 parsed = parse_http_date(rfc850str)
-                mocked_datetime.now.assert_called_once_with(tz=UTC)
+                mocked_datetime.now.assert_called_once_with(tz=timezone.utc)
                 self.assertEqual(
-                    datetime.fromtimestamp(parsed, UTC),
+                    datetime.fromtimestamp(parsed, timezone.utc),
                     expected_date,
                 )
             mocked_datetime.reset_mock()
@@ -468,8 +407,8 @@ class HttpDateProcessingTests(unittest.TestCase):
     def test_parsing_asctime(self):
         parsed = parse_http_date("Sun Nov  6 08:49:37 1994")
         self.assertEqual(
-            datetime.fromtimestamp(parsed, UTC),
-            datetime(1994, 11, 6, 8, 49, 37, tzinfo=UTC),
+            datetime.fromtimestamp(parsed, timezone.utc),
+            datetime(1994, 11, 6, 8, 49, 37, tzinfo=timezone.utc),
         )
 
     def test_parsing_asctime_nonascii_digits(self):
@@ -482,8 +421,8 @@ class HttpDateProcessingTests(unittest.TestCase):
     def test_parsing_year_less_than_70(self):
         parsed = parse_http_date("Sun Nov  6 08:49:37 0037")
         self.assertEqual(
-            datetime.fromtimestamp(parsed, UTC),
-            datetime(2037, 11, 6, 8, 49, 37, tzinfo=UTC),
+            datetime.fromtimestamp(parsed, timezone.utc),
+            datetime(2037, 11, 6, 8, 49, 37, tzinfo=timezone.utc),
         )
 
 
@@ -496,171 +435,3 @@ class EscapeLeadingSlashesTests(unittest.TestCase):
         for url, expected in tests:
             with self.subTest(url=url):
                 self.assertEqual(escape_leading_slashes(url), expected)
-
-
-class ParseHeaderParameterTests(unittest.TestCase):
-    def test_basic(self):
-        tests = [
-            ("", ("", {})),
-            (None, ("", {})),
-            ("text/plain", ("text/plain", {})),
-            ("text/vnd.just.made.this.up ; ", ("text/vnd.just.made.this.up", {})),
-            ("text/plain;charset=us-ascii", ("text/plain", {"charset": "us-ascii"})),
-            (
-                'text/plain ; charset="us-ascii"',
-                ("text/plain", {"charset": "us-ascii"}),
-            ),
-            (
-                'text/plain ; charset="us-ascii"; another=opt',
-                ("text/plain", {"charset": "us-ascii", "another": "opt"}),
-            ),
-            (
-                'attachment; filename="silly.txt"',
-                ("attachment", {"filename": "silly.txt"}),
-            ),
-            (
-                'attachment; filename="strange;name"',
-                ("attachment", {"filename": "strange;name"}),
-            ),
-            (
-                'attachment; filename="strange;name";size=123;',
-                ("attachment", {"filename": "strange;name", "size": "123"}),
-            ),
-            (
-                'attachment; filename="strange;name";;;;size=123;;;',
-                ("attachment", {"filename": "strange;name", "size": "123"}),
-            ),
-            (
-                'form-data; name="files"; filename="fo\\"o;bar"',
-                ("form-data", {"name": "files", "filename": 'fo"o;bar'}),
-            ),
-            (
-                'form-data; name="files"; filename="\\"fo\\"o;b\\\\ar\\""',
-                ("form-data", {"name": "files", "filename": '"fo"o;b\\ar"'}),
-            ),
-        ]
-        for header, expected in tests:
-            with self.subTest(header=header):
-                self.assertEqual(parse_header_parameters(header), expected)
-
-    def test_rfc2231_parsing(self):
-        test_data = (
-            (
-                "Content-Type: application/x-stuff; "
-                "title*=us-ascii'en-us'This%20is%20%2A%2A%2Afun%2A%2A%2A",
-                "This is ***fun***",
-            ),
-            (
-                "Content-Type: application/x-stuff; title*=UTF-8''foo-%c3%a4.html",
-                "foo-ä.html",
-            ),
-            (
-                "Content-Type: application/x-stuff; title*=iso-8859-1''foo-%E4.html",
-                "foo-ä.html",
-            ),
-        )
-        for raw_line, expected_title in test_data:
-            parsed = parse_header_parameters(raw_line)
-            self.assertEqual(parsed[1]["title"], expected_title)
-
-    def test_rfc2231_wrong_title(self):
-        """
-        Test wrongly formatted RFC 2231 headers (missing double single quotes).
-        Parsing should not crash (#24209), but stdlib email still decodes the
-        value (#35440).
-        """
-        test_data = (
-            (
-                "Content-Type: application/x-stuff; "
-                "title*='This%20is%20%2A%2A%2Afun%2A%2A%2A",
-                "'This is ***fun***",
-            ),
-            ("Content-Type: application/x-stuff; title*='foo.html", "'foo.html"),
-            ("Content-Type: application/x-stuff; title*=bar.html", "bar.html"),
-        )
-        for raw_line, expected_title in test_data:
-            parsed = parse_header_parameters(raw_line)
-            self.assertEqual(parsed[1]["title"], expected_title)
-
-    def test_rfc2231_invalid_encoding(self):
-        test_data = [
-            # Invalid encoding name with percent-encoded value
-            "text/plain; charset*=BOGUS''%20",
-            # Another invalid encoding with different value
-            "text/plain; filename*=INVALID''%s%s%s",
-            # Invalid encoding with multi-line encoded content
-            "text/plain; title*=NOTACODEC''%E2%80%A6",
-        ]
-        msg = "Invalid encoding"
-        for header in test_data:
-            with self.subTest(raw_line=header), self.assertRaisesRegex(ValueError, msg):
-                parse_header_parameters(header)
-
-    def test_header_max_length(self):
-        base_header = "Content-Type: application/x-stuff; title*="
-        base_header_len = len(base_header)
-
-        test_data = [
-            (MAX_HEADER_LENGTH, {}),
-            (MAX_HEADER_LENGTH, {"max_length": None}),
-            (MAX_HEADER_LENGTH + 1, {"max_length": None}),
-            (100, {"max_length": 100}),
-        ]
-        for line_length, kwargs in test_data:
-            with self.subTest(line_length=line_length, kwargs=kwargs):
-                title = "x" * (line_length - base_header_len)
-                line = base_header + title
-                assert len(line) == line_length
-
-                parsed = parse_header_parameters(line, **kwargs)
-
-                expected = ("content-type: application/x-stuff", {"title": title})
-                self.assertEqual(parsed, expected)
-
-    def test_header_too_long(self):
-        test_data = [
-            ("x" * (MAX_HEADER_LENGTH + 1), {}),
-            ("x" * 101, {"max_length": 100}),
-        ]
-        for line, kwargs in test_data:
-            with self.subTest(line_length=len(line), kwargs=kwargs):
-                with self.assertRaises(ValueError):
-                    parse_header_parameters(line, **kwargs)
-
-    def test_many_separators_in_quoted_value(self):
-        # A quoted value containing many semicolons is a single parameter, and
-        # trailing unquoted parameters are still parsed.
-        value = ";" * 5000
-        header = 'attachment; filename="%s"; size=1' % value
-        self.assertEqual(
-            parse_header_parameters(header),
-            ("attachment", {"filename": value, "size": "1"}),
-        )
-
-
-class ContentDispositionHeaderTests(unittest.TestCase):
-    def test_basic(self):
-        tests = (
-            ((False, None), None),
-            ((False, "example"), 'inline; filename="example"'),
-            ((True, None), "attachment"),
-            ((True, "example"), 'attachment; filename="example"'),
-            (
-                (True, '"example" file\\name'),
-                'attachment; filename="\\"example\\" file\\\\name"',
-            ),
-            ((True, "espécimen"), "attachment; filename*=utf-8''esp%C3%A9cimen"),
-            (
-                (True, '"espécimen" filename'),
-                "attachment; filename*=utf-8''%22esp%C3%A9cimen%22%20filename",
-            ),
-            ((True, "some\nfile"), "attachment; filename*=utf-8''some%0Afile"),
-            ((True, "\n"), "attachment; filename*=utf-8''%0A"),
-            ((True, "example\n"), "attachment; filename*=utf-8''example%0A"),
-        )
-
-        for (is_attachment, filename), expected in tests:
-            with self.subTest(is_attachment=is_attachment, filename=filename):
-                self.assertEqual(
-                    content_disposition_header(is_attachment, filename), expected
-                )

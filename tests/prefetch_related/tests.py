@@ -2,33 +2,20 @@ from unittest import mock
 
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import NotSupportedError, connection
-from django.db.models import (
-    FETCH_PEERS,
-    F,
-    Prefetch,
-    QuerySet,
-    prefetch_related_objects,
-)
-from django.db.models.fetch_modes import FETCH_RAISE
+from django.db import connection
+from django.db.models import Prefetch, QuerySet, prefetch_related_objects
 from django.db.models.query import get_prefetcher
 from django.db.models.sql import Query
-from django.test import (
-    TestCase,
-    override_settings,
-    skipIfDBFeature,
-    skipUnlessDBFeature,
-)
-from django.test.utils import CaptureQueriesContext
+from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext, ignore_warnings
+from django.utils.deprecation import RemovedInDjango50Warning
 
 from .models import (
     Article,
-    ArticleCustomUUID,
     Author,
     Author2,
     AuthorAddress,
     AuthorWithAge,
-    AuthorWithAgeChild,
     Bio,
     Book,
     Bookmark,
@@ -45,7 +32,6 @@ from .models import (
     Qualification,
     Reader,
     Room,
-    SelfDirectedEmployee,
     TaggedItem,
     Teacher,
     WordEntry,
@@ -113,34 +99,6 @@ class PrefetchRelatedTests(TestDataMixin, TestCase):
 
         normal_books = [a.first_book for a in Author.objects.all()]
         self.assertEqual(books, normal_books)
-
-    def test_fetch_mode_copied_fetching_one(self):
-        author = (
-            Author.objects.fetch_mode(FETCH_PEERS)
-            .prefetch_related("first_book")
-            .get(pk=self.author1.pk)
-        )
-        self.assertEqual(author._state.fetch_mode, FETCH_PEERS)
-        self.assertEqual(
-            author.first_book._state.fetch_mode,
-            FETCH_PEERS,
-        )
-
-    def test_fetch_mode_copied_fetching_many(self):
-        authors = list(
-            Author.objects.fetch_mode(FETCH_PEERS).prefetch_related("first_book")
-        )
-        self.assertEqual(authors[0]._state.fetch_mode, FETCH_PEERS)
-        self.assertEqual(
-            authors[0].first_book._state.fetch_mode,
-            FETCH_PEERS,
-        )
-
-    def test_fetch_mode_raise(self):
-        authors = list(
-            Author.objects.fetch_mode(FETCH_RAISE).prefetch_related("first_book")
-        )
-        authors[0].first_book  # No exception, already loaded
 
     def test_foreignkey_reverse(self):
         with self.assertNumQueries(2):
@@ -399,7 +357,7 @@ class PrefetchRelatedTests(TestDataMixin, TestCase):
                     Query,
                     "add_q",
                     autospec=True,
-                    side_effect=lambda self, q, reuse_all: add_q(self, q),
+                    side_effect=lambda self, q: add_q(self, q),
                 ) as add_q_mock:
                     list(Book.objects.prefetch_related(relation))
                     self.assertEqual(add_q_mock.call_count, 1)
@@ -422,65 +380,26 @@ class PrefetchRelatedTests(TestDataMixin, TestCase):
             [self.author1, self.author1, self.author3, self.author4],
         )
 
-    def test_m2m_prefetching_iterator_without_chunks_error(self):
-        msg = (
-            "chunk_size must be provided when using QuerySet.iterator() after "
-            "prefetch_related()."
-        )
-        with self.assertRaisesMessage(ValueError, msg):
-            Book.objects.prefetch_related("authors").iterator()
-
-    def test_m2m_join_reuse(self):
-        FavoriteAuthors.objects.bulk_create(
-            [
-                FavoriteAuthors(
-                    author=self.author1, likes_author=self.author3, is_active=True
-                ),
-                FavoriteAuthors(
-                    author=self.author1,
-                    likes_author=self.author4,
-                    is_active=False,
-                ),
-                FavoriteAuthors(
-                    author=self.author2, likes_author=self.author3, is_active=True
-                ),
-                FavoriteAuthors(
-                    author=self.author2, likes_author=self.author4, is_active=True
-                ),
+    @ignore_warnings(category=RemovedInDjango50Warning)
+    def test_m2m_prefetching_iterator_without_chunks(self):
+        # prefetch_related() is ignored.
+        with self.assertNumQueries(5):
+            authors = [
+                b.authors.first()
+                for b in Book.objects.prefetch_related("authors").iterator()
             ]
-        )
-        with self.assertNumQueries(2):
-            authors = list(
-                Author.objects.filter(
-                    pk__in=[self.author1.pk, self.author2.pk]
-                ).prefetch_related(
-                    Prefetch(
-                        "favorite_authors",
-                        queryset=(
-                            Author.objects.annotate(
-                                active_favorite=F("likes_me__is_active"),
-                            ).filter(active_favorite=True)
-                        ),
-                        to_attr="active_favorite_authors",
-                    )
-                )
-            )
-        self.assertEqual(authors[0].active_favorite_authors, [self.author3])
         self.assertEqual(
-            authors[1].active_favorite_authors, [self.author3, self.author4]
+            authors,
+            [self.author1, self.author1, self.author3, self.author4],
         )
 
-    def test_prefetch_queryset_child_class(self):
-        employee = SelfDirectedEmployee.objects.create(name="Foo")
-        employee.boss = employee
-        employee.save()
-        with self.assertNumQueries(2):
-            retrieved_employee = SelfDirectedEmployee.objects.prefetch_related(
-                Prefetch("boss", SelfDirectedEmployee.objects.all())
-            ).get()
-        with self.assertNumQueries(0):
-            self.assertEqual(retrieved_employee, employee)
-            self.assertEqual(retrieved_employee.boss, retrieved_employee)
+    def test_m2m_prefetching_iterator_without_chunks_warning(self):
+        msg = (
+            "Using QuerySet.iterator() after prefetch_related() without "
+            "specifying chunk_size is deprecated."
+        )
+        with self.assertWarnsMessage(RemovedInDjango50Warning, msg):
+            Book.objects.prefetch_related("authors").iterator()
 
 
 class RawQuerySetTests(TestDataMixin, TestCase):
@@ -521,10 +440,9 @@ class CustomPrefetchTests(TestCase):
     @classmethod
     def traverse_qs(cls, obj_iter, path):
         """
-        Helper method that returns a list containing a list of the objects in
-        the obj_iter. Then for each object in the obj_iter, the path will be
-        recursively travelled and the found objects are added to the return
-        value.
+        Helper method that returns a list containing a list of the objects in the
+        obj_iter. Then for each object in the obj_iter, the path will be
+        recursively travelled and the found objects are added to the return value.
         """
         ret_val = []
 
@@ -1069,39 +987,13 @@ class CustomPrefetchTests(TestCase):
         with self.assertNumQueries(5):
             self.traverse_qs(list(houses), [["occupants", "houses", "main_room"]])
 
-    def test_nested_prefetch_related_with_duplicate_prefetch_and_depth(self):
-        people = Person.objects.prefetch_related(
-            Prefetch(
-                "houses__main_room",
-                queryset=Room.objects.filter(name="Dining room"),
-                to_attr="dining_room",
-            ),
-            "houses__main_room",
-        )
-        with self.assertNumQueries(4):
-            main_room = people[0].houses.all()[0]
-
-        people = Person.objects.prefetch_related(
-            "houses__main_room",
-            Prefetch(
-                "houses__main_room",
-                queryset=Room.objects.filter(name="Dining room"),
-                to_attr="dining_room",
-            ),
-        )
-        with self.assertNumQueries(4):
-            main_room = people[0].houses.all()[0]
-
-        self.assertEqual(main_room.main_room, self.room1_1)
-
     def test_values_queryset(self):
         msg = "Prefetch querysets cannot use raw(), values(), and values_list()."
         with self.assertRaisesMessage(ValueError, msg):
             Prefetch("houses", House.objects.values("pk"))
         with self.assertRaisesMessage(ValueError, msg):
             Prefetch("houses", House.objects.values_list("pk"))
-        # That error doesn't affect managers with custom ModelIterable
-        # subclasses
+        # That error doesn't affect managers with custom ModelIterable subclasses
         self.assertIs(
             Teacher.objects_custom.all()._iterable_class, ModelIterableSubclass
         )
@@ -1129,23 +1021,6 @@ class CustomPrefetchTests(TestCase):
             with self.assertNumQueries(0):
                 self.assertEqual(person.cached_all_houses, all_houses)
 
-    # RemovedInDjango2029Warning: When the deprecation ends, remove this test.
-    def test_to_attr_django_cached_property(self):
-        with self.assertNumQueries(2):
-            persons = list(
-                Person.objects.prefetch_related(
-                    Prefetch(
-                        "houses",
-                        House.objects.all(),
-                        to_attr="django_cached_all_houses",
-                    ),
-                )
-            )
-        for person in persons:
-            all_houses = list(House.objects.filter(occupants=person))
-            with self.assertNumQueries(0):
-                self.assertEqual(person.django_cached_all_houses, all_houses)
-
     def test_filter_deferred(self):
         """
         Related filtering of prefetched querysets is deferred until necessary.
@@ -1155,7 +1030,7 @@ class CustomPrefetchTests(TestCase):
             Query,
             "add_q",
             autospec=True,
-            side_effect=lambda self, q, reuse_all: add_q(self, q),
+            side_effect=lambda self, q: add_q(self, q),
         ) as add_q_mock:
             list(
                 House.objects.prefetch_related(
@@ -1188,8 +1063,8 @@ class DefaultManagerTests(TestCase):
     def test_m2m_then_m2m(self):
         with self.assertNumQueries(3):
             # When we prefetch the teachers, and force the query, we don't want
-            # the default manager on teachers to immediately get all the
-            # related qualifications, since this will do one query per teacher.
+            # the default manager on teachers to immediately get all the related
+            # qualifications, since this will do one query per teacher.
             qs = Department.objects.prefetch_related("teachers")
             depts = "".join(
                 "%s department: %s\n"
@@ -1247,14 +1122,6 @@ class GenericRelationTests(TestCase):
         Comment.objects.create(comment="awesome", content_object_uuid=article)
         qs = Comment.objects.prefetch_related("content_object_uuid")
         self.assertEqual([c.content_object_uuid for c in qs], [article])
-
-    def test_prefetch_GFK_uses_prepped_primary_key(self):
-        article = ArticleCustomUUID.objects.create(name="Blanche")
-        Comment.objects.create(comment="Enchantment", content_object_uuid=article)
-        obj = Comment.objects.prefetch_related("content_object_uuid").get(
-            comment="Enchantment"
-        )
-        self.assertEqual(obj.content_object_uuid, article)
 
     def test_prefetch_GFK_fk_pk(self):
         book = Book.objects.create(title="Poems")
@@ -1371,20 +1238,6 @@ class GenericRelationTests(TestCase):
                 ],
             )
 
-    def test_reverse_generic_relation(self):
-        # Create two distinct bookmarks to ensure the bookmark and
-        # tagged item models primary are offset.
-        first_bookmark = Bookmark.objects.create()
-        second_bookmark = Bookmark.objects.create()
-        TaggedItem.objects.create(
-            content_object=first_bookmark, favorite=second_bookmark
-        )
-        with self.assertNumQueries(2):
-            obj = TaggedItem.objects.prefetch_related("favorite_bookmarks").get()
-        with self.assertNumQueries(0):
-            prefetched_bookmarks = obj.favorite_bookmarks.all()
-            self.assertQuerySetEqual(prefetched_bookmarks, [second_bookmark])
-
 
 class MultiTableInheritanceTest(TestCase):
     @classmethod
@@ -1419,7 +1272,7 @@ class MultiTableInheritanceTest(TestCase):
         with self.assertNumQueries(2):
             qs = BookReview.objects.prefetch_related("book")
             titles = [obj.book.title for obj in qs]
-        self.assertCountEqual(titles, ["Poems", "More poems"])
+        self.assertEqual(titles, ["Poems", "More poems"])
 
     def test_m2m_to_inheriting_model(self):
         qs = AuthorWithAge.objects.prefetch_related("books_with_year")
@@ -1450,9 +1303,9 @@ class MultiTableInheritanceTest(TestCase):
                 for a in Author.objects.prefetch_related("authorwithage")
             ]
 
-        # Regression for #18090: the prefetching query must include an IN
-        # clause. Note that on Oracle the table name is upper case in the
-        # generated SQL, thus the .lower() call.
+        # Regression for #18090: the prefetching query must include an IN clause.
+        # Note that on Oracle the table name is upper case in the generated SQL,
+        # thus the .lower() call.
         self.assertIn("authorwithage", connection.queries[-1]["sql"].lower())
         self.assertIn(" IN ", connection.queries[-1]["sql"])
 
@@ -1500,6 +1353,14 @@ class ForeignKeyToFieldTest(TestCase):
                 ],
             )
 
+    def test_m2m_manager_reused(self):
+        author = Author.objects.prefetch_related(
+            "favorite_authors",
+            "favors_me",
+        ).first()
+        self.assertIs(author.favorite_authors, author.favorite_authors)
+        self.assertIs(author.favors_me, author.favors_me)
+
 
 class LookupOrderingTest(TestCase):
     """
@@ -1546,9 +1407,8 @@ class LookupOrderingTest(TestCase):
 
     def test_order(self):
         with self.assertNumQueries(4):
-            # The following two queries must be done in the same order as
-            # written, otherwise 'primary_house' will cause non-prefetched
-            # lookups
+            # The following two queries must be done in the same order as written,
+            # otherwise 'primary_house' will cause non-prefetched lookups
             qs = Person.objects.prefetch_related(
                 "houses__rooms", "primary_house__occupants"
             )
@@ -1564,8 +1424,7 @@ class NullableTest(TestCase):
 
     def test_traverse_nullable(self):
         # Because we use select_related() for 'boss', it doesn't need to be
-        # prefetched, but we can still traverse it although it contains some
-        # nulls
+        # prefetched, but we can still traverse it although it contains some nulls
         with self.assertNumQueries(2):
             qs = Employee.objects.select_related("boss").prefetch_related("boss__serfs")
             co_serfs = [
@@ -1750,9 +1609,8 @@ class MultiDbTests(TestCase):
         )
 
         # Explicit using on a different db.
-        with (
-            self.assertNumQueries(1, using="default"),
-            self.assertNumQueries(1, using="other"),
+        with self.assertNumQueries(1, using="default"), self.assertNumQueries(
+            1, using="other"
         ):
             prefetch = Prefetch(
                 "first_time_authors", queryset=Author.objects.using("default")
@@ -1763,38 +1621,6 @@ class MultiDbTests(TestCase):
                 for b in B.prefetch_related(prefetch)
             )
         self.assertEqual(books, "Poems ()\n" "Sense and Sensibility ()\n")
-
-    def test_forward_fk_prefetch_custom_queryset_uses_parent_database(self):
-        book1 = Book.objects.using("default").create(title="Dive into Python")
-        Author.objects.using("default").create(name="Mark", first_book=book1)
-        book2 = Book.objects.using("other").create(title="Dive into Rust")
-        Author.objects.using("other").create(name="Mark", first_book=book2)
-
-        author = (
-            Author.objects.using("other")
-            .prefetch_related(Prefetch("first_book", queryset=Book.objects.all()))
-            .get(name="Mark")
-        )
-
-        self.assertEqual(author._state.db, "other")
-        self.assertEqual(author.first_book._state.db, "other")
-        self.assertEqual(author.first_book.title, "Dive into Rust")
-
-    def test_reverse_o2o_prefetch_custom_queryset_uses_parent_database(self):
-        BookWithYear.objects.using("default").create(title="Poems", published_year=2000)
-        BookWithYear.objects.using("other").create(title="Poems", published_year=2001)
-
-        book = (
-            Book.objects.using("other")
-            .prefetch_related(
-                Prefetch("bookwithyear", queryset=BookWithYear.objects.all())
-            )
-            .get(title="Poems")
-        )
-
-        self.assertEqual(book._state.db, "other")
-        self.assertEqual(book.bookwithyear._state.db, "other")
-        self.assertEqual(book.bookwithyear.published_year, 2001)
 
 
 class Ticket19607Tests(TestCase):
@@ -1862,7 +1688,7 @@ class Ticket21760Tests(TestCase):
 
     def test_bug(self):
         prefetcher = get_prefetcher(self.rooms[0], "house", "house")[0]
-        queryset = prefetcher.get_prefetch_querysets(list(Room.objects.all()))[0]
+        queryset = prefetcher.get_prefetch_queryset(list(Room.objects.all()))[0]
         self.assertNotIn(" JOIN ", str(queryset.query))
 
 
@@ -1904,11 +1730,11 @@ class DirectPrefetchedObjectCacheReuseTests(TestCase):
 
     def test_detect_is_fetched(self):
         """
-        Nested prefetch_related() shouldn't trigger duplicate queries for the
-        same lookup.
+        Nested prefetch_related() shouldn't trigger duplicate queries for the same
+        lookup.
         """
         with self.assertNumQueries(3):
-            books = Book.objects.filter(title__in=["book1", "book2"]).prefetch_related(
+            books = Book.objects.filter(title__in=["book1", "book2"],).prefetch_related(
                 Prefetch(
                     "first_time_authors",
                     Author.objects.prefetch_related(
@@ -1962,7 +1788,7 @@ class DirectPrefetchedObjectCacheReuseTests(TestCase):
 
     def test_detect_is_fetched_with_to_attr(self):
         with self.assertNumQueries(3):
-            books = Book.objects.filter(title__in=["book1", "book2"]).prefetch_related(
+            books = Book.objects.filter(title__in=["book1", "book2"],).prefetch_related(
                 Prefetch(
                     "first_time_authors",
                     Author.objects.prefetch_related(
@@ -2082,277 +1908,3 @@ class NestedPrefetchTests(TestCase):
         self.assertIs(Room.house.is_cached(self.room), True)
         with self.assertNumQueries(0):
             house.rooms.first().house.address
-
-
-class PrefetchLimitTests(TestDataMixin, TestCase):
-    @skipUnlessDBFeature("supports_over_clause")
-    def test_m2m_forward(self):
-        authors = Author.objects.all()  # Meta.ordering
-        with self.assertNumQueries(3):
-            books = list(
-                Book.objects.prefetch_related(
-                    Prefetch("authors", authors),
-                    Prefetch("authors", authors[1:], to_attr="authors_sliced"),
-                )
-            )
-        for book in books:
-            with self.subTest(book=book):
-                self.assertEqual(book.authors_sliced, list(book.authors.all())[1:])
-
-    @skipUnlessDBFeature("supports_over_clause")
-    def test_m2m_reverse(self):
-        books = Book.objects.order_by("title")
-        with self.assertNumQueries(3):
-            authors = list(
-                Author.objects.prefetch_related(
-                    Prefetch("books", books),
-                    Prefetch("books", books[1:2], to_attr="books_sliced"),
-                )
-            )
-        for author in authors:
-            with self.subTest(author=author):
-                self.assertEqual(author.books_sliced, list(author.books.all())[1:2])
-
-    @skipUnlessDBFeature("supports_over_clause")
-    def test_foreignkey_reverse(self):
-        authors = Author.objects.order_by("-name")
-        with self.assertNumQueries(3):
-            books = list(
-                Book.objects.prefetch_related(
-                    Prefetch(
-                        "first_time_authors",
-                        authors,
-                    ),
-                    Prefetch(
-                        "first_time_authors",
-                        authors[1:],
-                        to_attr="first_time_authors_sliced",
-                    ),
-                )
-            )
-        for book in books:
-            with self.subTest(book=book):
-                self.assertEqual(
-                    book.first_time_authors_sliced,
-                    list(book.first_time_authors.all())[1:],
-                )
-
-    @skipUnlessDBFeature("supports_over_clause")
-    def test_reverse_ordering(self):
-        authors = Author.objects.reverse()  # Reverse Meta.ordering
-        with self.assertNumQueries(3):
-            books = list(
-                Book.objects.prefetch_related(
-                    Prefetch("authors", authors),
-                    Prefetch("authors", authors[1:], to_attr="authors_sliced"),
-                )
-            )
-        for book in books:
-            with self.subTest(book=book):
-                self.assertEqual(book.authors_sliced, list(book.authors.all())[1:])
-
-    @skipIfDBFeature("supports_over_clause")
-    def test_window_not_supported(self):
-        authors = Author.objects.all()
-        msg = (
-            "Prefetching from a limited queryset is only supported on backends that "
-            "support window functions."
-        )
-        with self.assertRaisesMessage(NotSupportedError, msg):
-            list(Book.objects.prefetch_related(Prefetch("authors", authors[1:])))
-
-    @skipUnlessDBFeature("supports_over_clause")
-    def test_empty_order(self):
-        authors = Author.objects.order_by()
-        with self.assertNumQueries(3):
-            books = list(
-                Book.objects.prefetch_related(
-                    Prefetch("authors", authors),
-                    Prefetch("authors", authors[:1], to_attr="authors_sliced"),
-                )
-            )
-        for book in books:
-            with self.subTest(book=book):
-                self.assertEqual(len(book.authors_sliced), 1)
-                self.assertIn(book.authors_sliced[0], list(book.authors.all()))
-
-
-class PrefetchRelatedMTICacheTests(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.book = Book.objects.create(title="Book1")
-        cls.related1 = Author.objects.create(name="related1", first_book=cls.book)
-        cls.related2 = Author.objects.create(name="related2", first_book=cls.book)
-        cls.related3 = Author.objects.create(name="related3", first_book=cls.book)
-        cls.related4 = Author.objects.create(name="related4", first_book=cls.book)
-
-        cls.child = AuthorWithAgeChild.objects.create(
-            name="child",
-            age=31,
-            first_book=cls.book,
-        )
-        cls.m2m_child = AuthorWithAgeChild.objects.create(
-            name="m2m_child",
-            age=31,
-            first_book=cls.book,
-        )
-        cls.m2m_child.favorite_authors.set([cls.related1, cls.related2, cls.related3])
-
-    def test_parent_fk_available_in_child(self):
-        qs = (
-            Author.objects.select_related("authorwithage")
-            .prefetch_related("first_book")
-            .filter(pk=self.child.pk)
-        )
-        with self.assertNumQueries(2):
-            results = list(qs)
-            self.assertEqual(len(results), 1)
-            self.assertEqual(results[0].authorwithage.first_book, self.book)
-
-    def test_grandparent_fk_available_in_child(self):
-        qs = (
-            Author.objects.select_related(
-                "authorwithage", "authorwithage__authorwithagechild"
-            )
-            .prefetch_related("first_book")
-            .filter(pk=self.child.pk)
-        )
-        with self.assertNumQueries(2):
-            results = list(qs)
-            self.assertEqual(len(results), 1)
-            self.assertEqual(
-                results[0].authorwithage.authorwithagechild.first_book, self.book
-            )
-
-    def test_parent_m2m_available_in_child(self):
-        qs = (
-            Author.objects.select_related("authorwithage")
-            .prefetch_related("favorite_authors")
-            .filter(pk=self.m2m_child.pk)
-        )
-        with self.assertNumQueries(2):
-            results = list(qs)
-            self.assertEqual(len(results), 1)
-            self.assertQuerySetEqual(
-                results[0].authorwithage.favorite_authors.all(),
-                [self.related1, self.related2, self.related3],
-            )
-
-    def test_grandparent_m2m_available_in_child(self):
-        qs = (
-            Author.objects.select_related(
-                "authorwithage", "authorwithage__authorwithagechild"
-            )
-            .prefetch_related("favorite_authors")
-            .filter(pk=self.m2m_child.pk)
-        )
-        with self.assertNumQueries(2):
-            results = list(qs)
-            self.assertEqual(len(results), 1)
-            self.assertQuerySetEqual(
-                set(results[0].authorwithage.authorwithagechild.favorite_authors.all()),
-                {self.related1, self.related2, self.related3},
-            )
-
-    def test_add_clears_prefetched_objects_in_parent(self):
-        gp = (
-            Author.objects.select_related("authorwithage")
-            .prefetch_related("favorite_authors")
-            .get(pk=self.m2m_child.pk)
-        )
-        self.assertCountEqual(
-            gp.favorite_authors.all(),
-            {self.related1, self.related2, self.related3},
-        )
-        self.assertCountEqual(
-            gp.authorwithage.favorite_authors.all(),
-            {self.related1, self.related2, self.related3},
-        )
-        gp.authorwithage.favorite_authors.add(self.related4)
-        self.assertCountEqual(
-            gp.favorite_authors.all(),
-            {self.related1, self.related2, self.related3, self.related4},
-        )
-        self.assertCountEqual(
-            gp.authorwithage.favorite_authors.all(),
-            {self.related1, self.related2, self.related3, self.related4},
-        )
-
-    def test_add_clears_prefetched_objects_in_grandparent(self):
-        gp = (
-            Author.objects.select_related(
-                "authorwithage", "authorwithage__authorwithagechild"
-            )
-            .prefetch_related("favorite_authors")
-            .get(pk=self.m2m_child.pk)
-        )
-        self.assertCountEqual(
-            gp.favorite_authors.all(),
-            [self.related1, self.related2, self.related3],
-        )
-        self.assertCountEqual(
-            gp.authorwithage.favorite_authors.all(),
-            [self.related1, self.related2, self.related3],
-        )
-        self.assertCountEqual(
-            gp.authorwithage.authorwithagechild.favorite_authors.all(),
-            [self.related1, self.related2, self.related3],
-        )
-        gp.authorwithage.authorwithagechild.favorite_authors.add(self.related4)
-        self.assertCountEqual(
-            gp.favorite_authors.all(),
-            [self.related1, self.related2, self.related3, self.related4],
-        )
-        self.assertCountEqual(
-            gp.authorwithage.favorite_authors.all(),
-            [self.related1, self.related2, self.related3, self.related4],
-        )
-        self.assertCountEqual(
-            gp.authorwithage.authorwithagechild.favorite_authors.all(),
-            [self.related1, self.related2, self.related3, self.related4],
-        )
-
-    def test_remove_clears_prefetched_objects_in_parent(self):
-        gp = (
-            Author.objects.select_related("authorwithage")
-            .prefetch_related("favorite_authors")
-            .get(pk=self.m2m_child.pk)
-        )
-        self.assertCountEqual(
-            gp.favorite_authors.all(),
-            [self.related1, self.related2, self.related3],
-        )
-        self.assertCountEqual(
-            gp.authorwithage.favorite_authors.all(),
-            [self.related1, self.related2, self.related3],
-        )
-        gp.authorwithage.favorite_authors.clear()
-        self.assertSequenceEqual(gp.favorite_authors.all(), [])
-        self.assertSequenceEqual(gp.authorwithage.favorite_authors.all(), [])
-
-    def test_remove_clears_prefetched_objects_in_grandparent(self):
-        gp = (
-            Author.objects.select_related(
-                "authorwithage", "authorwithage__authorwithagechild"
-            )
-            .prefetch_related("favorite_authors")
-            .get(pk=self.m2m_child.pk)
-        )
-        self.assertCountEqual(
-            gp.favorite_authors.all(),
-            [self.related1, self.related2, self.related3],
-        )
-        self.assertCountEqual(
-            gp.authorwithage.favorite_authors.all(),
-            [self.related1, self.related2, self.related3],
-        )
-        self.assertCountEqual(
-            gp.authorwithage.authorwithagechild.favorite_authors.all(),
-            [self.related1, self.related2, self.related3],
-        )
-        gp.authorwithage.favorite_authors.clear()
-        self.assertSequenceEqual(gp.favorite_authors.all(), [])
-        self.assertSequenceEqual(gp.authorwithage.favorite_authors.all(), [])
-        self.assertSequenceEqual(
-            gp.authorwithage.authorwithagechild.favorite_authors.all(), []
-        )

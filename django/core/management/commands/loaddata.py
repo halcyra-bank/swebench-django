@@ -6,7 +6,6 @@ import sys
 import warnings
 import zipfile
 from itertools import product
-from pathlib import PurePath
 
 from django.apps import apps
 from django.conf import settings
@@ -23,6 +22,7 @@ from django.db import (
     router,
     transaction,
 )
+from django.utils.functional import cached_property
 
 try:
     import bz2
@@ -55,7 +55,6 @@ class Command(BaseCommand):
         parser.add_argument(
             "--database",
             default=DEFAULT_DB_ALIAS,
-            choices=tuple(connections),
             help=(
                 "Nominates a specific database to load fixtures into. Defaults to the "
                 '"default" database.'
@@ -109,7 +108,7 @@ class Command(BaseCommand):
         if transaction.get_autocommit(self.using):
             connections[self.using].close()
 
-    @functools.cached_property
+    @cached_property
     def compression_formats(self):
         """A dict mapping format names to (open function, mode arg) tuples."""
         # Forcing binary mode may be revisited after dropping Python 2 support
@@ -208,7 +207,7 @@ class Command(BaseCommand):
             self.models.add(obj.object.__class__)
             try:
                 obj.save(using=self.using)
-            # psycopg raises ValueError if data contains NUL chars.
+            # psycopg2 raises ValueError if data contains NUL chars.
             except (DatabaseError, IntegrityError, ValueError) as e:
                 e.args = (
                     "Could not load %(object_label)s(pk=%(pk)s): %(error_msg)s"
@@ -312,7 +311,7 @@ class Command(BaseCommand):
                 fixture_files_in_dir.append((candidate, fixture_dir, fixture_name))
         return fixture_files_in_dir
 
-    @functools.cache
+    @functools.lru_cache(maxsize=None)
     def find_fixtures(self, fixture_label):
         """Find fixture files for a given label."""
         if fixture_label == READ_STDIN:
@@ -352,7 +351,7 @@ class Command(BaseCommand):
 
         return fixture_files
 
-    @functools.cached_property
+    @cached_property
     def fixture_dirs(self):
         """
         Return a list of fixture directories.
@@ -368,7 +367,7 @@ class Command(BaseCommand):
         for app_config in apps.get_app_configs():
             app_label = app_config.label
             app_dir = os.path.join(app_config.path, "fixtures")
-            if app_dir in [str(d) for d in fixture_dirs]:
+            if app_dir in fixture_dirs:
                 raise ImproperlyConfigured(
                     "'%s' is a default fixture directory for the '%s' app "
                     "and cannot be listed in settings.FIXTURE_DIRS."
@@ -394,10 +393,7 @@ class Command(BaseCommand):
                 )
             return READ_STDIN, self.format, "stdin"
 
-        fixture_path = PurePath(fixture_name)
-        suffixes = fixture_path.suffixes
-        name = str(fixture_path).removesuffix("".join(suffixes))
-        parts = [name, *(suffix.removeprefix(".") for suffix in suffixes)]
+        parts = fixture_name.rsplit(".", 2)
 
         if len(parts) > 1 and parts[-1] in self.compression_formats:
             cmp_fmt = parts[-1]

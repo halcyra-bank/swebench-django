@@ -3,26 +3,21 @@
 # Translators:
 # André Bouatchidzé <a@anbz.net>, 2013-2015
 # David A. <avsd05@gmail.com>, 2011
-# David A. <avsd05@gmail.com>, 2011
 # Jannis Leidel <jannis@leidel.info>, 2011
 msgid ""
 msgstr ""
 "Project-Id-Version: django\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-07-22 16:14-0400\n"
-"PO-Revision-Date: 2026-11-18 06:49+0000\n"
-"Last-Translator: Jannis Leidel <jannis@leidel.info>, 2011\n"
-"Language-Team: Georgian (http://app.transifex.com/django/django/language/"
+"POT-Creation-Date: 2019-01-16 20:42+0100\n"
+"PO-Revision-Date: 2019-01-18 00:36+0000\n"
+"Last-Translator: Ramiro Morales\n"
+"Language-Team: Georgian (http://www.transifex.com/django/django/language/"
 "ka/)\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Language: ka\n"
 "Plural-Forms: nplurals=2; plural=(n!=1);\n"
-
-#, python-format
-msgid "Delete selected %(verbose_name_plural)s"
-msgstr "არჩეული %(verbose_name_plural)s-ის წაშლა"
 
 #, python-format
 msgid "Successfully deleted %(count)d %(items)s."
@@ -32,8 +27,12 @@ msgstr "%(count)d %(items)s წარმატებით წაიშალა
 msgid "Cannot delete %(name)s"
 msgstr "%(name)s ვერ იშლება"
 
-msgid "Delete multiple objects"
-msgstr "რამდენიმე ობიექტის წაშლა"
+msgid "Are you sure?"
+msgstr "დარწმუნებული ხართ?"
+
+#, python-format
+msgid "Delete selected %(verbose_name_plural)s"
+msgstr "არჩეული %(verbose_name_plural)s-ის წაშლა"
 
 msgid "Administration"
 msgstr "ადმინისტრირება"
@@ -42,13 +41,13 @@ msgid "All"
 msgstr "ყველა"
 
 msgid "Yes"
-msgstr "დიახ"
+msgstr "კი"
 
 msgid "No"
 msgstr "არა"
 
 msgid "Unknown"
-msgstr "უცნობი"
+msgstr "გაურკვეველი"
 
 msgid "Any date"
 msgstr "ნებისმიერი თარიღი"
@@ -60,22 +59,16 @@ msgid "Past 7 days"
 msgstr "ბოლო 7 დღე"
 
 msgid "This month"
-msgstr "ამ თვეში"
+msgstr "მიმდინარე თვე"
 
 msgid "This year"
-msgstr "წელს"
+msgstr "მიმდინარე წელი"
 
 msgid "No date"
-msgstr "თარიღის გარეშე"
+msgstr ""
 
 msgid "Has date"
-msgstr "აქვს თარიღი"
-
-msgid "Empty"
-msgstr "ცარიელი"
-
-msgid "Not empty"
-msgstr "ცარიელი არაა"
+msgstr ""
 
 #, python-format
 msgid ""
@@ -86,7 +79,7 @@ msgstr ""
 "იქონიეთ მხედველობაში, რომ ორივე ველი ითვალისწინებს მთავრულს."
 
 msgid "Action:"
-msgstr "ქმედება:"
+msgstr "მოქმედება:"
 
 #, python-format
 msgid "Add another %(verbose_name)s"
@@ -96,22 +89,22 @@ msgid "Remove"
 msgstr "წაშლა"
 
 msgid "Addition"
-msgstr "დამატება"
+msgstr ""
 
 msgid "Change"
-msgstr "ცვლილება"
+msgstr "შეცვლა"
 
 msgid "Deletion"
-msgstr "წაშლა"
+msgstr ""
 
 msgid "action time"
-msgstr "ქმედების დრო"
+msgstr "მოქმედების დრო"
 
 msgid "user"
-msgstr "მომხმარებელი"
+msgstr ""
 
 msgid "content type"
-msgstr "შემცველობის ტიპი"
+msgstr ""
 
 msgid "object id"
 msgstr "ობიექტის id"
@@ -119,76 +112,69 @@ msgstr "ობიექტის id"
 #. Translators: 'repr' means representation
 #. (https://docs.python.org/library/functions.html#repr)
 msgid "object repr"
-msgstr "ობიექტის წარმ"
+msgstr "ობიექტის წარმ."
 
 msgid "action flag"
-msgstr "ქმედების ალამი"
+msgstr "მოქმედების დროშა"
 
 msgid "change message"
 msgstr "შეცვლის შეტყობინება"
 
 msgid "log entry"
-msgstr "ჟურნალის ჩანაწერი"
+msgstr "ლოგის ერთეული"
 
 msgid "log entries"
-msgstr "ჟურნალის ჩანაწერები"
+msgstr "ლოგის ერთეულები"
 
 #, python-format
-msgid "Added “%(object)s”."
-msgstr "“%(object)s” დაემატა."
+msgid "Added \"%(object)s\"."
+msgstr "დამატებულია \"%(object)s\"."
 
 #, python-format
-msgid "Changed “%(object)s” — %(changes)s"
-msgstr "შეიცვალა “%(object)s” — %(changes)s"
+msgid "Changed \"%(object)s\" - %(changes)s"
+msgstr "შეცვლილია \"%(object)s\" - %(changes)s"
 
 #, python-format
-msgid "Deleted “%(object)s.”"
-msgstr "“%(object)s.” წაიშალა"
+msgid "Deleted \"%(object)s.\""
+msgstr "წაშლილია \"%(object)s.\""
 
 msgid "LogEntry Object"
 msgstr "ჟურნალის ჩანაწერის ობიექტი"
 
 #, python-brace-format
-msgid "Added {name} “{object}”."
-msgstr "დაემატა {name} “{object}”."
+msgid "Added {name} \"{object}\"."
+msgstr ""
 
 msgid "Added."
-msgstr "დამატებულია."
+msgstr ""
 
 msgid "and"
 msgstr "და"
 
 #, python-brace-format
-msgid "Changed {fields} for {name} “{object}”."
-msgstr "დაემატა {fields} {name}-სთვის “{object}”."
+msgid "Changed {fields} for {name} \"{object}\"."
+msgstr ""
 
 #, python-brace-format
 msgid "Changed {fields}."
-msgstr "{fields} შეიცვალა."
+msgstr ""
 
 #, python-brace-format
-msgid "Deleted {name} “{object}”."
-msgstr "წაიშალა {name} “{object}”."
+msgid "Deleted {name} \"{object}\"."
+msgstr ""
 
 msgid "No fields changed."
-msgstr "ველები არ შეცვლილა."
+msgstr "არცერთი ველი არ შეცვლილა."
 
 msgid "None"
 msgstr "არცერთი"
 
-msgid "Hold down “Control”, or “Command” on a Mac, to select more than one."
+msgid ""
+"Hold down \"Control\", or \"Command\" on a Mac, to select more than one."
 msgstr ""
 
 #, python-brace-format
-msgid "Select this object for an action - {}"
-msgstr ""
-
-#, python-format
-msgid "The app \"%s\" could not be found."
-msgstr ""
-
-#, python-brace-format
-msgid "The {name} “{obj}” was added successfully."
+msgid "The {name} \"{obj}\" was added successfully."
 msgstr ""
 
 msgid "You may edit it again below."
@@ -196,22 +182,28 @@ msgstr ""
 
 #, python-brace-format
 msgid ""
-"The {name} “{obj}” was added successfully. You may add another {name} below."
-msgstr ""
-
-#, python-brace-format
-msgid ""
-"The {name} “{obj}” was changed successfully. You may edit it again below."
-msgstr ""
-
-#, python-brace-format
-msgid ""
-"The {name} “{obj}” was changed successfully. You may add another {name} "
+"The {name} \"{obj}\" was added successfully. You may add another {name} "
 "below."
 msgstr ""
 
 #, python-brace-format
-msgid "The {name} “{obj}” was changed successfully."
+msgid ""
+"The {name} \"{obj}\" was changed successfully. You may edit it again below."
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"The {name} \"{obj}\" was added successfully. You may edit it again below."
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"The {name} \"{obj}\" was changed successfully. You may add another {name} "
+"below."
+msgstr ""
+
+#, python-brace-format
+msgid "The {name} \"{obj}\" was changed successfully."
 msgstr ""
 
 msgid ""
@@ -222,36 +214,36 @@ msgstr ""
 "ობიექტი არჩეული არ არის."
 
 msgid "No action selected."
-msgstr "ქმედება არჩეული არაა."
+msgstr "მოქმედება არჩეული არ არის."
 
 #, python-format
-msgid "The %(name)s “%(obj)s” was deleted successfully."
-msgstr ""
+msgid "The %(name)s \"%(obj)s\" was deleted successfully."
+msgstr "%(name)s \"%(obj)s\" წარმატებით წაიშალა."
 
 #, python-format
-msgid "%(name)s with ID “%(key)s” doesn’t exist. Perhaps it was deleted?"
+msgid "%(name)s with ID \"%(key)s\" doesn't exist. Perhaps it was deleted?"
 msgstr ""
 
 #, python-format
 msgid "Add %s"
-msgstr "%s-ის დამატება"
+msgstr "დავამატოთ %s"
 
 #, python-format
 msgid "Change %s"
-msgstr "%s-ის შეცვლა"
+msgstr "შევცვალოთ %s"
 
 #, python-format
 msgid "View %s"
-msgstr "%s-ის ნახვა"
+msgstr ""
+
+msgid "Database error"
+msgstr "მონაცემთა ბაზის შეცდომა"
 
 #, python-format
 msgid "%(count)s %(name)s was changed successfully."
 msgid_plural "%(count)s %(name)s were changed successfully."
 msgstr[0] "%(count)s %(name)s წარმატებით შეიცვალა."
 msgstr[1] "%(count)s %(name)s წარმატებით შეიცვალა."
-
-msgid "Database error"
-msgstr "მონაცემთა ბაზის შეცდომა"
 
 #, python-format
 msgid "%(total_count)s selected"
@@ -263,30 +255,15 @@ msgstr[1] "%(total_count)s-ია არჩეული"
 msgid "0 of %(cnt)s selected"
 msgstr "%(cnt)s-დან არცერთი არჩეული არ არის"
 
-msgid "Delete"
-msgstr "წაშლა"
-
 #, python-format
 msgid "Change history: %s"
 msgstr "ცვლილებების ისტორია: %s"
 
-#. Translators: Model verbose name and instance
-#. representation, suitable to be an item in a
-#. list.
+#. Translators: Model verbose name and instance representation,
+#. suitable to be an item in a list.
 #, python-format
 msgid "%(class_name)s %(instance)s"
 msgstr "%(class_name)s %(instance)s"
-
-#. Translators: This string is used as a
-#. separator between list elements.
-msgid ", "
-msgstr ", "
-
-#, python-format
-msgid "…and %(count)d more object."
-msgid_plural "…and %(count)d more objects."
-msgstr[0] "…და კიდევ %(count)d ობიექტი."
-msgstr[1] "…და კიდევ %(count)d ობიექტი."
 
 #, python-format
 msgid ""
@@ -313,11 +290,11 @@ msgstr "%(app)s ადმინისტრირება"
 msgid "Page not found"
 msgstr "გვერდი ვერ მოიძებნა"
 
-msgid "We’re sorry, but the requested page could not be found."
-msgstr ""
+msgid "We're sorry, but the requested page could not be found."
+msgstr "უკაცრავად, მოთხოვნილი გვერდი ვერ მოიძებნა."
 
 msgid "Home"
-msgstr "მთავარი"
+msgstr "საწყისი გვერდი"
 
 msgid "Server error"
 msgstr "სერვერის შეცდომა"
@@ -329,76 +306,51 @@ msgid "Server Error <em>(500)</em>"
 msgstr "სერვერის შეცდომა <em>(500)</em>"
 
 msgid ""
-"There’s been an error. It’s been reported to the site administrators via "
+"There's been an error. It's been reported to the site administrators via "
 "email and should be fixed shortly. Thanks for your patience."
 msgstr ""
+"მოხდა შეცდომა. ინფორმაცია მასზე გადაეცა საიტის ადმინისტრატორებს ელ. ფოსტით "
+"და ის უნდა შესწორდეს უმოკლეს ვადებში. გმადლობთ მოთმინებისთვის."
 
-msgid "Run"
-msgstr "გაშვება"
+msgid "Run the selected action"
+msgstr "არჩეული მოქმედების შესრულება"
+
+msgid "Go"
+msgstr "გადასვლა"
+
+msgid "Click here to select the objects across all pages"
+msgstr "ყველა გვერდზე არსებული ობიექტის მოსანიშნად დააწკაპეთ აქ"
 
 #, python-format
 msgid "Select all %(total_count)s %(module_name)s"
 msgstr "ყველა %(total_count)s %(module_name)s-ის მონიშვნა"
 
 msgid "Clear selection"
-msgstr "მონიშნულის გასუფთავება"
+msgstr "მონიშვნის გასუფთავება"
 
-msgid "Breadcrumbs"
-msgstr "ნამცეცები"
-
-msgid "Model name"
-msgstr "მოდელს სახელი"
-
-msgid "Add link"
-msgstr "ბმულის დამატება"
-
-msgid "Change or view list link"
+msgid ""
+"First, enter a username and password. Then, you'll be able to edit more user "
+"options."
 msgstr ""
+"ჯერ შეიყვანეთ მომხმარებლის სახელი და პაროლი. ამის შემდეგ თქვენ გექნებათ "
+"მომხმარებლის სხვა ოპციების რედაქტირების შესაძლებლობა."
 
-msgid "Add"
-msgstr "დამატება"
-
-msgid "View"
-msgstr "ხედი"
-
-msgid "You don’t have permission to view or edit anything."
-msgstr ""
-
-msgid "After you’ve created a user, you’ll be able to edit more user options."
-msgstr ""
-
-msgid "Error:"
-msgstr "შეცდომა:"
+msgid "Enter a username and password."
+msgstr "შეიყვანეთ მომხმარებლის სახელი და პაროლი"
 
 msgid "Change password"
 msgstr "პაროლის შეცვლა"
 
-msgid "Set password"
-msgstr "პაროლის დაყენება"
-
 msgid "Please correct the error below."
-msgid_plural "Please correct the errors below."
-msgstr[0] ""
-msgstr[1] ""
+msgstr ""
+
+msgid "Please correct the errors below."
+msgstr "გთხოვთ, შეასწოროთ ქვემოთმოყვანილი შეცდომები."
 
 #, python-format
 msgid "Enter a new password for the user <strong>%(username)s</strong>."
 msgstr ""
 "შეიყვანეთ ახალი პაროლი მომხმარებლისათვის <strong>%(username)s</strong>."
-
-msgid ""
-"This action will <strong>enable</strong> password-based authentication for "
-"this user."
-msgstr ""
-
-msgid "Disable password-based authentication"
-msgstr ""
-
-msgid "Enable password-based authentication"
-msgstr ""
-
-msgid "Skip to main content"
-msgstr "მთავარ შემცველობაზე გადასვლა"
 
 msgid "Welcome,"
 msgstr "კეთილი იყოს თქვენი მობრძანება,"
@@ -410,11 +362,11 @@ msgid "Documentation"
 msgstr "დოკუმენტაცია"
 
 msgid "Log out"
-msgstr "გასვლა"
+msgstr "გამოსვლა"
 
 #, python-format
 msgid "Add %(name)s"
-msgstr "%(name)s-ის დამატება"
+msgstr "დავამატოთ %(name)s"
 
 msgid "History"
 msgstr "ისტორია"
@@ -425,20 +377,8 @@ msgstr "წარმოდგენა საიტზე"
 msgid "Filter"
 msgstr "ფილტრი"
 
-msgid "Hide counts"
-msgstr "რაოდენობების დამალვა"
-
-msgid "Show counts"
-msgstr "რაოდენობების ჩვენება"
-
-msgid "Clear all filters"
-msgstr "ყველა ფილტრის გასუფთავება"
-
-msgid "Save"
-msgstr "შენახვა"
-
 msgid "Remove from sorting"
-msgstr "დალაგებიდან წაშლა"
+msgstr "დალაგებიდან მოშორება"
 
 #, python-format
 msgid "Sorting priority: %(priority_number)s"
@@ -447,46 +387,46 @@ msgstr "დალაგების პრიორიტეტი: %(priority_n
 msgid "Toggle sorting"
 msgstr "დალაგების გადართვა"
 
-msgid "Toggle theme (current theme: auto)"
-msgstr ""
-
-msgid "Toggle theme (current theme: light)"
-msgstr ""
-
-msgid "Toggle theme (current theme: dark)"
-msgstr ""
-
-#, python-format
-msgid "Filter by %(field_name)s"
-msgstr ""
+msgid "Delete"
+msgstr "წავშალოთ"
 
 #, python-format
 msgid ""
-"Deleting the %(object_name)s “%(escaped_object)s” would result in deleting "
+"Deleting the %(object_name)s '%(escaped_object)s' would result in deleting "
 "related objects, but your account doesn't have permission to delete the "
 "following types of objects:"
 msgstr ""
+"ობიექტების წაშლა: %(object_name)s '%(escaped_object)s' გამოიწვევს "
+"დაკავშირებული ობიექტების წაშლას, მაგრამ თქვენ არა გაქვთ შემდეგი ტიპების "
+"ობიექტების წაშლის უფლება:"
 
 #, python-format
 msgid ""
-"Deleting the %(object_name)s “%(escaped_object)s” would require deleting the "
+"Deleting the %(object_name)s '%(escaped_object)s' would require deleting the "
 "following protected related objects:"
 msgstr ""
+"%(object_name)s ტიპის '%(escaped_object)s' ობიექტის წაშლა მოითხოვს ასევე "
+"შემდეგი დაკავშირებული ობიექტების წაშლას:"
 
 #, python-format
 msgid ""
-"Are you sure you want to delete the %(object_name)s “%(escaped_object)s”? "
+"Are you sure you want to delete the %(object_name)s \"%(escaped_object)s\"? "
 "All of the following related items will be deleted:"
 msgstr ""
+"ნამდვილად გსურთ, წაშალოთ %(object_name)s \"%(escaped_object)s\"? ყველა "
+"ქვემოთ მოყვანილი დაკავშირებული ობიექტი წაშლილი იქნება:"
 
 msgid "Objects"
 msgstr "ობიექტები"
 
-msgid "Yes, I’m sure"
-msgstr "დიახ, დარწმუნებული ვარ"
+msgid "Yes, I'm sure"
+msgstr "კი, ნამდვილად"
 
 msgid "No, take me back"
 msgstr "არა, დამაბრუნეთ უკან"
+
+msgid "Delete multiple objects"
+msgstr "რამდენიმე ობიექტის წაშლა"
 
 #, python-format
 msgid ""
@@ -510,11 +450,14 @@ msgid ""
 "Are you sure you want to delete the selected %(objects_name)s? All of the "
 "following objects and their related items will be deleted:"
 msgstr ""
-"მართლა გსურთ %(objects_name)s ობიექტის წაშლა? წაიშლება ყველა შემდეგი "
-"ობიექტი, და მათზე დამოკიდებული ელემენტი:"
+"დარწმუნებული ხართ, რომ გსურთ %(objects_name)s ობიექტის წაშლა? ყველა შემდეგი "
+"ობიექტი, და მათზე დამოკიდებული ჩანაწერები წაშლილი იქნება:"
+
+msgid "View"
+msgstr ""
 
 msgid "Delete?"
-msgstr "წავშალო?"
+msgstr "წავშალოთ?"
 
 #, python-format
 msgid " By %(filter_title)s "
@@ -523,32 +466,36 @@ msgstr " %(filter_title)s მიხედვით "
 msgid "Summary"
 msgstr "შეჯამება"
 
+#, python-format
+msgid "Models in the %(name)s application"
+msgstr "მოდელები %(name)s აპლიკაციაში"
+
+msgid "Add"
+msgstr "დამატება"
+
+msgid "You don't have permission to view or edit anything."
+msgstr ""
+
 msgid "Recent actions"
-msgstr "უკანასკნელი ქმედებები"
+msgstr ""
 
 msgid "My actions"
-msgstr "ჩემი ქმედებები"
+msgstr ""
 
 msgid "None available"
-msgstr "ხელმისაწვდომი არაფერია"
-
-msgid "Added:"
-msgstr "დამატებულია:"
-
-msgid "Changed:"
-msgstr "შეცვლილი:"
-
-msgid "Deleted:"
-msgstr "წაიშალა:"
+msgstr "არ არის მისაწვდომი"
 
 msgid "Unknown content"
 msgstr "უცნობი შიგთავსი"
 
 msgid ""
-"Something’s wrong with your database installation. Make sure the appropriate "
+"Something's wrong with your database installation. Make sure the appropriate "
 "database tables have been created, and make sure the database is readable by "
 "the appropriate user."
 msgstr ""
+"თქვენი მონაცემთა ბაზის ინსტალაცია არაკორექტულია. დარწმუნდით, რომ მონაცემთა "
+"ბაზის შესაბამისი ცხრილები შექმნილია, და მონაცემთა ბაზის წაკითხვა შეუძლია "
+"შესაბამის მომხმარებელს."
 
 #, python-format
 msgid ""
@@ -556,20 +503,8 @@ msgid ""
 "page. Would you like to login to a different account?"
 msgstr ""
 
-msgid "Forgotten your login credentials?"
-msgstr ""
-
-msgid "Toggle navigation"
-msgstr "ნავიგაციის გადართვა"
-
-msgid "Sidebar"
-msgstr "გვერდითი პანელი"
-
-msgid "Start typing to filter…"
-msgstr ""
-
-msgid "Filter navigation items"
-msgstr "ნავიგაციის ელემენტების გაფილტვრა"
+msgid "Forgotten your password or username?"
+msgstr "დაგავიწყდათ თქვენი პაროლი ან მომხმარებლის სახელი?"
 
 msgid "Date/time"
 msgstr "თარიღი/დრო"
@@ -578,35 +513,23 @@ msgid "User"
 msgstr "მომხმარებელი"
 
 msgid "Action"
-msgstr "ქმედება"
-
-#, python-format
-msgid "Pagination %(name)s entries"
-msgstr ""
-
-msgid "entry"
-msgid_plural "entries"
-msgstr[0] "ჩანაწერი"
-msgstr[1] "ჩანაწერი"
+msgstr "მოქმედება"
 
 msgid ""
-"This object doesn’t have a change history. It probably wasn’t added via this "
+"This object doesn't have a change history. It probably wasn't added via this "
 "admin site."
 msgstr ""
-
-#, python-format
-msgid "Pagination %(name)s"
-msgstr ""
+"ამ ობიექტს ცვლილებების ისტორია არა აქვს. როგორც ჩანს, იგი არ იყო დამატებული "
+"ადმინისტრირების საიტის მეშვეობით."
 
 msgid "Show all"
-msgstr "ყველას ჩვენება"
+msgstr "ვაჩვენოთ ყველა"
+
+msgid "Save"
+msgstr "შევინახოთ"
 
 msgid "Popup closing…"
-msgstr "მხტუნარას დახურვა…"
-
-#, python-format
-msgid "Search %(name)s"
-msgstr "%(name)s-ის მოძებნა"
+msgstr ""
 
 msgid "Search"
 msgstr "ძებნა"
@@ -622,19 +545,19 @@ msgid "%(full_result_count)s total"
 msgstr "სულ %(full_result_count)s"
 
 msgid "Save as new"
-msgstr "შენახვა, როგორც ახლის"
+msgstr "შევინახოთ, როგორც ახალი"
 
 msgid "Save and add another"
-msgstr "შენახვა და კიდევ დამატება"
+msgstr "შევინახოთ და დავამატოთ ახალი"
 
 msgid "Save and continue editing"
-msgstr "შენახვა და ჩასწორების დამატება"
+msgstr "შევინახოთ და გავაგრძელოთ რედაქტირება"
 
 msgid "Save and view"
-msgstr "შენახვა და ნახვა"
+msgstr ""
 
 msgid "Close"
-msgstr "დახურვა"
+msgstr ""
 
 #, python-format
 msgid "Change selected %(model)s"
@@ -642,21 +565,14 @@ msgstr "მონიშნული %(model)s-ის შეცვლა"
 
 #, python-format
 msgid "Add another %(model)s"
-msgstr "კიდევ ერთი %(model)s-ის დამატება"
+msgstr ""
 
 #, python-format
 msgid "Delete selected %(model)s"
 msgstr "მონიშნული %(model)s-ის წაშლა"
 
-#, python-format
-msgid "View selected %(model)s"
-msgstr "მონიშნული %(model)s-ის ნახვა"
-
-msgid "Logout"
-msgstr "სესიიდან გასვლა"
-
-msgid "Thanks for spending some quality time with the web site today."
-msgstr ""
+msgid "Thanks for spending some quality time with the Web site today."
+msgstr "გმადლობთ, რომ დღეს ამ საიტთან მუშაობას დაუთმეთ დრო."
 
 msgid "Log in again"
 msgstr "ხელახლა შესვლა"
@@ -668,23 +584,25 @@ msgid "Your password was changed."
 msgstr "თქვენი პაროლი შეიცვალა."
 
 msgid ""
-"Please enter your old password, for security’s sake, and then enter your new "
+"Please enter your old password, for security's sake, and then enter your new "
 "password twice so we can verify you typed it in correctly."
 msgstr ""
+"გთხოვთ, უსაფრთხოების დაცვის მიზნით, შეიყვანოთ თქვენი ძველი პაროლი, შემდეგ კი "
+"ახალი პაროლი ორჯერ, რათა დარწმუნდეთ, რომ იგი შეყვანილია სწორად."
 
 msgid "Change my password"
-msgstr "პაროლის შეცვლა"
+msgstr "შევცვალოთ ჩემი პაროლი"
 
 msgid "Password reset"
-msgstr "პაროლის ჩამოყრა"
+msgstr "პაროლის აღდგენა"
 
 msgid "Your password has been set.  You may go ahead and log in now."
 msgstr ""
-"თქვენი პაროლი დაყენებულია. ახლა შეგიძლიათ, გადახვიდეთ შემდეგ გვერდზე და "
+"თქვენი პაროლი დაყენებულია. ახლა შეგიძლიათ გადახვიდეთ შემდეგ გვერდზე და "
 "შეხვიდეთ სისტემაში."
 
 msgid "Password reset confirmation"
-msgstr "პაროლი ჩამოყრის დადასტურება"
+msgstr "პაროლი შეცვლის დამოწმება"
 
 msgid ""
 "Please enter your new password twice so we can verify you typed it in "
@@ -697,7 +615,7 @@ msgid "New password:"
 msgstr "ახალი პაროლი:"
 
 msgid "Confirm password:"
-msgstr "პაროლის დადასტურება:"
+msgstr "პაროლის დამოწმება:"
 
 msgid ""
 "The password reset link was invalid, possibly because it has already been "
@@ -707,12 +625,12 @@ msgstr ""
 "გამოყენებული. გთხოვთ, კიდევ ერთხელ სცადოთ პაროლის აღდგენა."
 
 msgid ""
-"We’ve emailed you instructions for setting your password, if an account "
+"We've emailed you instructions for setting your password, if an account "
 "exists with the email you entered. You should receive them shortly."
 msgstr ""
 
 msgid ""
-"If you don’t receive an email, please make sure you’ve entered the address "
+"If you don't receive an email, please make sure you've entered the address "
 "you registered with, and check your spam folder."
 msgstr ""
 
@@ -721,14 +639,14 @@ msgid ""
 "You're receiving this email because you requested a password reset for your "
 "user account at %(site_name)s."
 msgstr ""
-"თქვენ მიიღეთ ეს წერილი იმიტომ, რომ გააკეთეთ პაროლის ჩამოყრის მოთხოვნა თქვენი "
-"მომხმარებლის ანგარიშისთვის %(site_name)s-ზე."
+"თქვენ მიიღეთ ეს წერილი იმიტომ, რომ გააკეთეთ პაროლის თავიდან დაყენების "
+"მოთხოვნა თქვენი მომხმარებლის ანგარიშისთვის %(site_name)s-ზე."
 
 msgid "Please go to the following page and choose a new password:"
 msgstr "გთხოვთ, გადახვიდეთ შემდეგ გვერდზე და აირჩიოთ ახალი პაროლი:"
 
-msgid "In case you’ve forgotten, you are:"
-msgstr ""
+msgid "Your username, in case you've forgotten:"
+msgstr "თქვენი მომხმარებლის სახელი (თუ დაგავიწყდათ):"
 
 msgid "Thanks for using our site!"
 msgstr "გმადლობთ, რომ იყენებთ ჩვენს საიტს!"
@@ -738,25 +656,24 @@ msgid "The %(site_name)s team"
 msgstr "%(site_name)s საიტის გუნდი"
 
 msgid ""
-"Forgotten your password? Enter your email address below, and we’ll email "
+"Forgotten your password? Enter your email address below, and we'll email "
 "instructions for setting a new one."
 msgstr ""
+"დაგავიწყდათ თქვენი პაროლი? შეიყვანეთ თქვენი ელ. ფოსტის მისამართი ქვემოთ და "
+"ჩვენ გამოგიგზავნით მითითებებს ახალი პაროლის დასაყენებლად."
 
 msgid "Email address:"
-msgstr "ელფოსტის მისამართი:"
+msgstr "ელ. ფოსტის მისამართი:"
 
 msgid "Reset my password"
-msgstr "პაროლის შეცვლა"
-
-msgid "Select all objects on this page for an action"
-msgstr ""
+msgstr "აღვადგინოთ ჩემი პაროლი"
 
 msgid "All dates"
 msgstr "ყველა თარიღი"
 
 #, python-format
 msgid "Select %s"
-msgstr "აირჩიეთ %s"
+msgstr "ავირჩიოთ %s"
 
 #, python-format
 msgid "Select %s to change"
@@ -767,7 +684,7 @@ msgid "Select %s to view"
 msgstr ""
 
 msgid "Date:"
-msgstr "თარიღი:"
+msgstr "თარიღი;"
 
 msgid "Time:"
 msgstr "დრო:"

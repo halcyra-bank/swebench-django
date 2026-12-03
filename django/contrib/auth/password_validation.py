@@ -10,14 +10,14 @@ from django.core.exceptions import (
     ImproperlyConfigured,
     ValidationError,
 )
-from django.utils.functional import lazy
+from django.utils.functional import cached_property, lazy
 from django.utils.html import format_html, format_html_join
 from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None)
 def get_default_password_validators():
     return get_password_validators(settings.AUTH_PASSWORD_VALIDATORS)
 
@@ -33,13 +33,6 @@ def get_password_validators(validator_config):
                 "AUTH_PASSWORD_VALIDATORS setting."
             )
             raise ImproperlyConfigured(msg % validator["NAME"])
-        else:
-            if not callable(klass):
-                msg = (
-                    "The configured validator in NAME is not callable: %s. "
-                    "Check your AUTH_PASSWORD_VALIDATORS setting."
-                )
-                raise ImproperlyConfigured(msg % validator["NAME"])
         validators.append(klass(**validator.get("OPTIONS", {})))
 
     return validators
@@ -114,20 +107,16 @@ class MinimumLengthValidator:
     def validate(self, password, user=None):
         if len(password) < self.min_length:
             raise ValidationError(
-                self.get_error_message(),
+                ngettext(
+                    "This password is too short. It must contain at least "
+                    "%(min_length)d character.",
+                    "This password is too short. It must contain at least "
+                    "%(min_length)d characters.",
+                    self.min_length,
+                ),
                 code="password_too_short",
                 params={"min_length": self.min_length},
             )
-
-    def get_error_message(self):
-        return (
-            ngettext(
-                "This password is too short. It must contain at least %d character.",
-                "This password is too short. It must contain at least %d characters.",
-                self.min_length,
-            )
-            % self.min_length
-        )
 
     def get_help_text(self):
         return ngettext(
@@ -197,7 +186,7 @@ class UserAttributeSimilarityValidator:
             if not value or not isinstance(value, str):
                 continue
             value_lower = value.lower()
-            value_parts = [*re.split(r"\W+", value_lower), value_lower]
+            value_parts = re.split(r"\W+", value_lower) + [value_lower]
             for value_part in value_parts:
                 if exceeds_maximum_length_ratio(
                     password, self.max_similarity, value_part
@@ -214,13 +203,10 @@ class UserAttributeSimilarityValidator:
                     except FieldDoesNotExist:
                         verbose_name = attribute_name
                     raise ValidationError(
-                        self.get_error_message(),
+                        _("The password is too similar to the %(verbose_name)s."),
                         code="password_too_similar",
                         params={"verbose_name": verbose_name},
                     )
-
-    def get_error_message(self):
-        return _("The password is too similar to the %(verbose_name)s.")
 
     def get_help_text(self):
         return _(
@@ -234,13 +220,12 @@ class CommonPasswordValidator:
 
     The password is rejected if it occurs in a provided list of passwords,
     which may be gzipped. The list Django ships with contains 20000 common
-    passwords (unhexed, lowercased and deduplicated), created by Royce
-    Williams:
-    https://gist.github.com/roycewilliams/226886fd01572964e1431ac8afc999ce
+    passwords (lowercased and deduplicated), created by Royce Williams:
+    https://gist.github.com/roycewilliams/281ce539915a947a23db17137d91aeb7
     The password list must be lowercased to match the comparison in validate().
     """
 
-    @functools.cached_property
+    @cached_property
     def DEFAULT_PASSWORD_LIST_PATH(self):
         return Path(__file__).resolve().parent / "common-passwords.txt.gz"
 
@@ -257,12 +242,9 @@ class CommonPasswordValidator:
     def validate(self, password, user=None):
         if password.lower().strip() in self.passwords:
             raise ValidationError(
-                self.get_error_message(),
+                _("This password is too common."),
                 code="password_too_common",
             )
-
-    def get_error_message(self):
-        return _("This password is too common.")
 
     def get_help_text(self):
         return _("Your password can’t be a commonly used password.")
@@ -276,12 +258,9 @@ class NumericPasswordValidator:
     def validate(self, password, user=None):
         if password.isdigit():
             raise ValidationError(
-                self.get_error_message(),
+                _("This password is entirely numeric."),
                 code="password_entirely_numeric",
             )
-
-    def get_error_message(self):
-        return _("This password is entirely numeric.")
 
     def get_help_text(self):
         return _("Your password can’t be entirely numeric.")

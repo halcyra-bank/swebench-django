@@ -1,10 +1,8 @@
 import functools
-import warnings
 
 from django.core.exceptions import ImproperlyConfigured
-from django.utils.deprecation import RemovedInDjango2029Warning
+from django.utils.functional import cached_property
 from django.utils.module_loading import import_string
-from django.utils.warnings import django_file_prefixes
 
 from .base import Template
 from .context import Context, _builtin_context_processors
@@ -31,7 +29,6 @@ class Engine:
         libraries=None,
         builtins=None,
         autoescape=True,
-        allow_multiline_tags=None,  # RemovedInDjango2029Warning.
     ):
         if dirs is None:
             dirs = []
@@ -41,7 +38,8 @@ class Engine:
             loaders = ["django.template.loaders.filesystem.Loader"]
             if app_dirs:
                 loaders += ["django.template.loaders.app_directories.Loader"]
-            loaders = [("django.template.loaders.cached.Loader", loaders)]
+            if not debug:
+                loaders = [("django.template.loaders.cached.Loader", loaders)]
         else:
             if app_dirs:
                 raise ImproperlyConfigured(
@@ -64,17 +62,6 @@ class Engine:
         self.template_libraries = self.get_template_libraries(libraries)
         self.builtins = self.default_builtins + builtins
         self.template_builtins = self.get_template_builtins(self.builtins)
-        # RemovedInDjango2029Warning.
-        if allow_multiline_tags is not None:
-            warnings.warn(
-                "The 'allow_multiline_tags' transitional template engine "
-                "option is deprecated.",
-                RemovedInDjango2029Warning,
-                skip_file_prefixes=django_file_prefixes(),
-            )
-        else:
-            allow_multiline_tags = True
-        self.allow_multiline_tags = allow_multiline_tags
 
     def __repr__(self):
         return (
@@ -84,11 +71,9 @@ class Engine:
             self.__class__.__qualname__,
             "" if not self.dirs else " dirs=%s" % repr(self.dirs),
             self.app_dirs,
-            (
-                ""
-                if not self.context_processors
-                else " context_processors=%s" % repr(self.context_processors)
-            ),
+            ""
+            if not self.context_processors
+            else " context_processors=%s" % repr(self.context_processors),
             self.debug,
             repr(self.loaders),
             repr(self.string_if_invalid),
@@ -125,7 +110,7 @@ class Engine:
                 return engine.engine
         raise ImproperlyConfigured("No DjangoTemplates backend is configured.")
 
-    @functools.cached_property
+    @cached_property
     def template_context_processors(self):
         context_processors = _builtin_context_processors
         context_processors += tuple(self.context_processors)
@@ -140,7 +125,7 @@ class Engine:
             loaded[name] = import_library(path)
         return loaded
 
-    @functools.cached_property
+    @cached_property
     def template_loaders(self):
         return self.get_template_loaders(self.loaders)
 
@@ -188,31 +173,11 @@ class Engine:
         Return a compiled Template object for the given template name,
         handling template inheritance recursively.
         """
-        original_name = template_name
-        try:
-            template_name, _, partial_name = template_name.partition("#")
-        except AttributeError:
-            raise TemplateDoesNotExist(original_name)
-
-        if not template_name:
-            raise TemplateDoesNotExist(original_name)
-
         template, origin = self.find_template(template_name)
         if not hasattr(template, "render"):
             # template needs to be compiled
             template = Template(template, origin, template_name, engine=self)
-
-        if not partial_name:
-            return template
-
-        extra_data = getattr(template, "extra_data", {})
-        try:
-            partial = extra_data["partials"][partial_name]
-        except (KeyError, TypeError):
-            raise TemplateDoesNotExist(partial_name, tried=[template_name])
-        partial.engine = self
-
-        return partial
+        return template
 
     def render_to_string(self, template_name, context=None):
         """

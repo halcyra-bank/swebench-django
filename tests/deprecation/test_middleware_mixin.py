@@ -1,12 +1,12 @@
+import asyncio
 import threading
-from inspect import iscoroutinefunction
 
 from asgiref.sync import async_to_sync
 
 from django.contrib.admindocs.middleware import XViewMiddleware
 from django.contrib.auth.middleware import (
     AuthenticationMiddleware,
-    LoginRequiredMiddleware,
+    RemoteUserMiddleware,
 )
 from django.contrib.flatpages.middleware import FlatpageFallbackMiddleware
 from django.contrib.messages.middleware import MessageMiddleware
@@ -16,7 +16,6 @@ from django.contrib.sites.middleware import CurrentSiteMiddleware
 from django.db import connection
 from django.http.request import HttpRequest
 from django.http.response import HttpResponse
-from django.middleware import MiddlewareMixin
 from django.middleware.cache import (
     CacheMiddleware,
     FetchFromCacheMiddleware,
@@ -30,13 +29,12 @@ from django.middleware.http import ConditionalGetMiddleware
 from django.middleware.locale import LocaleMiddleware
 from django.middleware.security import SecurityMiddleware
 from django.test import SimpleTestCase
-from django.utils.deprecation import RemovedInDjango2029Warning
+from django.utils.deprecation import MiddlewareMixin
 
 
 class MiddlewareMixinTests(SimpleTestCase):
     middlewares = [
         AuthenticationMiddleware,
-        LoginRequiredMiddleware,
         BrokenLinkEmailsMiddleware,
         CacheMiddleware,
         CommonMiddleware,
@@ -49,24 +47,13 @@ class MiddlewareMixinTests(SimpleTestCase):
         LocaleMiddleware,
         MessageMiddleware,
         RedirectFallbackMiddleware,
+        RemoteUserMiddleware,
         SecurityMiddleware,
         SessionMiddleware,
         UpdateCacheMiddleware,
         XFrameOptionsMiddleware,
         XViewMiddleware,
     ]
-
-    def test_deprecation_import_compatibility(self):
-        msg = (
-            "Importing MiddlewareMixin from django.utils.deprecation is deprecated. "
-            "Import from django.middleware.MiddlewareMixin instead."
-        )
-        with self.assertWarnsMessage(RemovedInDjango2029Warning, msg):
-            from django.utils.deprecation import (
-                MiddlewareMixin as DeprecatedMiddlewareMixin,
-            )
-
-        self.assertIs(DeprecatedMiddlewareMixin, MiddlewareMixin)
 
     def test_repr(self):
         class GetResponse:
@@ -114,11 +101,11 @@ class MiddlewareMixinTests(SimpleTestCase):
                 # Middleware appears as coroutine if get_function is
                 # a coroutine.
                 middleware_instance = middleware(async_get_response)
-                self.assertIs(iscoroutinefunction(middleware_instance), True)
+                self.assertIs(asyncio.iscoroutinefunction(middleware_instance), True)
                 # Middleware doesn't appear as coroutine if get_function is not
                 # a coroutine.
                 middleware_instance = middleware(sync_get_response)
-                self.assertIs(iscoroutinefunction(middleware_instance), False)
+                self.assertIs(asyncio.iscoroutinefunction(middleware_instance), False)
 
     def test_sync_to_async_uses_base_thread_and_connection(self):
         """

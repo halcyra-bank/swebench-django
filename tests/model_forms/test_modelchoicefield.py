@@ -2,13 +2,12 @@ import datetime
 
 from django import forms
 from django.core.exceptions import ValidationError
-from django.db.models.utils import get_blank_choice_label
 from django.forms.models import ModelChoiceIterator, ModelChoiceIteratorValue
 from django.forms.widgets import CheckboxSelectMultiple
 from django.template import Context, Template
 from django.test import TestCase
 
-from .models import Article, Author, Book, Category, ExplicitPK, Writer
+from .models import Article, Author, Book, Category, Writer
 
 
 class ModelChoiceFieldTests(TestCase):
@@ -25,7 +24,7 @@ class ModelChoiceFieldTests(TestCase):
         self.assertEqual(
             list(f.choices),
             [
-                ("", get_blank_choice_label()),
+                ("", "---------"),
                 (self.c1.pk, "Entertainment"),
                 (self.c2.pk, "A test"),
                 (self.c3.pk, "Third"),
@@ -53,9 +52,9 @@ class ModelChoiceFieldTests(TestCase):
         c4 = Category.objects.create(name="Fourth", url="4th")
         self.assertEqual(f.clean(c4.id).name, "Fourth")
 
-        # Delete a Category object *after* the ModelChoiceField has already
-        # been instantiated. This proves clean() checks the database during
-        # clean() rather than caching it at instantiation time.
+        # Delete a Category object *after* the ModelChoiceField has already been
+        # instantiated. This proves clean() checks the database during clean()
+        # rather than caching it at instantiation time.
         Category.objects.get(url="4th").delete()
         msg = (
             "['Select a valid choice. That choice is not one of the available "
@@ -80,12 +79,6 @@ class ModelChoiceFieldTests(TestCase):
         self.assertEqual(f.clean(self.c1.slug), self.c1)
         self.assertEqual(f.clean(self.c1), self.c1)
 
-    def test_model_choice_null_characters(self):
-        f = forms.ModelChoiceField(queryset=ExplicitPK.objects.all())
-        msg = "Null characters are not allowed."
-        with self.assertRaisesMessage(ValidationError, msg):
-            f.clean("\x00something")
-
     def test_choices(self):
         f = forms.ModelChoiceField(
             Category.objects.filter(pk=self.c1.id), required=False
@@ -99,11 +92,11 @@ class ModelChoiceFieldTests(TestCase):
         self.assertEqual(len(f.choices), 2)
 
         # queryset can be changed after the field is created.
-        f.queryset = Category.objects.exclude(name="Third").order_by("pk")
+        f.queryset = Category.objects.exclude(name="Third")
         self.assertEqual(
             list(f.choices),
             [
-                ("", get_blank_choice_label()),
+                ("", "---------"),
                 (self.c1.pk, "Entertainment"),
                 (self.c2.pk, "A test"),
             ],
@@ -119,19 +112,19 @@ class ModelChoiceFieldTests(TestCase):
         self.assertEqual(
             list(gen_two),
             [
-                ("", get_blank_choice_label()),
+                ("", "---------"),
                 (self.c1.pk, "Entertainment"),
                 (self.c2.pk, "A test"),
             ],
         )
 
         # Overriding label_from_instance() to print custom labels.
-        f.queryset = Category.objects.order_by("pk")
+        f.queryset = Category.objects.all()
         f.label_from_instance = lambda obj: "category " + str(obj)
         self.assertEqual(
             list(f.choices),
             [
-                ("", get_blank_choice_label()),
+                ("", "---------"),
                 (self.c1.pk, "category Entertainment"),
                 (self.c2.pk, "category A test"),
                 (self.c3.pk, "category Third"),
@@ -139,12 +132,12 @@ class ModelChoiceFieldTests(TestCase):
         )
 
     def test_choices_freshness(self):
-        f = forms.ModelChoiceField(Category.objects.order_by("pk"))
+        f = forms.ModelChoiceField(Category.objects.all())
         self.assertEqual(len(f.choices), 4)
         self.assertEqual(
             list(f.choices),
             [
-                ("", get_blank_choice_label()),
+                ("", "---------"),
                 (self.c1.pk, "Entertainment"),
                 (self.c2.pk, "A test"),
                 (self.c3.pk, "Third"),
@@ -155,7 +148,7 @@ class ModelChoiceFieldTests(TestCase):
         self.assertEqual(
             list(f.choices),
             [
-                ("", get_blank_choice_label()),
+                ("", "---------"),
                 (self.c1.pk, "Entertainment"),
                 (self.c2.pk, "A test"),
                 (self.c3.pk, "Third"),
@@ -175,13 +168,12 @@ class ModelChoiceFieldTests(TestCase):
         self.assertIs(bool(f.choices), True)
 
     def test_choices_radio_blank(self):
-        blank_choice = [("", get_blank_choice_label())]
         choices = [
             (self.c1.pk, "Entertainment"),
             (self.c2.pk, "A test"),
             (self.c3.pk, "Third"),
         ]
-        categories = Category.objects.order_by("pk")
+        categories = Category.objects.all()
         for widget in [forms.RadioSelect, forms.RadioSelect()]:
             for blank in [True, False]:
                 with self.subTest(widget=widget, blank=blank):
@@ -192,7 +184,7 @@ class ModelChoiceFieldTests(TestCase):
                     )
                     self.assertEqual(
                         list(f.choices),
-                        (blank_choice + choices if blank else choices),
+                        [("", "---------")] + choices if blank else choices,
                     )
 
     def test_deepcopies_widget(self):
@@ -344,16 +336,16 @@ class ModelChoiceFieldTests(TestCase):
         class CustomModelMultipleChoiceField(forms.ModelMultipleChoiceField):
             widget = CustomCheckboxSelectMultiple
 
-        field = CustomModelMultipleChoiceField(Category.objects.order_by("pk"))
+        field = CustomModelMultipleChoiceField(Category.objects.all())
         self.assertHTMLEqual(
             field.widget.render("name", []),
             (
                 "<div>"
-                '<div><label><input type="checkbox" name="name" value="%s" '
+                '<div><label><input type="checkbox" name="name" value="%d" '
                 'data-slug="entertainment">Entertainment</label></div>'
-                '<div><label><input type="checkbox" name="name" value="%s" '
+                '<div><label><input type="checkbox" name="name" value="%d" '
                 'data-slug="test">A test</label></div>'
-                '<div><label><input type="checkbox" name="name" value="%s" '
+                '<div><label><input type="checkbox" name="name" value="%d" '
                 'data-slug="third-test">Third</label></div>'
                 "</div>"
             )
@@ -390,21 +382,22 @@ class ModelChoiceFieldTests(TestCase):
             iterator = CustomModelChoiceIterator
             widget = CustomCheckboxSelectMultiple
 
-        field = CustomModelMultipleChoiceField(Category.objects.order_by("pk"))
+        field = CustomModelMultipleChoiceField(Category.objects.all())
         self.assertHTMLEqual(
             field.widget.render("name", []),
             """
             <div><div>
-            <label><input type="checkbox" name="name" value="%s"
+            <label><input type="checkbox" name="name" value="%d"
                 data-slug="entertainment">Entertainment
             </label></div>
             <div><label>
-            <input type="checkbox" name="name" value="%s" data-slug="test">A test
+            <input type="checkbox" name="name" value="%d" data-slug="test">A test
             </label></div>
             <div><label>
-            <input type="checkbox" name="name" value="%s" data-slug="third-test">Third
+            <input type="checkbox" name="name" value="%d" data-slug="third-test">Third
             </label></div></div>
-            """ % (self.c1.pk, self.c2.pk, self.c3.pk),
+            """
+            % (self.c1.pk, self.c2.pk, self.c3.pk),
         )
 
     def test_choice_value_hash(self):
@@ -423,10 +416,10 @@ class ModelChoiceFieldTests(TestCase):
     def test_queryset_manager(self):
         f = forms.ModelChoiceField(Category.objects)
         self.assertEqual(len(f.choices), 4)
-        self.assertCountEqual(
+        self.assertEqual(
             list(f.choices),
             [
-                ("", get_blank_choice_label()),
+                ("", "---------"),
                 (self.c1.pk, "Entertainment"),
                 (self.c2.pk, "A test"),
                 (self.c3.pk, "Third"),

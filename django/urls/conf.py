@@ -1,5 +1,4 @@
 """Functions for use in URLsconfs."""
-
 from functools import partial
 from importlib import import_module
 
@@ -88,8 +87,7 @@ def _path(route, view, kwargs=None, name=None, Pattern=None):
         )
     else:
         raise TypeError(
-            "view must be a callable or a list/tuple in the case of "
-            f"include(), but got {view.__class__.__name__}."
+            "view must be a callable or a list/tuple in the case of include()."
         )
 
 

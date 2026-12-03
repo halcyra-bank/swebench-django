@@ -3,9 +3,9 @@ import argparse
 import atexit
 import copy
 import gc
-import multiprocessing
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,23 +19,16 @@ except ImportError as e:
         "Django module not found, reference tests/README.rst for instructions."
     ) from e
 else:
-    from playwright_tests import PlaywrightTestCase, PlaywrightTestCaseMeta
-
     from django.apps import apps
     from django.conf import settings
     from django.core.exceptions import ImproperlyConfigured
     from django.db import connection, connections
     from django.test import TestCase, TransactionTestCase
     from django.test.runner import get_max_test_processes, parallel_type
+    from django.test.selenium import SeleniumTestCaseBase
     from django.test.utils import NullTimeKeeper, TimeKeeper, get_runner
-    from django.utils.deprecation import (
-        RemovedAfterNextVersionWarning,
-        RemovedInNextVersionWarning,
-    )
-    from django.utils.functional import classproperty
+    from django.utils.deprecation import RemovedInDjango50Warning
     from django.utils.log import DEFAULT_LOGGING
-    from django.utils.version import PYPY
-
 
 try:
     import MySQLdb
@@ -46,34 +39,41 @@ else:
     warnings.filterwarnings("ignore", r"\(1003, *", category=MySQLdb.Warning)
 
 # Make deprecation warnings errors to ensure no usage of deprecated features.
-warnings.simplefilter("error", RemovedInNextVersionWarning)
-warnings.simplefilter("error", RemovedAfterNextVersionWarning)
+warnings.simplefilter("error", RemovedInDjango50Warning)
 # Make resource and runtime warning errors to ensure no usage of error prone
 # patterns.
 warnings.simplefilter("error", ResourceWarning)
 warnings.simplefilter("error", RuntimeWarning)
+# Ignore known warnings in test dependencies.
+warnings.filterwarnings(
+    "ignore", "'U' mode is deprecated", DeprecationWarning, module="docutils.io"
+)
 
 # Reduce garbage collection frequency to improve performance. Since CPython
 # uses refcounting, garbage collection only collects objects with cyclic
 # references, which are a minority, so the garbage collection threshold can be
 # larger than the default threshold of 700 allocations + deallocations without
 # much increase in memory usage.
-if not PYPY:
-    gc.set_threshold(100_000)
+gc.set_threshold(100_000)
 
 RUNTESTS_DIR = os.path.abspath(os.path.dirname(__file__))
 
 TEMPLATE_DIR = os.path.join(RUNTESTS_DIR, "templates")
 
-# Add variables enabling coverage to trace code in subprocesses.
-os.environ["RUNTESTS_DIR"] = RUNTESTS_DIR
-os.environ["COVERAGE_PROCESS_START"] = os.path.join(RUNTESTS_DIR, ".coveragerc")
+# Create a specific subdirectory for the duration of the test suite.
+TMPDIR = tempfile.mkdtemp(prefix="django_")
+# Set the TMPDIR environment variable in addition to tempfile.tempdir
+# so that children processes inherit it.
+tempfile.tempdir = os.environ["TMPDIR"] = TMPDIR
+
+# Removing the temporary TMPDIR.
+atexit.register(shutil.rmtree, TMPDIR)
 
 
 # This is a dict mapping RUNTESTS_DIR subdirectory to subdirectories of that
 # directory to skip when searching for test modules.
 SUBDIRS_TO_SKIP = {
-    "": {"import_error_package", "playwright_tests", "test_runner_apps"},
+    "": {"import_error_package", "test_runner_apps"},
     "gis_tests": {"data"},
 }
 
@@ -192,7 +192,6 @@ def get_filtered_test_modules(start_at, start_after, gis_enabled, test_labels=No
 
 
 def setup_collect_tests(start_at, start_after, test_labels=None):
-    TMPDIR = os.environ["TMPDIR"]
     state = {
         "INSTALLED_APPS": settings.INSTALLED_APPS,
         "ROOT_URLCONF": getattr(settings, "ROOT_URLCONF", ""),
@@ -215,6 +214,7 @@ def setup_collect_tests(start_at, start_after, test_labels=None):
             "APP_DIRS": True,
             "OPTIONS": {
                 "context_processors": [
+                    "django.template.context_processors.debug",
                     "django.template.context_processors.request",
                     "django.contrib.auth.context_processors.auth",
                     "django.contrib.messages.context_processors.messages",
@@ -239,7 +239,6 @@ def setup_collect_tests(start_at, start_after, test_labels=None):
     settings.LOGGING = log_config
     settings.SILENCED_SYSTEM_CHECKS = [
         "fields.W342",  # ForeignKey(unique=True) -> OneToOneField
-        "postgres.E005",  # django.contrib.postgres must be installed to use feature.
     ]
 
     # Load all the ALWAYS_INSTALLED_APPS.
@@ -302,12 +301,12 @@ def setup_run_tests(verbosity, start_at, start_after, test_labels=None):
     apps.set_installed_apps(settings.INSTALLED_APPS)
 
     # Force declaring available_apps in TransactionTestCase for faster tests.
-    def no_available_apps(cls):
+    def no_available_apps(self):
         raise Exception(
             "Please define available_apps in TransactionTestCase and its subclasses."
         )
 
-    TransactionTestCase.available_apps = classproperty(no_available_apps)
+    TransactionTestCase.available_apps = property(no_available_apps)
     TestCase.available_apps = None
 
     # Set an environment variable that other code may consult to see if
@@ -320,27 +319,33 @@ def setup_run_tests(verbosity, start_at, start_after, test_labels=None):
 
 def teardown_run_tests(state):
     teardown_collect_tests(state)
+    # Discard the multiprocessing.util finalizer that tries to remove a
+    # temporary directory that's already removed by this script's
+    # atexit.register(shutil.rmtree, TMPDIR) handler. Prevents
+    # FileNotFoundError at the end of a test run (#27890).
+    from multiprocessing.util import _finalizer_registry
+
+    _finalizer_registry.pop((-100, 0), None)
     del os.environ["RUNNING_DJANGOS_TEST_SUITE"]
 
 
-class ActionPlaywright(argparse.Action):
+class ActionSelenium(argparse.Action):
     """
     Validate the comma-separated list of requested browsers.
     """
 
     def __call__(self, parser, namespace, values, option_string=None):
         try:
-            from playwright.sync_api import sync_playwright  # noqa
+            import selenium  # NOQA
         except ImportError as e:
-            raise ImproperlyConfigured(f"Error loading playwright module: {e}")
+            raise ImproperlyConfigured(f"Error loading selenium module: {e}")
         browsers = values.split(",")
         for browser in browsers:
             try:
-                PlaywrightTestCaseMeta.import_browser(browser)
+                SeleniumTestCaseBase.import_webdriver(browser)
             except ImportError:
                 raise argparse.ArgumentError(
-                    self,
-                    "Playwright browser specification '%s' is not valid." % browser,
+                    self, "Selenium browser specification '%s' is not valid." % browser
                 )
         setattr(namespace, self.dest, browsers)
 
@@ -363,7 +368,6 @@ def django_tests(
     buffer,
     timing,
     shuffle,
-    durations=None,
 ):
     if parallel in {0, "auto"}:
         max_parallel = get_max_test_processes()
@@ -378,8 +382,7 @@ def django_tests(
             msg += " with up to %d processes" % max_parallel
         print(msg)
 
-    process_setup_args = (verbosity, start_at, start_after, test_labels)
-    test_labels, state = setup_run_tests(*process_setup_args)
+    test_labels, state = setup_run_tests(verbosity, start_at, start_after, test_labels)
     # Run the test suite, including the extra validation tests.
     if not hasattr(settings, "TEST_RUNNER"):
         settings.TEST_RUNNER = "django.test.runner.DiscoverRunner"
@@ -392,8 +395,6 @@ def django_tests(
             parallel = 1
 
     TestRunner = get_runner(settings)
-    TestRunner.parallel_test_suite.process_setup = setup_run_tests
-    TestRunner.parallel_test_suite.process_setup_args = process_setup_args
     test_runner = TestRunner(
         verbosity=verbosity,
         interactive=interactive,
@@ -409,7 +410,6 @@ def django_tests(
         buffer=buffer,
         timing=timing,
         shuffle=shuffle,
-        durations=durations,
     )
     failures = test_runner.run_tests(test_labels)
     teardown_run_tests(state)
@@ -521,14 +521,6 @@ def paired_tests(paired_test, options, test_labels, start_at, start_after):
 
 
 if __name__ == "__main__":
-    # Create a specific subdirectory for the duration of the test suite.
-    TMPDIR = tempfile.mkdtemp(prefix="django_")
-    # Set the TMPDIR environment variable in addition to tempfile.tempdir
-    # so that children processes inherit it.
-    tempfile.tempdir = os.environ["TMPDIR"] = TMPDIR
-    # Remove the temporary TMPDIR.
-    atexit.register(shutil.rmtree, TMPDIR)
-
     parser = argparse.ArgumentParser(description="Run the Django test suite.")
     parser.add_argument(
         "modules",
@@ -594,27 +586,27 @@ if __name__ == "__main__":
         "test side effects not apparent with normal execution lineup.",
     )
     parser.add_argument(
-        "--playwright",
-        action=ActionPlaywright,
+        "--selenium",
+        action=ActionSelenium,
         metavar="BROWSERS",
-        help="A comma-separated list of browsers to run the Playwright tests against.",
+        help="A comma-separated list of browsers to run the Selenium tests against.",
     )
     parser.add_argument(
-        "--screenshots",
+        "--headless",
         action="store_true",
-        help="Take screenshots during Playwright tests to capture the user interface.",
+        help="Run selenium tests in headless mode, if the browser supports the option.",
     )
     parser.add_argument(
-        "--headed",
-        action="store_true",
-        help="Run Playwright tests in headed mode (with a visible browser window).",
+        "--selenium-hub",
+        help="A URL for a selenium hub instance to use in combination with --selenium.",
     )
     parser.add_argument(
-        "--slowmo",
-        type=int,
-        default=0,
-        metavar="MS",
-        help="Slow down Playwright operations by the specified number of milliseconds.",
+        "--external-host",
+        default=socket.gethostname(),
+        help=(
+            "The external host that can be reached by the selenium hub instance when "
+            "running Selenium tests via Selenium Hub."
+        ),
     )
     parser.add_argument(
         "--debug-sql",
@@ -681,28 +673,18 @@ if __name__ == "__main__":
             "Same as unittest -k option. Can be used multiple times."
         ),
     )
-    parser.add_argument(
-        "--durations",
-        dest="durations",
-        type=int,
-        default=None,
-        metavar="N",
-        help="Show the N slowest test cases (N=0 for all).",
-    )
 
     options = parser.parse_args()
 
-    if options.screenshots and not options.playwright:
-        parser.error("--screenshots require --playwright to be used.")
-    if options.headed and not options.playwright:
-        parser.error("--headed requires --playwright to be used.")
-    if options.slowmo and not options.playwright:
-        parser.error("--slowmo requires --playwright to be used.")
-    if options.screenshots and options.tags:
-        parser.error("--screenshots and --tag are mutually exclusive.")
+    using_selenium_hub = options.selenium and options.selenium_hub
+    if options.selenium_hub and not options.selenium:
+        parser.error(
+            "--selenium-hub and --external-host require --selenium to be used."
+        )
+    if using_selenium_hub and not options.external_host:
+        parser.error("--selenium-hub and --external-host must be used together.")
 
-    # Allow including a trailing slash on app_labels for tab completion
-    # convenience
+    # Allow including a trailing slash on app_labels for tab completion convenience
     options.modules = [os.path.normpath(labels) for labels in options.modules]
 
     mutually_exclusive_options = [
@@ -735,25 +717,16 @@ if __name__ == "__main__":
         os.environ.setdefault("DJANGO_SETTINGS_MODULE", "test_sqlite")
         options.settings = os.environ["DJANGO_SETTINGS_MODULE"]
 
-    if options.playwright:
-        if (
-            multiprocessing.get_start_method() in {"spawn", "forkserver"}
-            and options.parallel != 1
-        ):
-            parser.error(
-                "You cannot use --playwright with parallel tests on this system. "
-                "Pass --parallel=1 to use --playwright."
-            )
+    if options.selenium:
         if not options.tags:
-            options.tags = ["playwright"]
-        elif "playwright" not in options.tags:
-            options.tags.append("playwright")
-        PlaywrightTestCaseMeta.headed = options.headed
-        PlaywrightTestCaseMeta.slow_mo = options.slowmo
-        PlaywrightTestCaseMeta.browsers = options.playwright
-        if options.screenshots:
-            options.tags = ["playwright_screenshot"]
-            PlaywrightTestCase.screenshots = options.screenshots
+            options.tags = ["selenium"]
+        elif "selenium" not in options.tags:
+            options.tags.append("selenium")
+        if options.selenium_hub:
+            SeleniumTestCaseBase.selenium_hub = options.selenium_hub
+            SeleniumTestCaseBase.external_host = options.external_host
+        SeleniumTestCaseBase.headless = options.headless
+        SeleniumTestCaseBase.browsers = options.selenium
 
     if options.bisect:
         bisect_tests(
@@ -785,14 +758,13 @@ if __name__ == "__main__":
                 options.parallel,
                 options.tags,
                 options.exclude_tags,
-                options.test_name_patterns,
+                getattr(options, "test_name_patterns", None),
                 options.start_at,
                 options.start_after,
                 options.pdb,
                 options.buffer,
                 options.timing,
                 options.shuffle,
-                getattr(options, "durations", None),
             )
         time_keeper.print_results()
         if failures:

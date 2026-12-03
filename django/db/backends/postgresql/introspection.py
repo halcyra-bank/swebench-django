@@ -1,13 +1,9 @@
-from collections import namedtuple
-
-from django.db.backends.base.introspection import BaseDatabaseIntrospection
-from django.db.backends.base.introspection import FieldInfo as BaseFieldInfo
-from django.db.backends.base.introspection import TableInfo as BaseTableInfo
-from django.db.backends.postgresql.base import psycopg_version
-from django.db.models import DB_CASCADE, DB_SET_DEFAULT, DB_SET_NULL, DO_NOTHING, Index
-
-FieldInfo = namedtuple("FieldInfo", [*BaseFieldInfo._fields, "is_autofield", "comment"])
-TableInfo = namedtuple("TableInfo", [*BaseTableInfo._fields, "comment"])
+from django.db.backends.base.introspection import (
+    BaseDatabaseIntrospection,
+    FieldInfo,
+    TableInfo,
+)
+from django.db.models import Index
 
 
 class DatabaseIntrospection(BaseDatabaseIntrospection):
@@ -39,21 +35,9 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
 
     ignored_tables = []
 
-    on_delete_types = {
-        "a": DO_NOTHING,
-        "c": DB_CASCADE,
-        "d": DB_SET_DEFAULT,
-        "n": DB_SET_NULL,
-        # DB_RESTRICT - "r" is not supported.
-    }
-
     def get_field_type(self, data_type, description):
         field_type = super().get_field_type(data_type, description)
-        if description.is_autofield or (
-            # Required for pre-Django 4.1 serial columns.
-            description.default
-            and "nextval" in description.default
-        ):
+        if description.default and "nextval" in description.default:
             if field_type == "IntegerField":
                 return "AutoField"
             elif field_type == "BigIntegerField":
@@ -64,21 +48,22 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
 
     def get_table_list(self, cursor):
         """Return a list of table and view names in the current database."""
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT
                 c.relname,
                 CASE
                     WHEN c.relispartition THEN 'p'
                     WHEN c.relkind IN ('m', 'v') THEN 'v'
                     ELSE 't'
-                END,
-                obj_description(c.oid, 'pg_class')
+                END
             FROM pg_catalog.pg_class c
             LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('f', 'm', 'p', 'r', 'v')
                 AND n.nspname NOT IN ('pg_catalog', 'pg_toast')
                 AND pg_catalog.pg_table_is_visible(c.oid)
-        """)
+        """
+        )
         return [
             TableInfo(*row)
             for row in cursor.fetchall()
@@ -99,9 +84,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                 a.attname AS column_name,
                 NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable,
                 pg_get_expr(ad.adbin, ad.adrelid) AS column_default,
-                CASE WHEN collname = 'default' THEN NULL ELSE collname END AS collation,
-                a.attidentity != '' AS is_autofield,
-                col_description(a.attrelid, a.attnum) AS column_comment
+                CASE WHEN collname = 'default' THEN NULL ELSE collname END AS collation
             FROM pg_attribute a
             LEFT JOIN pg_attrdef ad ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
             LEFT JOIN pg_collation co ON a.attcollation = co.oid
@@ -119,26 +102,14 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         cursor.execute(
             "SELECT * FROM %s LIMIT 1" % self.connection.ops.quote_name(table_name)
         )
-
-        # PostgreSQL OIDs may vary depending on the installation, especially
-        # for datatypes from extensions, e.g. "hstore". In such cases, the
-        # type_display attribute (psycopg 3.2+) should be used.
-        type_display_available = psycopg_version() >= (3, 2)
         return [
             FieldInfo(
                 line.name,
-                (
-                    line.type_display
-                    if type_display_available and line.type_display == "hstore"
-                    else line.type_code
-                ),
-                # display_size is always None on psycopg2.
-                line.internal_size if line.display_size is None else line.display_size,
+                line.type_code,
+                line.display_size,
                 line.internal_size,
-                # precision and scale are always 2^16 - 1 on psycopg2 for
-                # DecimalFields with no precision.
-                None if line.precision == 2**16 - 1 else line.precision,
-                None if line.scale == 2**16 - 1 else line.scale,
+                line.precision,
+                line.scale,
                 *field_map[line.name],
             )
             for line in cursor.description
@@ -147,21 +118,23 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
     def get_sequences(self, cursor, table_name, table_fields=()):
         cursor.execute(
             """
-            SELECT
-                s.relname AS sequence_name,
-                a.attname AS colname
-            FROM
-                pg_class s
-                JOIN pg_depend d ON d.objid = s.oid
-                    AND d.classid = 'pg_class'::regclass
+            SELECT s.relname as sequence_name, col.attname
+            FROM pg_class s
+                JOIN pg_namespace sn ON sn.oid = s.relnamespace
+                JOIN
+                    pg_depend d ON d.refobjid = s.oid
                     AND d.refclassid = 'pg_class'::regclass
-                JOIN pg_attribute a ON d.refobjid = a.attrelid
-                    AND d.refobjsubid = a.attnum
-                JOIN pg_class tbl ON tbl.oid = d.refobjid
-                    AND tbl.relname = %s
-                    AND pg_catalog.pg_table_is_visible(tbl.oid)
-            WHERE
-                s.relkind = 'S';
+                JOIN
+                    pg_attrdef ad ON ad.oid = d.objid
+                    AND d.classid = 'pg_attrdef'::regclass
+                JOIN
+                    pg_attribute col ON col.attrelid = ad.adrelid
+                    AND col.attnum = ad.adnum
+                JOIN pg_class tbl ON tbl.oid = ad.adrelid
+            WHERE s.relkind = 'S'
+              AND d.deptype in ('a', 'n')
+              AND pg_catalog.pg_table_is_visible(tbl.oid)
+              AND tbl.relname = %s
         """,
             [table_name],
         )
@@ -172,15 +145,12 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
 
     def get_relations(self, cursor, table_name):
         """
-        Return a dictionary of
-            {
-                field_name: (field_name_other_table, other_table, db_on_delete)
-            }
+        Return a dictionary of {field_name: (field_name_other_table, other_table)}
         representing all foreign keys in the given table.
         """
         cursor.execute(
             """
-            SELECT a1.attname, c2.relname, a2.attname, con.confdeltype
+            SELECT a1.attname, c2.relname, a2.attname
             FROM pg_constraint con
             LEFT JOIN pg_class c1 ON con.conrelid = c1.oid
             LEFT JOIN pg_class c2 ON con.confrelid = c2.oid
@@ -196,10 +166,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         """,
             [table_name],
         )
-        return {
-            row[0]: (row[2], row[1], self.on_delete_types.get(row[3]))
-            for row in cursor.fetchall()
-        }
+        return {row[0]: (row[2], row[1]) for row in cursor.fetchall()}
 
     def get_constraints(self, cursor, table_name):
         """
@@ -230,9 +197,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                 cl.reloptions
             FROM pg_constraint AS c
             JOIN pg_class AS cl ON c.conrelid = cl.oid
-            WHERE cl.relname = %s
-                AND pg_catalog.pg_table_is_visible(cl.oid)
-                AND c.contype != 'n'
+            WHERE cl.relname = %s AND pg_catalog.pg_table_is_visible(cl.oid)
         """,
             [table_name],
         )

@@ -1,12 +1,12 @@
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
-from django.core.mail import MailerDoesNotExist, mail_managers, mailers
+from django.core.mail import mail_managers
 from django.http import HttpResponsePermanentRedirect
-from django.middleware import MiddlewareMixin
 from django.urls import is_valid_path
+from django.utils.deprecation import MiddlewareMixin
 from django.utils.http import escape_leading_slashes
 
 
@@ -29,7 +29,6 @@ class CommonMiddleware(MiddlewareMixin):
           overriding the response_redirect_class attribute.
     """
 
-    async_capable = False
     response_redirect_class = HttpResponsePermanentRedirect
 
     def process_request(self, request):
@@ -47,18 +46,19 @@ class CommonMiddleware(MiddlewareMixin):
 
         # Check for a redirect based on settings.PREPEND_WWW
         host = request.get_host()
+        must_prepend = settings.PREPEND_WWW and host and not host.startswith("www.")
+        redirect_url = ("%s://www.%s" % (request.scheme, host)) if must_prepend else ""
 
-        if settings.PREPEND_WWW and host and not host.startswith("www."):
-            # Check if we also need to append a slash so we can do it all
-            # with a single redirect. (This check may be somewhat expensive,
-            # so we only do it if we already know we're sending a redirect,
-            # or in process_response if we get a 404.)
-            if self.should_redirect_with_slash(request):
-                path = self.get_full_path_with_slash(request)
-            else:
-                path = request.get_full_path()
+        # Check if a slash should be appended
+        if self.should_redirect_with_slash(request):
+            path = self.get_full_path_with_slash(request)
+        else:
+            path = request.get_full_path()
 
-            return self.response_redirect_class(f"{request.scheme}://www.{host}{path}")
+        # Return a redirect if necessary
+        if redirect_url or path != request.get_full_path():
+            redirect_url += path
+            return self.response_redirect_class(redirect_url)
 
     def should_redirect_with_slash(self, request):
         """
@@ -79,18 +79,12 @@ class CommonMiddleware(MiddlewareMixin):
         Return the full path of the request with a trailing slash appended.
 
         Raise a RuntimeError if settings.DEBUG is True and request.method is
-        DELETE, POST, PUT, PATCH, or QUERY.
+        POST, PUT, or PATCH.
         """
         new_path = request.get_full_path(force_append_slash=True)
         # Prevent construction of scheme relative urls.
         new_path = escape_leading_slashes(new_path)
-        if settings.DEBUG and request.method in (
-            "DELETE",
-            "POST",
-            "PUT",
-            "PATCH",
-            "QUERY",
-        ):
+        if settings.DEBUG and request.method in ("POST", "PUT", "PATCH"):
             raise RuntimeError(
                 "You called this URL via %(method)s, but the URL doesn't end "
                 "in a slash and you have APPEND_SLASH set. Django can't "
@@ -112,9 +106,7 @@ class CommonMiddleware(MiddlewareMixin):
         # If the given URL is "Not Found", then check if we should redirect to
         # a path with a slash appended.
         if response.status_code == 404 and self.should_redirect_with_slash(request):
-            response = self.response_redirect_class(
-                self.get_full_path_with_slash(request)
-            )
+            return self.response_redirect_class(self.get_full_path_with_slash(request))
 
         # Add the Content-Length header to non-streaming responses if not
         # already set.
@@ -125,10 +117,6 @@ class CommonMiddleware(MiddlewareMixin):
 
 
 class BrokenLinkEmailsMiddleware(MiddlewareMixin):
-    async_capable = False
-    # Set to override the mail.mailers alias used for sending the email.
-    using = None
-
     def process_response(self, request, response):
         """Send broken link emails for relevant 404 NOT FOUND responses."""
         if response.status_code == 404 and not settings.DEBUG:
@@ -139,7 +127,7 @@ class BrokenLinkEmailsMiddleware(MiddlewareMixin):
             if not self.is_ignorable_request(request, path, domain, referer):
                 ua = request.META.get("HTTP_USER_AGENT", "<none>")
                 ip = request.META.get("REMOTE_ADDR", "<none>")
-                self.send_mail(
+                mail_managers(
                     "Broken %slink on %s"
                     % (
                         (
@@ -151,19 +139,9 @@ class BrokenLinkEmailsMiddleware(MiddlewareMixin):
                     ),
                     "Referrer: %s\nRequested URL: %s\nUser agent: %s\n"
                     "IP address: %s\n" % (referer, path, ua, ip),
+                    fail_silently=True,
                 )
         return response
-
-    def send_mail(self, subject, message, *args, **kwargs):
-        # RemovedInDjango2028Warning.
-        if not mailers._is_configured:
-            mail_managers(subject, message, *args, fail_silently=True, **kwargs)
-            return
-
-        try:
-            mail_managers(subject, message, *args, using=self.using, **kwargs)
-        except MailerDoesNotExist:
-            pass
 
     def is_internal_request(self, domain, referer):
         """
@@ -194,7 +172,7 @@ class BrokenLinkEmailsMiddleware(MiddlewareMixin):
 
         # The referer is equal to the current URL, ignoring the scheme (assumed
         # to be a poorly implemented bot).
-        parsed_referer = urlsplit(referer)
+        parsed_referer = urlparse(referer)
         if parsed_referer.netloc in ["", domain] and parsed_referer.path == uri:
             return True
 

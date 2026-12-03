@@ -11,7 +11,6 @@ from django.db.models import (
     Aggregate,
     Avg,
     Case,
-    CharField,
     Count,
     DecimalField,
     F,
@@ -24,16 +23,12 @@ from django.db.models import (
     Variance,
     When,
 )
-from django.db.models.functions import Cast, Concat
-from django.test import TestCase, skipUnlessDBFeature
-from django.test.utils import Approximate, ignore_warnings
-from django.utils.deprecation import RemovedInDjango2028Warning
+from django.test import TestCase, skipUnlessAnyDBFeature, skipUnlessDBFeature
+from django.test.utils import Approximate
 
 from .models import (
     Alfa,
     Author,
-    AuthorProxy,
-    AuthorUnmanaged,
     Book,
     Bravo,
     Charlie,
@@ -42,8 +37,6 @@ from .models import (
     HardbackBook,
     ItemTag,
     Publisher,
-    RecipeProxy,
-    RecipeUnmanaged,
     SelfRefFK,
     Store,
     WithManualPK,
@@ -172,32 +165,6 @@ class AggregationTests(TestCase):
         for attr, value in kwargs.items():
             self.assertEqual(getattr(obj, attr), value)
 
-    def test_count_preserve_group_by(self):
-        # new release of the same book
-        Book.objects.create(
-            isbn="113235613",
-            name=self.b4.name,
-            pages=self.b4.pages,
-            rating=4.0,
-            price=Decimal("39.69"),
-            contact=self.a5,
-            publisher=self.p3,
-            pubdate=datetime.date(2018, 11, 3),
-        )
-        qs = Book.objects.values("contact__name", "publisher__name").annotate(
-            publications=Count("id")
-        )
-        self.assertEqual(qs.order_by("id").count(), len(qs.order_by("id")))
-        self.assertEqual(qs.extra(order_by=["id"]).count(), len(qs.order_by("id")))
-        self.assertEqual(qs.order_by("-id").count(), len(qs.order_by("-id")))
-        self.assertEqual(
-            qs.order_by("-publications").count(), len(qs.order_by("-publications"))
-        )
-        self.assertEqual(
-            qs.order_by("-contact__name").count(), len(qs.order_by("-contact__name"))
-        )
-        self.assertEqual(qs.order_by("?").count(), len(qs.order_by("?")))
-
     def test_annotation_with_value(self):
         values = (
             Book.objects.filter(
@@ -211,18 +178,10 @@ class AggregationTests(TestCase):
             )
             .annotate(sum_discount=Sum("discount_price"))
         )
-        with self.assertNumQueries(1) as ctx:
-            self.assertSequenceEqual(
-                values,
-                [
-                    {
-                        "discount_price": Decimal("59.38"),
-                        "sum_discount": Decimal("59.38"),
-                    }
-                ],
-            )
-        if connection.features.allows_group_by_select_index:
-            self.assertIn("GROUP BY 1", ctx[0]["sql"])
+        self.assertSequenceEqual(
+            values,
+            [{"discount_price": Decimal("59.38"), "sum_discount": Decimal("59.38")}],
+        )
 
     def test_aggregates_in_where_clause(self):
         """
@@ -341,8 +300,7 @@ class AggregationTests(TestCase):
             publisher_id=self.p2.id,
             rating=3.0,
         )
-        # Different DB backends return different types for the extra select
-        # computation
+        # Different DB backends return different types for the extra select computation
         self.assertIn(obj.manufacture_cost, (11.545, Decimal("11.545")))
 
         # Order of the annotate/extra in the query doesn't matter
@@ -363,8 +321,7 @@ class AggregationTests(TestCase):
             publisher_id=self.p2.id,
             rating=3.0,
         )
-        # Different DB backends return different types for the extra select
-        # computation
+        # Different DB backends return different types for the extra select computation
         self.assertIn(obj.manufacture_cost, (11.545, Decimal("11.545")))
 
         # Values queries can be combined with annotate and extra
@@ -527,8 +484,8 @@ class AggregationTests(TestCase):
             },
         )
 
-        # Regression for #15624 - Missing SELECT columns when using values,
-        # annotate and aggregate in a single query
+        # Regression for #15624 - Missing SELECT columns when using values, annotate
+        # and aggregate in a single query
         self.assertEqual(
             Book.objects.annotate(c=Count("authors")).values("c").aggregate(Max("c")),
             {"c__max": 3},
@@ -545,7 +502,7 @@ class AggregationTests(TestCase):
 
     def test_sliced_conditional_aggregate(self):
         self.assertEqual(
-            Author.objects.order_by("pk")[:5].aggregate(
+            Author.objects.all()[:5].aggregate(
                 test=Sum(Case(When(age__lte=35, then=1)))
             )["test"],
             3,
@@ -597,9 +554,6 @@ class AggregationTests(TestCase):
             325,
         )
 
-    def test_q_annotation_aggregate(self):
-        self.assertEqual(Book.objects.annotate(has_pk=Q(pk__isnull=False)).count(), 6)
-
     def test_decimal_aggregate_annotation_filter(self):
         """
         Filtering on an aggregate annotation with Decimal values should work.
@@ -645,11 +599,10 @@ class AggregationTests(TestCase):
                 Max("foo")
             )
 
-    def test_count_after_count_function(self):
+    def test_more(self):
         # Old-style count aggregations can be mixed with new-style
         self.assertEqual(Book.objects.annotate(num_authors=Count("authors")).count(), 6)
 
-    def test_aggregates_over_annotations(self):
         # Non-ordinal, non-computed Aggregates over annotations correctly
         # inherit the annotation's internal type if the annotation is ordinal
         # or computed
@@ -663,12 +616,10 @@ class AggregationTests(TestCase):
         )
         self.assertEqual(vals, {"avg_price__max": 75.0})
 
-    def test_aliases_quoted(self):
         # Aliases are quoted to protected aliases that might be reserved names
         vals = Book.objects.aggregate(number=Max("pages"), select=Max("pages"))
         self.assertEqual(vals, {"number": 1132, "select": 1132})
 
-    def test_select_related(self):
         # Regression for #10064: select_related() plays nice with aggregates
         obj = (
             Book.objects.select_related("publisher")
@@ -692,7 +643,6 @@ class AggregationTests(TestCase):
             },
         )
 
-    def test_exclude_on_aggregate(self):
         # Regression for #10010: exclude on an aggregate field is correctly
         # negated
         self.assertEqual(len(Book.objects.annotate(num_authors=Count("authors"))), 6)
@@ -797,10 +747,10 @@ class AggregationTests(TestCase):
         qs = Clues.objects.values("EntryID__Entry").annotate(
             Appearances=Count("EntryID"), Distinct_Clues=Count("Clue", distinct=True)
         )
-        self.assertSequenceEqual(qs, [])
+        self.assertQuerysetEqual(qs, [])
 
         qs = Entries.objects.annotate(clue_count=Count("clues__ID"))
-        self.assertSequenceEqual(qs, [])
+        self.assertQuerysetEqual(qs, [])
 
     def test_boolean_conversion(self):
         # Aggregates mixed up ordering of columns for backend's convert_values
@@ -862,11 +812,11 @@ class AggregationTests(TestCase):
             ],
         )
 
-    def test_order_by_group_by_join(self):
+    def test_more_more(self):
         # Regression for #10113 - Fields mentioned in order_by() must be
         # included in the GROUP BY. This only becomes a problem when the
         # order_by introduces a new join.
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Book.objects.annotate(num_authors=Count("authors")).order_by(
                 "publisher__name", "name"
             ),
@@ -882,21 +832,14 @@ class AggregationTests(TestCase):
             lambda b: b.name,
         )
 
-    def test_annotate_select_related(self):
         # Regression for #10127 - Empty select_related() works with annotate
-        # RemovedInDjango2028Warning: when the deprecation ends, the below
-        # queryset and assertion can be removed.
-        with ignore_warnings(
-            category=RemovedInDjango2028Warning,
-            message="Calling select_related() with no arguments is deprecated.",
-        ):
-            qs = (
-                Book.objects.filter(rating__lt=4.5)
-                .select_related()
-                .annotate(Avg("authors__age"))
-                .order_by("name")
-            )
-        self.assertQuerySetEqual(
+        qs = (
+            Book.objects.filter(rating__lt=4.5)
+            .select_related()
+            .annotate(Avg("authors__age"))
+            .order_by("name")
+        )
+        self.assertQuerysetEqual(
             qs,
             [
                 (
@@ -917,7 +860,6 @@ class AggregationTests(TestCase):
             lambda b: (b.name, b.authors__age__avg, b.publisher.name, b.contact.name),
         )
 
-    def test_values_extra_grouping(self):
         # Regression for #10132 - If the values() clause only mentioned extra
         # (select=) columns, those columns are used for grouping
         qs = (
@@ -952,7 +894,6 @@ class AggregationTests(TestCase):
             ],
         )
 
-    def test_aggregate_subquery_annotation(self):
         # Regression for #10182 - Queries with aggregate calls are correctly
         # realiased when used in a subquery
         ids = (
@@ -961,7 +902,7 @@ class AggregationTests(TestCase):
             .filter(n_authors__gt=2)
             .order_by("n_authors")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Book.objects.filter(id__in=ids),
             [
                 "Python Web Development with Django",
@@ -969,7 +910,6 @@ class AggregationTests(TestCase):
             lambda b: b.name,
         )
 
-    def test_group_by_field_uniqueness(self):
         # Regression for #15709 - Ensure each group_by field only exists once
         # per query
         qstr = str(
@@ -978,13 +918,11 @@ class AggregationTests(TestCase):
             .order_by()
             .query
         )
-        # There is just one GROUP BY clause (zero commas means at most one
-        # clause).
+        # There is just one GROUP BY clause (zero commas means at most one clause).
         self.assertEqual(qstr[qstr.index("GROUP BY") :].count(", "), 0)
 
     def test_duplicate_alias(self):
-        # Regression for #11256 - duplicating a default alias raises
-        # ValueError.
+        # Regression for #11256 - duplicating a default alias raises ValueError.
         msg = (
             "The named annotation 'authors__age__avg' conflicts with "
             "the default name for another annotation."
@@ -1049,8 +987,7 @@ class AggregationTests(TestCase):
 
     def test_reverse_relation_name_conflict(self):
         # Regression for #11256 - providing an aggregate name
-        # that conflicts with a reverse-related name on the model raises
-        # ValueError
+        # that conflicts with a reverse-related name on the model raises ValueError
         msg = "The annotation 'book_contact_set' conflicts with a field on the model."
         with self.assertRaisesMessage(ValueError, msg):
             Author.objects.annotate(book_contact_set=Avg("friends__age"))
@@ -1069,12 +1006,12 @@ class AggregationTests(TestCase):
             query,
         )
 
-    def test_aggregate_cloning(self):
+    def test_more_more_more(self):
         # Regression for #10199 - Aggregate calls clone the original query so
         # the original query can still be used
         books = Book.objects.all()
         books.aggregate(Avg("authors__age"))
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             books.all(),
             [
                 "Artificial Intelligence: A Modern Approach",
@@ -1088,7 +1025,6 @@ class AggregationTests(TestCase):
             lambda b: b.name,
         )
 
-    def test_annotate_with_dates(self):
         # Regression for #10248 - Annotations work with dates()
         qs = (
             Book.objects.annotate(num_authors=Count("authors"))
@@ -1103,7 +1039,6 @@ class AggregationTests(TestCase):
             ],
         )
 
-    def test_extra_select_grouping_with_params(self):
         # Regression for #10290 - extra selects with parameters can be used for
         # grouping.
         qs = (
@@ -1112,11 +1047,10 @@ class AggregationTests(TestCase):
             .order_by("sheets")
             .values("sheets")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs, [150, 175, 224, 264, 473, 566], lambda b: int(b["sheets"])
         )
 
-    def test_annotate_and_count(self):
         # Regression for 10425 - annotations don't get in the way of a count()
         # clause
         self.assertEqual(
@@ -1126,7 +1060,6 @@ class AggregationTests(TestCase):
             Book.objects.annotate(Count("publisher")).values("publisher").count(), 6
         )
 
-    def test_annotate_ordering_by_annotation_and_filtering(self):
         # Note: intentionally no order_by(), that case needs tests, too.
         publishers = Publisher.objects.filter(id__in=[self.p1.id, self.p2.id])
         self.assertEqual(sorted(p.name for p in publishers), ["Apress", "Sams"])
@@ -1139,7 +1072,7 @@ class AggregationTests(TestCase):
         self.assertEqual(sorted(p.name for p in publishers), ["Apress", "Sams"])
 
         books = Book.objects.filter(publisher__in=publishers)
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             books,
             [
                 "Practical Django Projects",
@@ -1150,7 +1083,6 @@ class AggregationTests(TestCase):
         )
         self.assertEqual(sorted(p.name for p in publishers), ["Apress", "Sams"])
 
-    def test_inherited_fields_aggregation(self):
         # Regression for 10666 - inherited fields work with annotations and
         # aggregations
         self.assertEqual(
@@ -1203,7 +1135,6 @@ class AggregationTests(TestCase):
             ],
         )
 
-    def test_aggregate_referencing_aggregate(self):
         # Regression for #10766 - Shouldn't be able to reference an aggregate
         # fields in an aggregate() call.
         msg = "Cannot compute Avg('mean_age'): 'mean_age' is an aggregate"
@@ -1247,7 +1178,7 @@ class AggregationTests(TestCase):
             .filter(pages__lt=F("n_authors") * 200)
             .values_list("pk")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Book.objects.filter(pk__in=qs),
             ["Python Web Development with Django"],
             attrgetter("name"),
@@ -1296,7 +1227,7 @@ class AggregationTests(TestCase):
             .filter(Q(n_authors=2) | Q(name="Python Web Development with Django"))
             .order_by("name")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs,
             [
                 "Artificial Intelligence: A Modern Approach",
@@ -1315,7 +1246,7 @@ class AggregationTests(TestCase):
                 )
             )
         ).order_by("name")
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs,
             [
                 "The Definitive Guide to Django: Web Development Done Right",
@@ -1330,7 +1261,7 @@ class AggregationTests(TestCase):
             .filter(Q(rating_sum__gt=5.5) | Q(rating_sum__isnull=True))
             .order_by("pk")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs,
             [
                 "Apress",
@@ -1347,7 +1278,7 @@ class AggregationTests(TestCase):
             .filter(Q(rating_sum__gt=F("book_count")) | Q(rating_sum=None))
             .order_by("num_awards")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs,
             [
                 "Jonno's House of Books",
@@ -1365,7 +1296,7 @@ class AggregationTests(TestCase):
             .annotate(authorCount=Count("authors"))
             .order_by("authorCount")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs,
             [
                 ("Python Web Development with Django", 3),
@@ -1444,14 +1375,14 @@ class AggregationTests(TestCase):
             .filter(book_cnt=2)
             .order_by("name")
         )
-        self.assertQuerySetEqual(qs, ["Peter Norvig"], lambda b: b.name)
+        self.assertQuerysetEqual(qs, ["Peter Norvig"], lambda b: b.name)
         # Neither in this case
         qs = (
             Author.objects.annotate(book_count=Count("book"))
             .filter(book_count=2)
             .order_by("name")
         )
-        self.assertQuerySetEqual(qs, ["Peter Norvig"], lambda b: b.name)
+        self.assertQuerysetEqual(qs, ["Peter Norvig"], lambda b: b.name)
         # This case used to fail because the ORM couldn't resolve the
         # automatically generated annotation name `book__count`
         qs = (
@@ -1459,7 +1390,7 @@ class AggregationTests(TestCase):
             .filter(book__count=2)
             .order_by("name")
         )
-        self.assertQuerySetEqual(qs, ["Peter Norvig"], lambda b: b.name)
+        self.assertQuerysetEqual(qs, ["Peter Norvig"], lambda b: b.name)
         # Referencing the auto-generated name in an aggregate() also works.
         self.assertEqual(
             Author.objects.annotate(Count("book")).aggregate(Max("book__count")),
@@ -1469,15 +1400,15 @@ class AggregationTests(TestCase):
     def test_annotate_joins(self):
         """
         The base table's join isn't promoted to LOUTER. This could
-        cause the query generation to fail if there is an exclude() for
-        fk-field in the query, too. Refs #19087.
+        cause the query generation to fail if there is an exclude() for fk-field
+        in the query, too. Refs #19087.
         """
         qs = Book.objects.annotate(n=Count("pk"))
         self.assertIs(qs.query.alias_map["aggregation_regress_book"].join_type, None)
         # The query executes without problems.
         self.assertEqual(len(qs.exclude(publisher=-1)), 6)
 
-    @skipUnlessDBFeature("allows_group_by_selected_pks")
+    @skipUnlessAnyDBFeature("allows_group_by_pk", "allows_group_by_selected_pks")
     def test_aggregate_duplicate_columns(self):
         # Regression test for #17144
 
@@ -1505,7 +1436,7 @@ class AggregationTests(TestCase):
             ],
         )
 
-    @skipUnlessDBFeature("allows_group_by_selected_pks")
+    @skipUnlessAnyDBFeature("allows_group_by_pk", "allows_group_by_selected_pks")
     def test_aggregate_duplicate_columns_only(self):
         # Works with only() too.
         results = Author.objects.only("id", "name").annotate(
@@ -1531,14 +1462,18 @@ class AggregationTests(TestCase):
             ],
         )
 
-    @skipUnlessDBFeature("allows_group_by_selected_pks")
+    @skipUnlessAnyDBFeature("allows_group_by_pk", "allows_group_by_selected_pks")
     def test_aggregate_duplicate_columns_select_related(self):
         # And select_related()
         results = Book.objects.select_related("contact").annotate(
             num_authors=Count("authors")
         )
         _, _, grouping = results.query.get_compiler(using="default").pre_sql_setup()
-        self.assertEqual(len(grouping), 2)
+        # In the case of `group_by_selected_pks` we also group by contact.id
+        # because of the select_related.
+        self.assertEqual(
+            len(grouping), 1 if connection.features.allows_group_by_pk else 2
+        )
         self.assertIn("id", grouping[0][0])
         self.assertNotIn("name", grouping[0][0])
         self.assertNotIn("contact", grouping[0][0])
@@ -1616,15 +1551,14 @@ class AggregationTests(TestCase):
             "django.db.connection.features.allows_group_by_selected_pks_on_model",
             return_value=True,
         ):
-            with (
-                mock.patch.object(Book._meta, "managed", False),
-                mock.patch.object(Author._meta, "managed", False),
+            with mock.patch.object(Book._meta, "managed", False), mock.patch.object(
+                Author._meta, "managed", False
             ):
                 _, _, grouping = qs.query.get_compiler(using="default").pre_sql_setup()
                 self.assertEqual(len(grouping), 2)
                 self.assertIn("id", grouping[0][0])
                 self.assertIn("id", grouping[1][0])
-                self.assertQuerySetEqual(
+                self.assertQuerysetEqual(
                     qs.order_by("name"),
                     [
                         ("Artificial Intelligence: A Modern Approach", 2),
@@ -1713,7 +1647,7 @@ class AggregationTests(TestCase):
             .exclude(Q(book_cnt=2), Q(book_cnt=2))
             .order_by("name")
         )
-        self.assertQuerySetEqual(qs, expected_results, lambda b: b.name)
+        self.assertQuerysetEqual(qs, expected_results, lambda b: b.name)
         expected_results = Author.objects.exclude(
             pk__in=Author.objects.annotate(book_cnt=Count("book")).filter(book_cnt=2)
         ).order_by("name")
@@ -1723,7 +1657,7 @@ class AggregationTests(TestCase):
             .exclude(Q(book_cnt=2) | Q(book_cnt=2))
             .order_by("name")
         )
-        self.assertQuerySetEqual(qs, expected_results, lambda b: b.name)
+        self.assertQuerysetEqual(qs, expected_results, lambda b: b.name)
 
     def test_name_filters(self):
         qs = (
@@ -1731,7 +1665,7 @@ class AggregationTests(TestCase):
             .filter(Q(book__count__exact=2) | Q(name="Adrian Holovaty"))
             .order_by("name")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs, ["Adrian Holovaty", "Peter Norvig"], lambda b: b.name
         )
 
@@ -1744,7 +1678,7 @@ class AggregationTests(TestCase):
             .filter(Q(name="Peter Norvig") | Q(age=F("book__count") + 33))
             .order_by("name")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs, ["Adrian Holovaty", "Peter Norvig"], lambda b: b.name
         )
 
@@ -1752,7 +1686,7 @@ class AggregationTests(TestCase):
         q1 = Q(price__gt=50)
         q2 = Q(authors__count__gt=1)
         query = Book.objects.annotate(Count("authors")).filter(q1 | q2).order_by("pk")
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             query,
             [self.b1.pk, self.b4.pk, self.b5.pk, self.b6.pk],
             attrgetter("pk"),
@@ -1764,7 +1698,7 @@ class AggregationTests(TestCase):
         query = (
             Book.objects.annotate(Count("authors")).filter(~(q1 & q2)).order_by("pk")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             query,
             [self.b1.pk, self.b2.pk, self.b3.pk, self.b4.pk, self.b6.pk],
             attrgetter("pk"),
@@ -1774,7 +1708,7 @@ class AggregationTests(TestCase):
         q1 = Q(price__gt=50)
         q2 = Q(authors__count__gt=1)
         query = Book.objects.annotate(Count("authors")).filter(q1 ^ q2).order_by("pk")
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             query,
             [self.b1.pk, self.b4.pk, self.b6.pk],
             attrgetter("pk"),
@@ -1786,7 +1720,7 @@ class AggregationTests(TestCase):
         query = (
             Book.objects.annotate(Count("authors")).filter(~(q1 ^ q2)).order_by("pk")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             query,
             [self.b2.pk, self.b3.pk, self.b5.pk],
             attrgetter("pk"),
@@ -1810,7 +1744,7 @@ class AggregationTests(TestCase):
         qs = Book.objects.annotate(account=Count("authors")).filter(
             account=F("publisher__num_awards")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs, ["Sams Teach Yourself Django in 24 Hours"], lambda b: b.name
         )
 
@@ -1885,85 +1819,6 @@ class AggregationTests(TestCase):
         )
         self.assertEqual(set(books), {self.b1, self.b4})
 
-    def test_aggregate_and_annotate_duplicate_columns(self):
-        books = (
-            Book.objects.values("isbn")
-            .annotate(
-                name=F("publisher__name"),
-                num_authors=Count("authors"),
-            )
-            .order_by("isbn")
-        )
-        self.assertSequenceEqual(
-            books,
-            [
-                {"isbn": "013235613", "name": "Prentice Hall", "num_authors": 3},
-                {"isbn": "013790395", "name": "Prentice Hall", "num_authors": 2},
-                {"isbn": "067232959", "name": "Sams", "num_authors": 1},
-                {"isbn": "155860191", "name": "Morgan Kaufmann", "num_authors": 1},
-                {"isbn": "159059725", "name": "Apress", "num_authors": 2},
-                {"isbn": "159059996", "name": "Apress", "num_authors": 1},
-            ],
-        )
-
-    def test_aggregate_and_annotate_duplicate_columns_proxy(self):
-        author = AuthorProxy.objects.latest("pk")
-        recipe = RecipeProxy.objects.create(name="Dahl", author=author)
-        recipe.tasters.add(author)
-        recipes = RecipeProxy.objects.values("pk").annotate(
-            name=F("author__name"),
-            num_tasters=Count("tasters"),
-        )
-        self.assertSequenceEqual(
-            recipes,
-            [{"pk": recipe.pk, "name": "Stuart Russell", "num_tasters": 1}],
-        )
-
-    def test_aggregate_and_annotate_duplicate_columns_unmanaged(self):
-        author = AuthorProxy.objects.latest("pk")
-        recipe = RecipeProxy.objects.create(name="Dahl", author=author)
-        recipe.tasters.add(author)
-        recipes = RecipeUnmanaged.objects.values("pk").annotate(
-            name=F("author__age"),
-            num_tasters=Count("tasters"),
-        )
-        self.assertSequenceEqual(
-            recipes,
-            [{"pk": recipe.pk, "name": 46, "num_tasters": 1}],
-        )
-
-    def test_aggregate_group_by_unseen_columns_unmanaged(self):
-        author = AuthorProxy.objects.latest("pk")
-        shadow_author = AuthorProxy.objects.create(name=author.name, age=author.age - 2)
-        recipe = RecipeProxy.objects.create(name="Dahl", author=author)
-        shadow_recipe = RecipeProxy.objects.create(
-            name="Shadow Dahl",
-            author=shadow_author,
-        )
-        recipe.tasters.add(shadow_author)
-        shadow_recipe.tasters.add(author)
-        # This selects how many tasters each author had according to a
-        # calculated field "name". The table has a column "name" that Django is
-        # unaware of, and is equal for the two authors. The grouping column
-        # cannot be referenced by its name ("name"), as it'd return one result
-        # which is incorrect.
-        author_recipes = (
-            AuthorUnmanaged.objects.annotate(
-                name=Concat(
-                    Value("Writer at "),
-                    Cast(F("age"), output_field=CharField()),
-                )
-            )
-            .values("name")  # Field used for grouping.
-            .annotate(num_recipes=Count("recipeunmanaged"))
-            .filter(num_recipes__gt=0)
-            .values("num_recipes")  # Drop grouping column.
-        )
-        self.assertSequenceEqual(
-            author_recipes,
-            [{"num_recipes": 1}, {"num_recipes": 1}],
-        )
-
 
 class JoinPromotionTests(TestCase):
     def test_ticket_21150(self):
@@ -1986,8 +1841,8 @@ class JoinPromotionTests(TestCase):
             Count("alfa__name")
         )
         self.assertIn(" INNER JOIN ", str(qs.query))
-        # Also, the existing join is unpromoted when doing filtering for
-        # already promoted join.
+        # Also, the existing join is unpromoted when doing filtering for already
+        # promoted join.
         qs = Charlie.objects.annotate(Count("alfa__name")).filter(
             alfa__name__isnull=False
         )
@@ -2006,7 +1861,7 @@ class SelfReferentialFKTests(TestCase):
         t1 = SelfRefFK.objects.create(name="t1")
         SelfRefFK.objects.create(name="t2", parent=t1)
         SelfRefFK.objects.create(name="t3", parent=t1)
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             SelfRefFK.objects.annotate(num_children=Count("children")).order_by("name"),
             [("t1", 2), ("t2", 0), ("t3", 0)],
             lambda x: (x.name, x.num_children),

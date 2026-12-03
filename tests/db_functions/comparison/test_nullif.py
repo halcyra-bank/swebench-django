@@ -18,16 +18,14 @@ class NullIfTests(TestCase):
         authors = Author.objects.annotate(nullif=NullIf("alias", "name")).values_list(
             "nullif"
         )
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             authors,
             [
                 ("smithj",),
                 (
-                    (
-                        ""
-                        if connection.features.interprets_empty_strings_as_nulls
-                        else None
-                    ),
+                    ""
+                    if connection.features.interprets_empty_strings_as_nulls
+                    else None,
                 ),
             ],
         )
@@ -36,7 +34,7 @@ class NullIfTests(TestCase):
         authors = Author.objects.annotate(
             nullif=NullIf("name", Value(None))
         ).values_list("nullif")
-        self.assertCountEqual(authors, [("John Smith",), ("Rhonda",)])
+        self.assertSequenceEqual(authors, [("John Smith",), ("Rhonda",)])
 
     def test_too_few_args(self):
         msg = "'NullIf' takes exactly 2 arguments (1 given)"

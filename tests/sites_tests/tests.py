@@ -27,7 +27,9 @@ class SitesFrameworkTests(TestCase):
 
     def setUp(self):
         Site.objects.clear_cache()
-        self.addCleanup(Site.objects.clear_cache)
+
+    def tearDown(self):
+        Site.objects.clear_cache()
 
     def test_site_manager(self):
         # Make sure that get_current() does not return a deleted Site object.
@@ -38,8 +40,8 @@ class SitesFrameworkTests(TestCase):
             Site.objects.get_current()
 
     def test_site_cache(self):
-        # After updating a Site object (e.g. via the admin), we shouldn't
-        # return a bogus value from the SITE_CACHE.
+        # After updating a Site object (e.g. via the admin), we shouldn't return a
+        # bogus value from the SITE_CACHE.
         site = Site.objects.get_current()
         self.assertEqual("example.com", site.name)
         s2 = Site.objects.get(id=settings.SITE_ID)
@@ -204,25 +206,12 @@ class SitesFrameworkTests(TestCase):
         self.assertEqual(self.site.natural_key(), (self.site.domain,))
 
     @override_settings(SITE_ID="1")
-    def test_check_site_id_incorrect_type(self):
+    def test_check_site_id(self):
         self.assertEqual(
             check_site_id(None),
             [
                 checks.Error(
-                    msg="The SITE_ID setting must be of type int.",
-                    id="sites.E101",
-                ),
-            ],
-        )
-
-    @override_settings(SITE_ID="x")
-    def test_check_site_id_failed_to_validate(self):
-        self.assertEqual(
-            check_site_id(None),
-            [
-                checks.Error(
-                    msg="The SITE_ID setting failed to validate: ['“x” value "
-                    "must be an integer.'].",
+                    msg="The SITE_ID setting must be an integer",
                     id="sites.E101",
                 ),
             ],
@@ -270,9 +259,8 @@ class CreateDefaultSiteTests(TestCase):
 
     @classmethod
     def setUpTestData(cls):
-        # Delete the sites created in post_migrate signals on test db creation.
-        for using in cls.databases:
-            Site.objects.all().using(using).delete()
+        # Delete the site created as part of the default migration process.
+        Site.objects.all().delete()
 
     def setUp(self):
         self.app_config = apps.get_app_config("sites")

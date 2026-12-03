@@ -1,7 +1,6 @@
 """
 Regression tests for the Test Client, especially the customized assertions.
 """
-
 import itertools
 import os
 
@@ -35,199 +34,131 @@ class TestDataMixin:
         )
 
 
-class ExtraAssertMixin:
-
-    def assertRaisesPrefixedMessage(
-        self,
-        method,
-        *method_args,
-        expected_msg,
-        msg_prefix="abc",
-        **method_kwargs,
-    ):
-        """
-        `method` raises an AssertionError with and without a prefixed message.
-
-        :param method: The assertion method to test.
-        :param method_args: Positional arguments to pass to the method.
-        :param expected_msg: The expected base error message (required
-                             keyword-only).
-        :param msg_prefix: Optional prefix to be added to the message in the
-                           second subTest.
-        :param method_kwargs: Keyword arguments to pass to the method.
-
-        Used internally for testing Django's assertions.
-        """
-        with (
-            self.subTest("without prefix"),
-            self.assertRaisesMessage(AssertionError, expected_msg),
-        ):
-            method(*method_args, **method_kwargs)
-
-        with (
-            self.subTest("with prefix"),
-            self.assertRaisesMessage(AssertionError, f"{msg_prefix}: {expected_msg}"),
-        ):
-            method(*method_args, **method_kwargs, msg_prefix=msg_prefix)
-
-
 @override_settings(ROOT_URLCONF="test_client_regress.urls")
-class AssertContainsTests(ExtraAssertMixin, SimpleTestCase):
-
-    def test_basic_contains_not_contains(self):
+class AssertContainsTests(SimpleTestCase):
+    def test_contains(self):
+        "Responses can be inspected for content, including counting repeated substrings"
         response = self.client.get("/no_template_view/")
 
-        with self.subTest("assertNotContains"):
-            self.assertNotContains(response, "never")
+        self.assertNotContains(response, "never")
+        self.assertContains(response, "never", 0)
+        self.assertContains(response, "once")
+        self.assertContains(response, "once", 1)
+        self.assertContains(response, "twice")
+        self.assertContains(response, "twice", 2)
 
-        cases = [
-            ("never", 0),
-            ("once", None),
-            ("once", 1),
-            ("twice", None),
-            ("twice", 2),
-        ]
+        try:
+            self.assertContains(response, "text", status_code=999)
+        except AssertionError as e:
+            self.assertIn(
+                "Couldn't retrieve content: Response code was 200 (expected 999)",
+                str(e),
+            )
+        try:
+            self.assertContains(response, "text", status_code=999, msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Couldn't retrieve content: Response code was 200 (expected 999)",
+                str(e),
+            )
 
-        for text, expected_count in cases:
-            with self.subTest(text=text, expected_count=expected_count):
-                if expected_count is not None:
-                    self.assertContains(response, text, count=expected_count)
-                else:
-                    self.assertContains(response, text)
+        try:
+            self.assertNotContains(response, "text", status_code=999)
+        except AssertionError as e:
+            self.assertIn(
+                "Couldn't retrieve content: Response code was 200 (expected 999)",
+                str(e),
+            )
+        try:
+            self.assertNotContains(response, "text", status_code=999, msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Couldn't retrieve content: Response code was 200 (expected 999)",
+                str(e),
+            )
 
-    def test_contains_with_wrong_status_code(self):
-        response = self.client.get("/no_template_view/")
-        msg = "Couldn't retrieve content: Response code was 200 (expected 999)"
-        self.assertRaisesPrefixedMessage(
-            self.assertContains,
-            response,
-            "text",
-            status_code=999,
-            expected_msg=msg,
-        )
+        try:
+            self.assertNotContains(response, "once")
+        except AssertionError as e:
+            self.assertIn("Response should not contain 'once'", str(e))
+        try:
+            self.assertNotContains(response, "once", msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn("abc: Response should not contain 'once'", str(e))
 
-    def test_not_contains_with_wrong_status_code(self):
-        response = self.client.get("/no_template_view/")
-        msg = "Couldn't retrieve content: Response code was 200 (expected 999)"
-        self.assertRaisesPrefixedMessage(
-            self.assertNotContains,
-            response,
-            "text",
-            status_code=999,
-            expected_msg=msg,
-        )
+        try:
+            self.assertContains(response, "never", 1)
+        except AssertionError as e:
+            self.assertIn(
+                "Found 0 instances of 'never' in response (expected 1)", str(e)
+            )
+        try:
+            self.assertContains(response, "never", 1, msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Found 0 instances of 'never' in response (expected 1)", str(e)
+            )
 
-    def test_not_contains_failure(self):
-        response = self.client.get("/no_template_view/")
-        msg = f"'once' unexpectedly found in the following response\n{response.content}"
-        self.assertRaisesPrefixedMessage(
-            self.assertNotContains,
-            response,
-            "once",
-            expected_msg=msg,
-        )
+        try:
+            self.assertContains(response, "once", 0)
+        except AssertionError as e:
+            self.assertIn(
+                "Found 1 instances of 'once' in response (expected 0)", str(e)
+            )
+        try:
+            self.assertContains(response, "once", 0, msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Found 1 instances of 'once' in response (expected 0)", str(e)
+            )
 
-    def test_count_mismatch(self):
-        response = self.client.get("/no_template_view/")
-        msg = (
-            "Found 0 instances of 'never' (expected 1) in the following response\n"
-            f"{response.content}"
-        )
-        self.assertRaisesPrefixedMessage(
-            self.assertContains,
-            response,
-            "never",
-            count=1,
-            expected_msg=msg,
-        )
+        try:
+            self.assertContains(response, "once", 2)
+        except AssertionError as e:
+            self.assertIn(
+                "Found 1 instances of 'once' in response (expected 2)", str(e)
+            )
+        try:
+            self.assertContains(response, "once", 2, msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Found 1 instances of 'once' in response (expected 2)", str(e)
+            )
 
-    def test_unexpected_presence(self):
-        response = self.client.get("/no_template_view/")
-        msg = (
-            "Found 1 instances of 'once' (expected 0) in the following "
-            f"response\n{response.content}"
-        )
-        self.assertRaisesPrefixedMessage(
-            self.assertContains,
-            response,
-            "once",
-            count=0,
-            expected_msg=msg,
-        )
+        try:
+            self.assertContains(response, "twice", 1)
+        except AssertionError as e:
+            self.assertIn(
+                "Found 2 instances of 'twice' in response (expected 1)", str(e)
+            )
+        try:
+            self.assertContains(response, "twice", 1, msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Found 2 instances of 'twice' in response (expected 1)", str(e)
+            )
 
-    def test_insufficient_count(self):
-        response = self.client.get("/no_template_view/")
-        msg = (
-            "Found 1 instances of 'once' (expected 2) in the following response\n"
-            f"{response.content}"
-        )
-        self.assertRaisesPrefixedMessage(
-            self.assertContains,
-            response,
-            "once",
-            2,
-            expected_msg=msg,
-        )
-
-    def test_excessive_count(self):
-        response = self.client.get("/no_template_view/")
-        msg = (
-            "Found 2 instances of 'twice' (expected 1) in the following response\n"
-            f"{response.content}"
-        )
-        self.assertRaisesPrefixedMessage(
-            self.assertContains,
-            response,
-            "twice",
-            count=1,
-            expected_msg=msg,
-        )
-
-    def test_missing_content(self):
-        response = self.client.get("/no_template_view/")
-        msg = f"Couldn't find 'thrice' in the following response\n{response.content}"
-        self.assertRaisesPrefixedMessage(
-            self.assertContains,
-            response,
-            "thrice",
-            expected_msg=msg,
-            msg_prefix="Custom prexix",
-        )
-
-    def test_missing_content_with_count(self):
-        response = self.client.get("/no_template_view/")
-        msg = (
-            "Found 0 instances of 'thrice' (expected 3) in the following "
-            f"response\n{response.content}"
-        )
-        self.assertRaisesPrefixedMessage(
-            self.assertContains,
-            response,
-            "thrice",
-            3,
-            expected_msg=msg,
-        )
-
-    def test_long_content(self):
-        long_content = (
-            b"This is a very very very very very very very very long message which "
-            b"exceeds the max limit of truncation."
-        )
-        response = HttpResponse(long_content)
-        msg = f"Couldn't find 'thrice' in the following response\n{long_content}"
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertContains(response, "thrice")
+        except AssertionError as e:
+            self.assertIn("Couldn't find 'thrice' in response", str(e))
+        try:
+            self.assertContains(response, "thrice", msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn("abc: Couldn't find 'thrice' in response", str(e))
 
-        msg = (
-            "Found 1 instances of 'This' (expected 3) in the following response\n"
-            f"{long_content}"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertContains(response, "This", 3)
-
-        msg = f"'very' unexpectedly found in the following response\n{long_content}"
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertNotContains(response, "very")
+        try:
+            self.assertContains(response, "thrice", 3)
+        except AssertionError as e:
+            self.assertIn(
+                "Found 0 instances of 'thrice' in response (expected 3)", str(e)
+            )
+        try:
+            self.assertContains(response, "thrice", 3, msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Found 0 instances of 'thrice' in response (expected 3)", str(e)
+            )
 
     def test_unicode_contains(self):
         "Unicode characters can be found in template context"
@@ -237,10 +168,7 @@ class AssertContainsTests(ExtraAssertMixin, SimpleTestCase):
         self.assertContains(r, b"\xe5\xb3\xa0".decode())
 
     def test_unicode_not_contains(self):
-        """
-        Unicode characters can be searched for, and not found in template
-        context
-        """
+        "Unicode characters can be searched for, and not found in template context"
         # Regression test for #10183
         r = self.client.get("/check_unicode/")
         self.assertNotContains(r, "はたけ")
@@ -284,8 +212,7 @@ class AssertContainsTests(ExtraAssertMixin, SimpleTestCase):
 
     def test_assert_not_contains_renders_template_response(self):
         """
-        An unrendered SimpleTemplateResponse may be used in
-        assertNotContains().
+        An unrendered SimpleTemplateResponse may be used in assertNotContains().
         """
         template = engines["django"].from_string("Hello")
         response = SimpleTemplateResponse(template)
@@ -309,13 +236,15 @@ class AssertTemplateUsedTests(TestDataMixin, TestCase):
         # The no template case doesn't mess with the template assertions
         self.assertTemplateNotUsed(response, "GET Template")
 
-        msg = "No templates used to render the response"
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertTemplateUsed(response, "GET Template")
+        except AssertionError as e:
+            self.assertIn("No templates used to render the response", str(e))
 
-        msg = "No templates used to render the response"
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertTemplateUsed(response, "GET Template", msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn("abc: No templates used to render the response", str(e))
 
         msg = "No templates used to render the response"
         with self.assertRaisesMessage(AssertionError, msg):
@@ -381,64 +310,35 @@ class AssertTemplateUsedTests(TestDataMixin, TestCase):
             self.assertTemplateUsed(response, "base.html", count=2)
 
     def test_template_rendered_multiple_times(self):
-        """
-        Template assertions work when a template is rendered multiple times.
-        """
+        """Template assertions work when a template is rendered multiple times."""
         response = self.client.get("/render_template_multiple_times/")
 
         self.assertTemplateUsed(response, "base.html", count=2)
 
 
 @override_settings(ROOT_URLCONF="test_client_regress.urls")
-class AssertRedirectsTests(ExtraAssertMixin, SimpleTestCase):
+class AssertRedirectsTests(SimpleTestCase):
     def test_redirect_page(self):
-        """
-        An assertion is raised if the original page couldn't be retrieved as
-        expected
-        """
+        "An assertion is raised if the original page couldn't be retrieved as expected"
         # This page will redirect with code 301, not 302
         response = self.client.get("/permanent_redirect_view/")
-        msg = (
-            "Response didn't redirect as expected: Response code was 301 "
-            "(expected 302)"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertRedirects(response, "/get_view/")
+        except AssertionError as e:
+            self.assertIn(
+                "Response didn't redirect as expected: Response code was 301 "
+                "(expected 302)",
+                str(e),
+            )
 
-        msg = (
-            "abc: Response didn't redirect as expected: Response code was 301 "
-            "(expected 302)"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertRedirects(response, "/get_view/", msg_prefix="abc")
-
-    def test_followed_redirect_unexpected_initial_status_code(self):
-        response = self.client.get("/permanent_redirect_view/", follow=True)
-        msg = (
-            "Initial response didn't redirect as expected: Response code was 301 "
-            "(expected 302)"
-        )
-        self.assertRaisesPrefixedMessage(
-            self.assertRedirects,
-            response,
-            "/get_view/",
-            expected_msg=msg,
-        )
-
-    def test_followed_redirect_unexpected_final_status_code(self):
-        response = self.client.get("/redirect_view/", follow=True)
-        msg = (
-            "Response didn't redirect as expected: Final Response code was 200 "
-            "(expected 403)"
-        )
-        self.assertRaisesPrefixedMessage(
-            self.assertRedirects,
-            response,
-            "/get_view/",
-            status_code=302,
-            target_status_code=403,
-            expected_msg=msg,
-        )
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Response didn't redirect as expected: Response code was 301 "
+                "(expected 302)",
+                str(e),
+            )
 
     def test_lost_query(self):
         """
@@ -446,25 +346,35 @@ class AssertRedirectsTests(ExtraAssertMixin, SimpleTestCase):
         parameters.
         """
         response = self.client.get("/redirect_view/", {"var": "value"})
-        msg = "Response redirected to '/get_view/?var=value', expected '/get_view/'"
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertRedirects(response, "/get_view/")
+        except AssertionError as e:
+            self.assertIn(
+                "Response redirected to '/get_view/?var=value', expected '/get_view/'",
+                str(e),
+            )
 
-        msg = (
-            "abc: Response redirected to '/get_view/?var=value', expected '/get_view/'"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertRedirects(response, "/get_view/", msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Response redirected to '/get_view/?var=value', expected "
+                "'/get_view/'",
+                str(e),
+            )
 
     def test_incorrect_target(self):
         "An assertion is raised if the response redirects to another target"
         response = self.client.get("/permanent_redirect_view/")
-        msg = (
-            "Response didn't redirect as expected: Response code was 301 (expected 302)"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             # Should redirect to get_view
             self.assertRedirects(response, "/some_view/")
+        except AssertionError as e:
+            self.assertIn(
+                "Response didn't redirect as expected: Response code was 301 "
+                "(expected 302)",
+                str(e),
+            )
 
     def test_target_page(self):
         """
@@ -472,22 +382,26 @@ class AssertRedirectsTests(ExtraAssertMixin, SimpleTestCase):
         retrieved as expected.
         """
         response = self.client.get("/double_redirect_view/")
-        msg = (
-            "Couldn't retrieve redirection page '/permanent_redirect_view/': "
-            "response code was 301 (expected 200)"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             # The redirect target responds with a 301 code, not 200
             self.assertRedirects(response, "http://testserver/permanent_redirect_view/")
+        except AssertionError as e:
+            self.assertIn(
+                "Couldn't retrieve redirection page '/permanent_redirect_view/': "
+                "response code was 301 (expected 200)",
+                str(e),
+            )
 
-        msg = (
-            "abc: Couldn't retrieve redirection page '/permanent_redirect_view/': "
-            "response code was 301 (expected 200)"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             # The redirect target responds with a 301 code, not 200
             self.assertRedirects(
                 response, "http://testserver/permanent_redirect_view/", msg_prefix="abc"
+            )
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Couldn't retrieve redirection page '/permanent_redirect_view/': "
+                "response code was 301 (expected 200)",
+                str(e),
             )
 
     def test_redirect_chain(self):
@@ -544,8 +458,7 @@ class AssertRedirectsTests(ExtraAssertMixin, SimpleTestCase):
         with self.assertRaises(RedirectCycleError) as context:
             self.client.get("/circular_redirect_1/", {}, follow=True)
         response = context.exception.last_response
-        # The chain of redirects will get back to the starting point, but stop
-        # there.
+        # The chain of redirects will get back to the starting point, but stop there.
         self.assertRedirects(
             response, "/circular_redirect_2/", status_code=302, target_status_code=302
         )
@@ -612,38 +525,45 @@ class AssertRedirectsTests(ExtraAssertMixin, SimpleTestCase):
         """
         # This page will redirect with code 301, not 302
         response = self.client.get("/get_view/", follow=True)
-        msg = (
-            "Response didn't redirect as expected: Response code was 200 (expected 302)"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertRedirects(response, "/get_view/")
+        except AssertionError as e:
+            self.assertIn(
+                "Response didn't redirect as expected: Response code was 200 "
+                "(expected 302)",
+                str(e),
+            )
 
-        msg = (
-            "abc: Response didn't redirect as expected: Response code was 200 "
-            "(expected 302)"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertRedirects(response, "/get_view/", msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Response didn't redirect as expected: Response code was 200 "
+                "(expected 302)",
+                str(e),
+            )
 
     def test_redirect_on_non_redirect_page(self):
-        """
-        An assertion is raised if the original page couldn't be retrieved as
-        expected
-        """
+        "An assertion is raised if the original page couldn't be retrieved as expected"
         # This page will redirect with code 301, not 302
         response = self.client.get("/get_view/")
-        msg = (
-            "Response didn't redirect as expected: Response code was 200 (expected 302)"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertRedirects(response, "/get_view/")
+        except AssertionError as e:
+            self.assertIn(
+                "Response didn't redirect as expected: Response code was 200 "
+                "(expected 302)",
+                str(e),
+            )
 
-        msg = (
-            "abc: Response didn't redirect as expected: Response code was 200 "
-            "(expected 302)"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
+        try:
             self.assertRedirects(response, "/get_view/", msg_prefix="abc")
+        except AssertionError as e:
+            self.assertIn(
+                "abc: Response didn't redirect as expected: Response code was 200 "
+                "(expected 302)",
+                str(e),
+            )
 
     def test_redirect_scheme(self):
         """
@@ -681,7 +601,6 @@ class AssertRedirectsTests(ExtraAssertMixin, SimpleTestCase):
         for method in methods:
             with self.subTest(method=method):
                 req_method = getattr(self.client, method)
-                # HTTP_REDIRECT in "extra".
                 response = req_method(
                     "/redirect_based_on_extra_headers_1/",
                     follow=False,
@@ -694,19 +613,360 @@ class AssertRedirectsTests(ExtraAssertMixin, SimpleTestCase):
                     status_code=302,
                     target_status_code=302,
                 )
-                # HTTP_REDIRECT in "headers".
-                response = req_method(
-                    "/redirect_based_on_extra_headers_1/",
-                    follow=False,
-                    headers={"redirect": "val"},
+
+
+@override_settings(ROOT_URLCONF="test_client_regress.urls")
+class AssertFormErrorTests(SimpleTestCase):
+    def test_unknown_form(self):
+        "An assertion is raised if the form name is unknown"
+        post_data = {
+            "text": "Hello World",
+            "email": "not an email address",
+            "value": 37,
+            "single": "b",
+            "multi": ("b", "c", "e"),
+        }
+        response = self.client.post("/form_view/", post_data)
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "Invalid POST Template")
+
+        msg = "The form 'wrong_form' was not used to render the response"
+        with self.assertRaisesMessage(AssertionError, msg):
+            self.assertFormError(response, "wrong_form", "some_field", "Some error.")
+        with self.assertRaisesMessage(AssertionError, "abc: " + msg):
+            self.assertFormError(
+                response, "wrong_form", "some_field", "Some error.", msg_prefix="abc"
+            )
+
+    def test_unknown_field(self):
+        "An assertion is raised if the field name is unknown"
+        post_data = {
+            "text": "Hello World",
+            "email": "not an email address",
+            "value": 37,
+            "single": "b",
+            "multi": ("b", "c", "e"),
+        }
+        response = self.client.post("/form_view/", post_data)
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "Invalid POST Template")
+
+        msg = (
+            "The form <TestForm bound=True, valid=False, "
+            "fields=(text;email;value;single;multi)> does not contain the field "
+            "'some_field'."
+        )
+        with self.assertRaisesMessage(AssertionError, msg):
+            self.assertFormError(response, "form", "some_field", "Some error.")
+        with self.assertRaisesMessage(AssertionError, "abc: " + msg):
+            self.assertFormError(
+                response, "form", "some_field", "Some error.", msg_prefix="abc"
+            )
+
+    def test_noerror_field(self):
+        "An assertion is raised if the field doesn't have any errors"
+        post_data = {
+            "text": "Hello World",
+            "email": "not an email address",
+            "value": 37,
+            "single": "b",
+            "multi": ("b", "c", "e"),
+        }
+        response = self.client.post("/form_view/", post_data)
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "Invalid POST Template")
+
+        msg = (
+            "The errors of field 'value' on form <TestForm bound=True, valid=False, "
+            "fields=(text;email;value;single;multi)> don't match."
+        )
+        with self.assertRaisesMessage(AssertionError, msg):
+            self.assertFormError(response, "form", "value", "Some error.")
+        with self.assertRaisesMessage(AssertionError, "abc: " + msg):
+            self.assertFormError(
+                response, "form", "value", "Some error.", msg_prefix="abc"
+            )
+
+    def test_unknown_error(self):
+        "An assertion is raised if the field doesn't contain the provided error"
+        post_data = {
+            "text": "Hello World",
+            "email": "not an email address",
+            "value": 37,
+            "single": "b",
+            "multi": ("b", "c", "e"),
+        }
+        response = self.client.post("/form_view/", post_data)
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "Invalid POST Template")
+
+        msg = (
+            "The errors of field 'email' on form <TestForm bound=True, valid=False, "
+            "fields=(text;email;value;single;multi)> don't match."
+        )
+        with self.assertRaisesMessage(AssertionError, msg):
+            self.assertFormError(response, "form", "email", "Some error.")
+        with self.assertRaisesMessage(AssertionError, "abc: " + msg):
+            self.assertFormError(
+                response, "form", "email", "Some error.", msg_prefix="abc"
+            )
+
+    def test_unknown_nonfield_error(self):
+        """
+        An assertion is raised if the form's non field errors doesn't contain
+        the provided error.
+        """
+        post_data = {
+            "text": "Hello World",
+            "email": "not an email address",
+            "value": 37,
+            "single": "b",
+            "multi": ("b", "c", "e"),
+        }
+        response = self.client.post("/form_view/", post_data)
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "Invalid POST Template")
+
+        msg = (
+            "The non-field errors of form <TestForm bound=True, valid=False, "
+            "fields=(text;email;value;single;multi)> don't match."
+        )
+        with self.assertRaisesMessage(AssertionError, msg):
+            self.assertFormError(response, "form", None, "Some error.")
+        with self.assertRaisesMessage(AssertionError, "abc: " + msg):
+            self.assertFormError(
+                response, "form", None, "Some error.", msg_prefix="abc"
+            )
+
+
+@override_settings(ROOT_URLCONF="test_client_regress.urls")
+class AssertFormsetErrorTests(SimpleTestCase):
+    msg_prefixes = [("", {}), ("abc: ", {"msg_prefix": "abc"})]
+
+    def setUp(self):
+        """Makes response object for testing field and non-field errors"""
+        # For testing field and non-field errors
+        self.response_form_errors = self.getResponse(
+            {
+                "form-TOTAL_FORMS": "2",
+                "form-INITIAL_FORMS": "2",
+                "form-0-text": "Raise non-field error",
+                "form-0-email": "not an email address",
+                "form-0-value": 37,
+                "form-0-single": "b",
+                "form-0-multi": ("b", "c", "e"),
+                "form-1-text": "Hello World",
+                "form-1-email": "email@domain.com",
+                "form-1-value": 37,
+                "form-1-single": "b",
+                "form-1-multi": ("b", "c", "e"),
+            }
+        )
+        # For testing non-form errors
+        self.response_nonform_errors = self.getResponse(
+            {
+                "form-TOTAL_FORMS": "2",
+                "form-INITIAL_FORMS": "2",
+                "form-0-text": "Hello World",
+                "form-0-email": "email@domain.com",
+                "form-0-value": 37,
+                "form-0-single": "b",
+                "form-0-multi": ("b", "c", "e"),
+                "form-1-text": "Hello World",
+                "form-1-email": "email@domain.com",
+                "form-1-value": 37,
+                "form-1-single": "b",
+                "form-1-multi": ("b", "c", "e"),
+            }
+        )
+
+    def getResponse(self, post_data):
+        response = self.client.post("/formset_view/", post_data)
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "Invalid POST Template")
+        return response
+
+    def test_unknown_formset(self):
+        "An assertion is raised if the formset name is unknown"
+        for prefix, kwargs in self.msg_prefixes:
+            msg = (
+                prefix
+                + "The formset 'wrong_formset' was not used to render the response"
+            )
+            with self.assertRaisesMessage(AssertionError, msg):
+                self.assertFormsetError(
+                    self.response_form_errors,
+                    "wrong_formset",
+                    0,
+                    "Some_field",
+                    "Some error.",
+                    **kwargs,
                 )
-                self.assertRedirects(
-                    response,
-                    "/redirect_based_on_extra_headers_2/",
-                    fetch_redirect_response=True,
-                    status_code=302,
-                    target_status_code=302,
+
+    def test_unknown_field(self):
+        "An assertion is raised if the field name is unknown"
+        for prefix, kwargs in self.msg_prefixes:
+            msg = (
+                f"{prefix}The form 0 of formset <TestFormFormSet: bound=True "
+                f"valid=False total_forms=2> does not contain the field 'Some_field'."
+            )
+            with self.assertRaisesMessage(AssertionError, msg):
+                self.assertFormsetError(
+                    self.response_form_errors,
+                    "my_formset",
+                    0,
+                    "Some_field",
+                    "Some error.",
+                    **kwargs,
                 )
+
+    def test_no_error_field(self):
+        "An assertion is raised if the field doesn't have any errors"
+        for prefix, kwargs in self.msg_prefixes:
+            msg = (
+                f"{prefix}The errors of field 'value' on form 1 of formset "
+                f"<TestFormFormSet: bound=True valid=False total_forms=2> don't match."
+            )
+            with self.assertRaisesMessage(AssertionError, msg):
+                self.assertFormsetError(
+                    self.response_form_errors,
+                    "my_formset",
+                    1,
+                    "value",
+                    "Some error.",
+                    **kwargs,
+                )
+
+    def test_unknown_error(self):
+        "An assertion is raised if the field doesn't contain the specified error"
+        for prefix, kwargs in self.msg_prefixes:
+            msg = (
+                f"{prefix}The errors of field 'email' on form 0 of formset "
+                f"<TestFormFormSet: bound=True valid=False total_forms=2> don't match."
+            )
+            with self.assertRaisesMessage(AssertionError, msg):
+                self.assertFormsetError(
+                    self.response_form_errors,
+                    "my_formset",
+                    0,
+                    "email",
+                    "Some error.",
+                    **kwargs,
+                )
+
+    def test_field_error(self):
+        "No assertion is raised if the field contains the provided error"
+        error_msg = ["Enter a valid email address."]
+        for prefix, kwargs in self.msg_prefixes:
+            self.assertFormsetError(
+                self.response_form_errors, "my_formset", 0, "email", error_msg, **kwargs
+            )
+
+    def test_no_nonfield_error(self):
+        """
+        An assertion is raised if the formsets non-field errors doesn't contain
+        any errors.
+        """
+        for prefix, kwargs in self.msg_prefixes:
+            msg = (
+                f"{prefix}The non-field errors of form 1 of formset <TestFormFormSet: "
+                f"bound=True valid=False total_forms=2> don't match."
+            )
+            with self.assertRaisesMessage(AssertionError, msg):
+                self.assertFormsetError(
+                    self.response_form_errors,
+                    "my_formset",
+                    1,
+                    None,
+                    "Some error.",
+                    **kwargs,
+                )
+
+    def test_unknown_nonfield_error(self):
+        """
+        An assertion is raised if the formsets non-field errors doesn't contain
+        the provided error.
+        """
+        for prefix, kwargs in self.msg_prefixes:
+            msg = (
+                f"{prefix}The non-field errors of form 0 of formset <TestFormFormSet: "
+                f"bound=True valid=False total_forms=2> don't match."
+            )
+            with self.assertRaisesMessage(AssertionError, msg):
+                self.assertFormsetError(
+                    self.response_form_errors,
+                    "my_formset",
+                    0,
+                    None,
+                    "Some error.",
+                    **kwargs,
+                )
+
+    def test_nonfield_error(self):
+        """
+        No assertion is raised if the formsets non-field errors contains the
+        provided error.
+        """
+        for prefix, kwargs in self.msg_prefixes:
+            self.assertFormsetError(
+                self.response_form_errors,
+                "my_formset",
+                0,
+                None,
+                "Non-field error.",
+                **kwargs,
+            )
+
+    def test_no_nonform_error(self):
+        """
+        An assertion is raised if the formsets non-form errors doesn't contain
+        any errors.
+        """
+        for prefix, kwargs in self.msg_prefixes:
+            msg = (
+                f"{prefix}The non-form errors of formset <TestFormFormSet: bound=True "
+                f"valid=False total_forms=2> don't match"
+            )
+            with self.assertRaisesMessage(AssertionError, msg):
+                self.assertFormsetError(
+                    self.response_form_errors,
+                    "my_formset",
+                    None,
+                    None,
+                    "Some error.",
+                    **kwargs,
+                )
+
+    def test_unknown_nonform_error(self):
+        """
+        An assertion is raised if the formsets non-form errors doesn't contain
+        the provided error.
+        """
+        for prefix, kwargs in self.msg_prefixes:
+            msg = (
+                f"{prefix}The non-form errors of formset <TestFormFormSet: bound=True "
+                f"valid=False total_forms=2> don't match"
+            )
+            with self.assertRaisesMessage(AssertionError, msg):
+                self.assertFormsetError(
+                    self.response_nonform_errors,
+                    "my_formset",
+                    None,
+                    None,
+                    "Some error.",
+                    **kwargs,
+                )
+
+    def test_nonform_error(self):
+        """
+        No assertion is raised if the formsets non-form errors contains the
+        provided error.
+        """
+        msg = "Forms in a set must have distinct email addresses."
+        for prefix, kwargs in self.msg_prefixes:
+            self.assertFormsetError(
+                self.response_nonform_errors, "my_formset", None, None, msg, **kwargs
+            )
 
 
 @override_settings(ROOT_URLCONF="test_client_regress.urls")
@@ -784,8 +1044,7 @@ class ExceptionTests(TestDataMixin, TestCase):
 
         # At this point, an exception has been raised, and should be cleared.
 
-        # This next operation should be successful; if it isn't we have a
-        # problem.
+        # This next operation should be successful; if it isn't we have a problem.
         login = self.client.login(username="staff", password="password")
         self.assertTrue(login, "Could not log in")
         self.client.get("/staff_only/")
@@ -807,10 +1066,9 @@ class TemplateExceptionTests(SimpleTestCase):
             self.client.get("/no_such_view/")
 
 
-# We need two different tests to check URLconf substitution - one to check it
-# was changed, and another one (without self.urls) to check it was reverted on
-# teardown. This pair of tests relies upon the alphabetical ordering of test
-# execution.
+# We need two different tests to check URLconf substitution -  one to check
+# it was changed, and another one (without self.urls) to check it was reverted on
+# teardown. This pair of tests relies upon the alphabetical ordering of test execution.
 @override_settings(ROOT_URLCONF="test_client_regress.urls")
 class UrlconfSubstitutionTests(SimpleTestCase):
     def test_urlconf_was_changed(self):
@@ -823,8 +1081,7 @@ class UrlconfSubstitutionTests(SimpleTestCase):
 # name is to ensure alphabetical ordering.
 class zzUrlconfSubstitutionTests(SimpleTestCase):
     def test_urlconf_was_reverted(self):
-        """URLconf is reverted to original value after modification in a
-        TestCase
+        """URLconf is reverted to original value after modification in a TestCase
 
         This will not find a match as the default ROOT_URLCONF is empty.
         """
@@ -971,9 +1228,7 @@ class SessionTests(TestDataMixin, TestCase):
 
     @override_settings(AUTH_USER_MODEL="test_client_regress.CustomUser")
     def test_logout_with_custom_user(self):
-        """
-        Logout should send user_logged_out signal if custom user was logged in.
-        """
+        """Logout should send user_logged_out signal if custom user was logged in."""
 
         def listener(*args, **kwargs):
             self.assertEqual(kwargs["sender"], CustomUser)
@@ -1140,9 +1395,7 @@ class RequestMethodStringDataTests(SimpleTestCase):
         self.assertEqual(response.content, b"request method: PATCH")
 
     def test_empty_string_data(self):
-        """
-        Request a view with empty string data via request method GET/POST/HEAD
-        """
+        "Request a view with empty string data via request method GET/POST/HEAD"
         # Regression test for #21740
         response = self.client.get("/body/", data="", content_type="application/json")
         self.assertEqual(response.content, b"")
@@ -1226,10 +1479,6 @@ class QueryStringTests(SimpleTestCase):
 
         # A POST-like request can pass a query string as part of the URL
         response = self.client.post("/request_data/?foo=whiz")
-        self.assertEqual(response.context["get-foo"], "whiz")
-        self.assertIsNone(response.context["post-foo"])
-
-        response = self.client.post("/request_data/", query_params={"foo": "whiz"})
         self.assertEqual(response.context["get-foo"], "whiz")
         self.assertIsNone(response.context["post-foo"])
 
@@ -1333,18 +1582,14 @@ class UploadedFileEncodingTest(SimpleTestCase):
 class RequestHeadersTest(SimpleTestCase):
     def test_client_headers(self):
         "A test client can receive custom headers"
-        response = self.client.get(
-            "/check_headers/", headers={"x-arg-check": "Testing 123"}
-        )
+        response = self.client.get("/check_headers/", HTTP_X_ARG_CHECK="Testing 123")
         self.assertEqual(response.content, b"HTTP_X_ARG_CHECK: Testing 123")
         self.assertEqual(response.status_code, 200)
 
     def test_client_headers_redirect(self):
         "Test client headers are preserved through redirects"
         response = self.client.get(
-            "/check_headers_redirect/",
-            follow=True,
-            headers={"x-arg-check": "Testing 123"},
+            "/check_headers_redirect/", follow=True, HTTP_X_ARG_CHECK="Testing 123"
         )
         self.assertEqual(response.content, b"HTTP_X_ARG_CHECK: Testing 123")
         self.assertRedirects(

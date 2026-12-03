@@ -1,13 +1,12 @@
-from functools import cached_property
-
 from django.core.exceptions import ValidationError
+from django.forms import Form
 from django.forms.fields import BooleanField, IntegerField
-from django.forms.forms import Form
 from django.forms.renderers import get_default_renderer
 from django.forms.utils import ErrorList, RenderableFormMixin
 from django.forms.widgets import CheckboxInput, HiddenInput, NumberInput
+from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
-from django.utils.translation import ngettext_lazy
+from django.utils.translation import ngettext
 
 __all__ = ("BaseFormSet", "formset_factory", "all_valid")
 
@@ -62,19 +61,8 @@ class BaseFormSet(RenderableFormMixin):
             "ManagementForm data is missing or has been tampered with. Missing fields: "
             "%(field_names)s. You may need to file a bug report if the issue persists."
         ),
-        "too_many_forms": ngettext_lazy(
-            "Please submit at most %(num)d form.",
-            "Please submit at most %(num)d forms.",
-            "num",
-        ),
-        "too_few_forms": ngettext_lazy(
-            "Please submit at least %(num)d form.",
-            "Please submit at least %(num)d forms.",
-            "num",
-        ),
     }
-
-    template_name_div = "django/forms/formsets/div.html"
+    template_name = "django/forms/formsets/default.html"
     template_name_p = "django/forms/formsets/p.html"
     template_name_table = "django/forms/formsets/table.html"
     template_name_ul = "django/forms/formsets/ul.html"
@@ -100,8 +88,6 @@ class BaseFormSet(RenderableFormMixin):
         self.error_class = error_class
         self._errors = None
         self._non_form_errors = None
-        self.form_renderer = self.renderer
-        self.renderer = self.renderer or get_default_renderer()
 
         messages = {}
         for cls in reversed(type(self).__mro__):
@@ -227,7 +213,7 @@ class BaseFormSet(RenderableFormMixin):
             # incorrect validation for extra, optional, and deleted
             # forms in the formset.
             "use_required_attribute": False,
-            "renderer": self.form_renderer,
+            "renderer": self.renderer,
         }
         if self.is_bound:
             defaults["data"] = self.data
@@ -258,15 +244,14 @@ class BaseFormSet(RenderableFormMixin):
 
     @property
     def empty_form(self):
-        form_kwargs = {
+        form = self.form(
+            auto_id=self.auto_id,
+            prefix=self.add_prefix("__prefix__"),
+            empty_permitted=True,
+            use_required_attribute=False,
             **self.get_form_kwargs(None),
-            "auto_id": self.auto_id,
-            "prefix": self.add_prefix("__prefix__"),
-            "empty_permitted": True,
-            "use_required_attribute": False,
-            "renderer": self.form_renderer,
-        }
-        form = self.form(**form_kwargs)
+            renderer=self.renderer,
+        )
         self.add_fields(form, None)
         return form
 
@@ -291,7 +276,7 @@ class BaseFormSet(RenderableFormMixin):
         if not hasattr(self, "_deleted_form_indexes"):
             self._deleted_form_indexes = []
             for i, form in enumerate(self.forms):
-                # If this is an extra form and hasn't changed, ignore it.
+                # if this is an extra form and hasn't changed, don't consider it
                 if i >= self.initial_form_count() and not form.has_changed():
                     continue
                 if self._should_delete_form(form):
@@ -308,14 +293,14 @@ class BaseFormSet(RenderableFormMixin):
             raise AttributeError(
                 "'%s' object has no attribute 'ordered_forms'" % self.__class__.__name__
             )
-        # Construct _ordering, which is a list of (form_index,
-        # order_field_value) tuples. After constructing this list, we'll sort
-        # it by order_field_value so we have a way to get to the form indexes
-        # in the order specified by the form data.
+        # Construct _ordering, which is a list of (form_index, order_field_value)
+        # tuples. After constructing this list, we'll sort it by order_field_value
+        # so we have a way to get to the form indexes in the order specified
+        # by the form data.
         if not hasattr(self, "_ordering"):
             self._ordering = []
             for i, form in enumerate(self.forms):
-                # If this is an extra form and hasn't changed, ignore it.
+                # if this is an extra form and hasn't changed, don't consider it
                 if i >= self.initial_form_count() and not form.has_changed():
                     continue
                 # don't add data marked for deletion to self.ordered_data
@@ -439,7 +424,12 @@ class BaseFormSet(RenderableFormMixin):
                 TOTAL_FORM_COUNT
             ] > self.absolute_max:
                 raise ValidationError(
-                    self.error_messages["too_many_forms"] % {"num": self.max_num},
+                    ngettext(
+                        "Please submit at most %d form.",
+                        "Please submit at most %d forms.",
+                        self.max_num,
+                    )
+                    % self.max_num,
                     code="too_many_forms",
                 )
             if (
@@ -450,7 +440,12 @@ class BaseFormSet(RenderableFormMixin):
                 < self.min_num
             ):
                 raise ValidationError(
-                    self.error_messages["too_few_forms"] % {"num": self.min_num},
+                    ngettext(
+                        "Please submit at least %d form.",
+                        "Please submit at least %d forms.",
+                        self.min_num,
+                    )
+                    % self.min_num,
                     code="too_few_forms",
                 )
             # Give self.clean() a chance to do cross-form validation.
@@ -493,9 +488,7 @@ class BaseFormSet(RenderableFormMixin):
                     required=False,
                     widget=self.get_ordering_widget(),
                 )
-        if self.can_delete and (
-            self.can_delete_extra or (index is not None and index < initial_form_count)
-        ):
+        if self.can_delete and (self.can_delete_extra or index < initial_form_count):
             form.fields[DELETION_FIELD_NAME] = BooleanField(
                 label=_("Delete"),
                 required=False,
@@ -523,10 +516,6 @@ class BaseFormSet(RenderableFormMixin):
             return self.forms[0].media
         else:
             return self.empty_form.media
-
-    @property
-    def template_name(self):
-        return self.renderer.formset_template_name
 
     def get_context(self):
         return {"formset": self}
@@ -569,14 +558,9 @@ def formset_factory(
         "absolute_max": absolute_max,
         "validate_min": validate_min,
         "validate_max": validate_max,
-        "renderer": renderer,
+        "renderer": renderer or get_default_renderer(),
     }
-    form_name = form.__name__
-    if form_name.endswith("Form"):
-        formset_name = form_name + "Set"
-    else:
-        formset_name = form_name + "FormSet"
-    return type(formset_name, (formset,), attrs)
+    return type(form.__name__ + "FormSet", (formset,), attrs)
 
 
 def all_valid(formsets):

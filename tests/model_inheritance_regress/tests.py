@@ -1,16 +1,12 @@
 """
 Regression tests for Model inheritance behavior.
 """
-
 import datetime
 from operator import attrgetter
 from unittest import expectedFailure
 
 from django import forms
-from django.db.models import FETCH_PEERS
 from django.test import TestCase
-from django.test.utils import ignore_warnings
-from django.utils.deprecation import RemovedInDjango2028Warning
 
 from .models import (
     ArticleWithAuthor,
@@ -254,13 +250,7 @@ class ModelInheritanceTest(TestCase):
         """
         Regression test for #11764
         """
-        # RemovedInDjango2028Warning: when the deprecation ends, this test can
-        # be removed.
-        with ignore_warnings(
-            category=RemovedInDjango2028Warning,
-            message="Calling select_related() with no arguments is deprecated.",
-        ):
-            wholesalers = list(Wholesaler.objects.select_related())
+        wholesalers = list(Wholesaler.objects.select_related())
         self.assertEqual(wholesalers, [])
 
     def test_issue_7853(self):
@@ -426,6 +416,11 @@ class ModelInheritanceTest(TestCase):
         parties = list(p4.bachelorparty_set.all())
         self.assertEqual(parties, [bachelor, messy_parent])
 
+    def test_abstract_base_class_m2m_relation_inheritance_manager_reused(self):
+        p1 = Person.objects.create(name="Alice")
+        self.assertIs(p1.birthdayparty_set, p1.birthdayparty_set)
+        self.assertIs(p1.bachelorparty_set, p1.bachelorparty_set)
+
     def test_abstract_verbose_name_plural_inheritance(self):
         """
         verbose_name_plural correctly inherited from ABC if inheritance chain
@@ -439,17 +434,16 @@ class ModelInheritanceTest(TestCase):
 
     def test_inherited_nullable_exclude(self):
         obj = SelfRefChild.objects.create(child_data=37, parent_data=42)
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             SelfRefParent.objects.exclude(self_data=72), [obj.pk], attrgetter("pk")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             SelfRefChild.objects.exclude(self_data=72), [obj.pk], attrgetter("pk")
         )
 
     def test_concrete_abstract_concrete_pk(self):
         """
-        Primary key set correctly with concrete->abstract->concrete
-        inheritance.
+        Primary key set correctly with concrete->abstract->concrete inheritance.
         """
         # Regression test for #13987: Primary key is incorrectly determined
         # when more than one model has a concrete->abstract->concrete
@@ -535,8 +529,8 @@ class ModelInheritanceTest(TestCase):
         Supplier.objects.create(name="John", restaurant=r1)
         Supplier.objects.create(name="Jane", restaurant=r2)
 
-        self.assertQuerySetEqual(
-            Supplier.objects.order_by("name").select_related("restaurant"),
+        self.assertQuerysetEqual(
+            Supplier.objects.order_by("name").select_related(),
             [
                 "Jane",
                 "John",
@@ -609,22 +603,6 @@ class ModelInheritanceTest(TestCase):
             self.assertEqual(restaurant.place_ptr.restaurant, restaurant)
             self.assertEqual(restaurant.italianrestaurant, italian_restaurant)
 
-    def test_parent_access_copies_fetch_mode(self):
-        italian_restaurant = ItalianRestaurant.objects.create(
-            name="Mom's Spaghetti",
-            address="2131 Woodward Ave",
-            serves_hot_dogs=False,
-            serves_pizza=False,
-            serves_gnocchi=True,
-        )
-
-        # No queries are made when accessing the parent objects.
-        italian_restaurant = ItalianRestaurant.objects.fetch_mode(FETCH_PEERS).get(
-            pk=italian_restaurant.pk
-        )
-        restaurant = italian_restaurant.restaurant_ptr
-        self.assertEqual(restaurant._state.fetch_mode, FETCH_PEERS)
-
     def test_id_field_update_on_ancestor_change(self):
         place1 = Place.objects.create(name="House of Pasta", address="944 Fullerton")
         place2 = Place.objects.create(name="House of Pizza", address="954 Fullerton")
@@ -689,15 +667,3 @@ class ModelInheritanceTest(TestCase):
             Politician.objects.get(pk=c1.politician_ptr_id).title,
             "senator 1",
         )
-
-    def test_mti_update_parent_through_child(self):
-        Politician.objects.create()
-        Congressman.objects.create()
-        Congressman.objects.update(title="senator 1")
-        self.assertEqual(Congressman.objects.get().title, "senator 1")
-
-    def test_mti_update_grand_parent_through_child(self):
-        Politician.objects.create()
-        Senator.objects.create()
-        Senator.objects.update(title="senator 1")
-        self.assertEqual(Senator.objects.get().title, "senator 1")

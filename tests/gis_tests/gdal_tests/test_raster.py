@@ -3,16 +3,12 @@ import shutil
 import struct
 import tempfile
 import zipfile
-from pathlib import Path
 from unittest import mock
 
-from django.contrib.gis.gdal import GDAL_VERSION, GDALRaster, SpatialReference
-from django.contrib.gis.gdal.driver import Driver
+from django.contrib.gis.gdal import GDALRaster, SpatialReference
 from django.contrib.gis.gdal.error import GDALException
-from django.contrib.gis.gdal.prototypes import raster as capi
 from django.contrib.gis.gdal.raster.band import GDALBand
 from django.contrib.gis.shortcuts import numpy
-from django.core.files.temp import NamedTemporaryFile
 from django.test import SimpleTestCase
 
 from ..data.rasters.textrasters import JSON_RASTER
@@ -29,40 +25,12 @@ class GDALRasterTests(SimpleTestCase):
         )
         self.rs = GDALRaster(self.rs_path)
 
-    def test_gdalraster_input_as_path(self):
-        rs_path = Path(__file__).parent.parent / "data" / "rasters" / "raster.tif"
-        rs = GDALRaster(rs_path)
-        self.assertEqual(str(rs_path), rs.name)
-
     def test_rs_name_repr(self):
         self.assertEqual(self.rs_path, self.rs.name)
         self.assertRegex(repr(self.rs), r"<Raster object at 0x\w+>")
 
     def test_rs_driver(self):
         self.assertEqual(self.rs.driver.name, "GTiff")
-
-    def test_rs_driver_instantiated_from_index(self):
-        tiff_index = next(
-            i for i in range(Driver.driver_count()) if Driver(i).name == "GTiff"
-        )
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            rs = GDALRaster(
-                {
-                    "name": os.path.join(tmp_dir, "newraster.tif"),
-                    "driver": tiff_index,
-                    "width": 4,
-                    "height": 4,
-                    "srid": 4326,
-                    "bands": [
-                        {
-                            "data": range(16),
-                        }
-                    ],
-                }
-            )
-            self.assertEqual(rs.driver.name, "GTiff")
-            # Close the file before removing the tmp_dir.
-            del rs
 
     def test_rs_size(self):
         self.assertEqual(self.rs.width, 163)
@@ -127,9 +95,8 @@ class GDALRasterTests(SimpleTestCase):
         ]
         msg = "Geotransform must consist of 6 numeric values."
         for geotransform in error_geotransforms:
-            with (
-                self.subTest(i=geotransform),
-                self.assertRaisesMessage(ValueError, msg),
+            with self.subTest(i=geotransform), self.assertRaisesMessage(
+                ValueError, msg
             ):
                 rsmem.geotransform = geotransform
 
@@ -175,8 +142,7 @@ class GDALRasterTests(SimpleTestCase):
 
     def test_file_based_raster_creation(self):
         # Prepare tempfile
-        rstfile = NamedTemporaryFile(suffix=".tif")
-        self.addCleanup(rstfile.close)
+        rstfile = tempfile.NamedTemporaryFile(suffix=".tif")
 
         # Create file-based raster from scratch
         GDALRaster(
@@ -217,10 +183,7 @@ class GDALRasterTests(SimpleTestCase):
 
     def test_nonexistent_file(self):
         msg = 'Unable to read raster source input "nonexistent.tif".'
-        with (
-            self.assertNoLogs("django.contrib.gis", "ERROR"),
-            self.assertRaisesMessage(GDALException, msg),
-        ):
+        with self.assertRaisesMessage(GDALException, msg):
             GDALRaster("nonexistent.tif")
 
     def test_vsi_raster_creation(self):
@@ -294,15 +257,8 @@ class GDALRasterTests(SimpleTestCase):
         # The vsi buffer is None for rasters that are not vsi based.
         self.assertIsNone(self.rs.vsi_buffer)
 
-    def test_vsi_buffer_length(self):
-        with open(self.rs_path, "rb") as rst_file:
-            rst_bytes = rst_file.read()
-        vsimem = GDALRaster(rst_bytes)
-        self.assertEqual(len(vsimem.vsi_buffer), len(rst_bytes))
-
     def test_vsi_vsizip_filesystem(self):
-        rst_zipfile = NamedTemporaryFile(suffix=".zip")
-        self.addCleanup(rst_zipfile.close)
+        rst_zipfile = tempfile.NamedTemporaryFile(suffix=".zip")
         with zipfile.ZipFile(rst_zipfile, mode="w") as zf:
             zf.write(self.rs_path, "raster.tif")
         rst_path = "/vsizip/" + os.path.join(rst_zipfile.name, "raster.tif")
@@ -311,19 +267,6 @@ class GDALRasterTests(SimpleTestCase):
         self.assertEqual(rst.name, rst_path)
         self.assertIs(rst.is_vsi_based, True)
         self.assertIsNone(rst.vsi_buffer)
-
-    def test_non_vsimem_raster_not_unlinked(self):
-        """Closing a non-/vsimem/ raster doesn't unlink its source."""
-        rst_zipfile = NamedTemporaryFile(suffix=".zip")
-        self.addCleanup(rst_zipfile.close)
-        with zipfile.ZipFile(rst_zipfile, mode="w") as zf:
-            zf.write(self.rs_path, "raster.tif")
-        rst_path = "/vsizip/" + os.path.join(rst_zipfile.name, "raster.tif")
-        rst = GDALRaster(rst_path)
-        self.assertIs(rst._is_vsimem_based, False)
-        with mock.patch.object(capi, "unlink_vsi_file") as unlink_vsi_file:
-            del rst
-        unlink_vsi_file.assert_not_called()
 
     def test_offset_size_and_shape_on_raster_creation(self):
         rast = GDALRaster(
@@ -383,8 +326,7 @@ class GDALRasterTests(SimpleTestCase):
         result = rast.bands[0].data()
         if numpy:
             result = result.flatten().tolist()
-        # Band data is equal to zero because no nodata value has been
-        # specified.
+        # Band data is equal to zero because no nodata value has been specified.
         self.assertEqual(result, [0] * 4)
 
     def test_raster_metadata_property(self):
@@ -458,8 +400,7 @@ class GDALRasterTests(SimpleTestCase):
         self.assertIn("NAD83 / Florida GDL Albers", infos)
 
     def test_compressed_file_based_raster_creation(self):
-        rstfile = NamedTemporaryFile(suffix=".tif")
-        self.addCleanup(rstfile.close)
+        rstfile = tempfile.NamedTemporaryFile(suffix=".tif")
         # Make a compressed copy of an existing raster.
         compressed = self.rs.warp(
             {"papsz_options": {"compress": "packbits"}, "name": rstfile.name}
@@ -467,19 +408,9 @@ class GDALRasterTests(SimpleTestCase):
         # Check physically if compression worked.
         self.assertLess(os.path.getsize(compressed.name), os.path.getsize(self.rs.name))
         # Create file-based raster with options from scratch.
-        papsz_options = {
-            "compress": "packbits",
-            "blockxsize": 23,
-            "blockysize": 23,
-        }
-        if GDAL_VERSION < (3, 7):
-            datatype = 1
-            papsz_options["pixeltype"] = "signedbyte"
-        else:
-            datatype = 14
         compressed = GDALRaster(
             {
-                "datatype": datatype,
+                "datatype": 1,
                 "driver": "tif",
                 "name": rstfile.name,
                 "width": 40,
@@ -494,7 +425,12 @@ class GDALRasterTests(SimpleTestCase):
                         "nodata_value": 255,
                     }
                 ],
-                "papsz_options": papsz_options,
+                "papsz_options": {
+                    "compress": "packbits",
+                    "pixeltype": "signedbyte",
+                    "blockxsize": 23,
+                    "blockysize": 23,
+                },
             }
         )
         # Check if options used on creation are stored in metadata.
@@ -505,12 +441,9 @@ class GDALRasterTests(SimpleTestCase):
             compressed.metadata["IMAGE_STRUCTURE"]["COMPRESSION"],
             "PACKBITS",
         )
-        self.assertEqual(compressed.bands[0].datatype(), datatype)
-        if GDAL_VERSION < (3, 7):
-            self.assertEqual(
-                compressed.bands[0].metadata["IMAGE_STRUCTURE"]["PIXELTYPE"],
-                "SIGNEDBYTE",
-            )
+        self.assertEqual(
+            compressed.bands[0].metadata["IMAGE_STRUCTURE"]["PIXELTYPE"], "SIGNEDBYTE"
+        )
         self.assertIn("Block=40x23", compressed.info)
 
     def test_raster_warp(self):
@@ -607,8 +540,7 @@ class GDALRasterTests(SimpleTestCase):
                 ],
             }
         )
-        # Warp raster onto a location that does not cover any pixels of the
-        # original.
+        # Warp raster onto a location that does not cover any pixels of the original.
         result = source.warp({"origin": (200000, 200000)}).bands[0].data()
         if numpy:
             result = result.flatten().tolist()
@@ -616,8 +548,7 @@ class GDALRasterTests(SimpleTestCase):
         self.assertEqual(result, [23] * 16)
 
     def test_raster_clone(self):
-        rstfile = NamedTemporaryFile(suffix=".tif")
-        self.addCleanup(rstfile.close)
+        rstfile = tempfile.NamedTemporaryFile(suffix=".tif")
         tests = [
             ("MEM", "", 23),  # In memory raster.
             ("tif", rstfile.name, 99),  # In file based raster.
@@ -663,8 +594,7 @@ class GDALRasterTests(SimpleTestCase):
         for srs in tests:
             with self.subTest(srs=srs):
                 # Prepare tempfile and nodata value.
-                rstfile = NamedTemporaryFile(suffix=".tif")
-                self.addCleanup(rstfile.close)
+                rstfile = tempfile.NamedTemporaryFile(suffix=".tif")
                 ndv = 99
                 # Create in file based raster.
                 source = GDALRaster(
@@ -765,8 +695,7 @@ class GDALRasterTests(SimpleTestCase):
     def test_raster_transform_clone(self):
         with mock.patch.object(GDALRaster, "clone") as mocked_clone:
             # Create in file based raster.
-            rstfile = NamedTemporaryFile(suffix=".tif")
-            self.addCleanup(rstfile.close)
+            rstfile = tempfile.NamedTemporaryFile(suffix=".tif")
             source = GDALRaster(
                 {
                     "datatype": 1,
@@ -794,8 +723,7 @@ class GDALRasterTests(SimpleTestCase):
 
     def test_raster_transform_clone_name(self):
         # Create in file based raster.
-        rstfile = NamedTemporaryFile(suffix=".tif")
-        self.addCleanup(rstfile.close)
+        rstfile = tempfile.NamedTemporaryFile(suffix=".tif")
         source = GDALRaster(
             {
                 "datatype": 1,
@@ -873,19 +801,12 @@ class GDALBandTests(SimpleTestCase):
             rs = band = None
             self.assertTrue(os.path.isfile(pam_file))
 
-    def _remove_aux_file(self):
-        pam_file = self.rs_path + ".aux.xml"
-        if os.path.isfile(pam_file):
-            os.remove(pam_file)
-
     def test_read_mode_error(self):
         # Open raster in read mode
         rs = GDALRaster(self.rs_path, write=False)
         band = rs.bands[0]
-        self.addCleanup(self._remove_aux_file)
 
-        # Setting attributes in write mode raises exception in the _flush
-        # method
+        # Setting attributes in write mode raises exception in the _flush method
         with self.assertRaises(GDALException):
             setattr(band, "nodata_value", 10)
 

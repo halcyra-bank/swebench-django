@@ -1,137 +1,16 @@
 import datetime
-import unittest
 
-from django import template
 from django.contrib.admin import ModelAdmin
-from django.contrib.admin.templatetags.admin_filters import truncated_unordered_list
 from django.contrib.admin.templatetags.admin_list import date_hierarchy
 from django.contrib.admin.templatetags.admin_modify import submit_row
-from django.contrib.admin.templatetags.base import InclusionAdminNode
-from django.contrib.auth import get_permission_codename
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import User
-from django.template.base import Token, TokenType
-from django.test import RequestFactory, SimpleTestCase, TestCase
+from django.test import RequestFactory, TestCase
 from django.urls import reverse
-from django.utils.version import PY314
 
 from .admin import ArticleAdmin, site
 from .models import Article, Question
-from .tests import AdminViewBasicTestCase, get_perm
-
-
-class TruncatedUnorderedListTests(SimpleTestCase):
-    def test_no_max_items(self):
-        result = truncated_unordered_list(["item 1", "item 2"], None)
-        self.assertEqual(result, ("\t<li>item 1</li>\n" "\t<li>item 2</li>"))
-        self.assertNotIn("more object", result)
-
-    def test_max_items_zero(self):
-        result = truncated_unordered_list(["a", "b", "c"], 0)
-        self.assertEqual(result, "")
-        self.assertNotIn("more object", result)
-
-    def test_flat_list_truncated(self):
-        self.assertEqual(
-            truncated_unordered_list(["a", "b", "c", "d", "e"], 3),
-            (
-                "\t<li>a</li>\n"
-                "\t<li>b</li>\n"
-                "\t<li>c</li>\n"
-                "\t<li>…and 2 more objects.</li>"
-            ),
-        )
-
-    def test_nested_two_levels_truncated(self):
-        self.assertEqual(
-            truncated_unordered_list(["a", ["a1", "a2"], "b", "c", "d", "e"], 3),
-            (
-                "\t<li>a\n"
-                "\t<ul>\n"
-                "\t\t<li>a1</li>\n"
-                "\t\t<li>a2</li>\n"
-                "\t</ul>\n"
-                "\t</li>\n"
-                "\t<li>…and 4 more objects.</li>"
-            ),
-        )
-
-    def test_nested_and_top_level_truncated(self):
-        self.assertEqual(
-            truncated_unordered_list(
-                ["a", ["n1", "n2", "n3", "n4", "n5"], "b", "c", "d", "e"],
-                3,
-            ),
-            (
-                "\t<li>a\n"
-                "\t<ul>\n"
-                "\t\t<li>n1</li>\n"
-                "\t\t<li>n2</li>\n"
-                "\t</ul>\n"
-                "\t</li>\n"
-                "\t<li>…and 7 more objects.</li>"
-            ),
-        )
-
-    def test_nested_three_levels_truncated(self):
-        self.assertEqual(
-            truncated_unordered_list(["a", ["a1", ["a1x"]], "b", "c", "d", "e"], 3),
-            (
-                "\t<li>a\n"
-                "\t<ul>\n"
-                "\t\t<li>a1\n"
-                "\t\t<ul>\n"
-                "\t\t\t<li>a1x</li>\n"
-                "\t\t</ul>\n"
-                "\t\t</li>\n"
-                "\t</ul>\n"
-                "\t</li>\n"
-                "\t<li>…and 4 more objects.</li>"
-            ),
-        )
-
-    def test_max_items_equal_to_length(self):
-        self.assertEqual(
-            truncated_unordered_list(["a", "b", "c"], 3),
-            ("\t<li>a</li>\n" "\t<li>b</li>\n" "\t<li>c</li>"),
-        )
-
-    def test_max_items_greater_than_length(self):
-        self.assertEqual(
-            truncated_unordered_list(["a", "b"], 10),
-            ("\t<li>a</li>\n" "\t<li>b</li>"),
-        )
-
-    def test_truncated_single_remaining(self):
-        self.assertEqual(
-            truncated_unordered_list(["a", "b", "c"], 2),
-            ("\t<li>a</li>\n" "\t<li>b</li>\n" "\t<li>…and 1 more object.</li>"),
-        )
-
-    def test_autoescape(self):
-        self.assertEqual(
-            truncated_unordered_list(["<a>item</a>", "safe"], 1),
-            ("\t<li>&lt;a&gt;item&lt;/a&gt;</li>\n" "\t<li>…and 1 more object.</li>"),
-        )
-
-    def test_autoescape_off(self):
-        self.assertEqual(
-            truncated_unordered_list(["<a>item</a>", "safe"], 1, autoescape=False),
-            ("\t<li><a>item</a></li>\n" "\t<li>…and 1 more object.</li>"),
-        )
-
-    def test_empty_list(self):
-        self.assertEqual(truncated_unordered_list([], 5), "")
-
-    def test_template_rendering(self):
-        t = template.Template(
-            "{% load admin_filters %}{{ items|truncated_unordered_list:2 }}"
-        )
-        result = t.render(template.Context({"items": ["a", "b", "c"]}))
-        self.assertIn("<li>a</li>", result)
-        self.assertIn("<li>b</li>", result)
-        self.assertIn("<li>…and 1 more object.</li>", result)
-        self.assertNotIn("<li>c</li>", result)
+from .tests import AdminViewBasicTestCase
 
 
 class AdminTemplateTagsTest(AdminViewBasicTestCase):
@@ -153,38 +32,6 @@ class AdminTemplateTagsTest(AdminViewBasicTestCase):
         template_context = submit_row(response.context_data)
         self.assertIs(template_context["extra"], True)
         self.assertIs(template_context["show_save"], True)
-
-    def test_submit_row_save_as_new_add_permission_required(self):
-        change_user = User.objects.create_user(
-            username="change_user", password="secret", is_staff=True
-        )
-        change_user.user_permissions.add(
-            get_perm(User, get_permission_codename("change", User._meta)),
-        )
-        request = self.request_factory.get(
-            reverse("admin:auth_user_change", args=[self.superuser.pk])
-        )
-        request.user = change_user
-        admin = UserAdmin(User, site)
-        admin.save_as = True
-        response = admin.change_view(request, str(self.superuser.pk))
-        template_context = submit_row(response.context_data)
-        self.assertIs(template_context["show_save_as_new"], False)
-
-        add_user = User.objects.create_user(
-            username="add_user", password="secret", is_staff=True
-        )
-        add_user.user_permissions.add(
-            get_perm(User, get_permission_codename("add", User._meta)),
-            get_perm(User, get_permission_codename("change", User._meta)),
-        )
-        request = self.request_factory.get(
-            reverse("admin:auth_user_change", args=[self.superuser.pk])
-        )
-        request.user = add_user
-        response = admin.change_view(request, str(self.superuser.pk))
-        template_context = submit_row(response.context_data)
-        self.assertIs(template_context["show_save_as_new"], True)
 
     def test_override_show_save_and_add_another(self):
         request = self.request_factory.get(
@@ -250,23 +97,6 @@ class AdminTemplateTagsTest(AdminViewBasicTestCase):
         self.assertContains(response, "override-date_hierarchy")
         self.assertContains(response, "override-pagination")
         self.assertContains(response, "override-search_form")
-
-    @unittest.skipUnless(PY314, "Deferred annotations are Python 3.14+ only")
-    def test_inclusion_admin_node_deferred_annotation(self):
-        def action(arg: SomeType = None):  # NOQA: F821
-            pass
-
-        # This used to raise TypeError via the underlying call to
-        # inspect.getfullargspec(), which is not ready for deferred
-        # evaluation of annotations.
-        InclusionAdminNode(
-            "test",
-            parser=object(),
-            token=Token(token_type=TokenType.TEXT, contents="a"),
-            func=action,
-            template_name="test.html",
-            takes_context=False,
-        )
 
 
 class DateHierarchyTests(TestCase):

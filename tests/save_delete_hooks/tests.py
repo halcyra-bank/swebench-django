@@ -16,7 +16,7 @@ class SaveDeleteHookTests(TestCase):
             ],
         )
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Person.objects.all(),
             [
                 "John Smith",
@@ -34,4 +34,4 @@ class SaveDeleteHookTests(TestCase):
                 "After deletion",
             ],
         )
-        self.assertQuerySetEqual(Person.objects.all(), [])
+        self.assertQuerysetEqual(Person.objects.all(), [])

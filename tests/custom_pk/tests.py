@@ -25,18 +25,44 @@ class BasicCustomPKTests(TestCase):
         """
         Both pk and custom attribute_name can be used in filter and friends
         """
-        self.assertSequenceEqual(Employee.objects.filter(pk=123), [self.dan])
-        self.assertSequenceEqual(Employee.objects.filter(employee_code=123), [self.dan])
-        self.assertSequenceEqual(
-            Employee.objects.filter(pk__in=[123, 456]),
-            [self.fran, self.dan],
+        self.assertQuerysetEqual(
+            Employee.objects.filter(pk=123),
+            [
+                "Dan Jones",
+            ],
+            str,
         )
-        self.assertSequenceEqual(Employee.objects.all(), [self.fran, self.dan])
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
+            Employee.objects.filter(employee_code=123),
+            [
+                "Dan Jones",
+            ],
+            str,
+        )
+
+        self.assertQuerysetEqual(
+            Employee.objects.filter(pk__in=[123, 456]),
+            [
+                "Fran Bones",
+                "Dan Jones",
+            ],
+            str,
+        )
+
+        self.assertQuerysetEqual(
+            Employee.objects.all(),
+            [
+                "Fran Bones",
+                "Dan Jones",
+            ],
+            str,
+        )
+
+        self.assertQuerysetEqual(
             Business.objects.filter(name="Sears"), ["Sears"], lambda b: b.name
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Business.objects.filter(pk="Sears"),
             [
                 "Sears",
@@ -48,11 +74,15 @@ class BasicCustomPKTests(TestCase):
         """
         Custom pk doesn't affect related_name based lookups
         """
-        self.assertSequenceEqual(
+        self.assertQuerysetEqual(
             self.business.employees.all(),
-            [self.fran, self.dan],
+            [
+                "Fran Bones",
+                "Dan Jones",
+            ],
+            str,
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             self.fran.business_set.all(),
             [
                 "Sears",
@@ -64,23 +94,31 @@ class BasicCustomPKTests(TestCase):
         """
         Queries across tables, involving primary key
         """
-        self.assertSequenceEqual(
+        self.assertQuerysetEqual(
             Employee.objects.filter(business__name="Sears"),
-            [self.fran, self.dan],
+            [
+                "Fran Bones",
+                "Dan Jones",
+            ],
+            str,
         )
-        self.assertSequenceEqual(
+        self.assertQuerysetEqual(
             Employee.objects.filter(business__pk="Sears"),
-            [self.fran, self.dan],
+            [
+                "Fran Bones",
+                "Dan Jones",
+            ],
+            str,
         )
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Business.objects.filter(employees__employee_code=123),
             [
                 "Sears",
             ],
             lambda b: b.name,
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Business.objects.filter(employees__pk=123),
             [
                 "Sears",
@@ -88,7 +126,7 @@ class BasicCustomPKTests(TestCase):
             lambda b: b.name,
         )
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Business.objects.filter(employees__first_name__startswith="Fran"),
             [
                 "Sears",
@@ -148,9 +186,13 @@ class BasicCustomPKTests(TestCase):
         fran.last_name = "Jones"
         fran.save()
 
-        self.assertSequenceEqual(
+        self.assertQuerysetEqual(
             Employee.objects.filter(last_name="Jones"),
-            [self.dan, fran],
+            [
+                "Dan Jones",
+                "Fran Jones",
+            ],
+            str,
         )
 
 
@@ -195,7 +237,7 @@ class CustomPKTests(TestCase):
         self.assertEqual(f.bar, new_bar)
 
         f = Foo.objects.get(bar=new_bar)
-        self.assertEqual(f, new_foo)
+        self.assertEqual(f, new_foo),
         self.assertEqual(f.bar, new_bar)
 
     # SQLite lets objects be saved with an empty primary key, even though an

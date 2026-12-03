@@ -1,4 +1,3 @@
-import os
 import unittest
 from io import StringIO
 from unittest import mock
@@ -42,10 +41,6 @@ class DatabaseCreationTests(TestCase):
         )
 
     @mock.patch.object(DatabaseCreation, "_test_user_create", return_value=False)
-    @unittest.skipIf(
-        os.environ.get("TESTPILOT_USERNAME") is not None,
-        "Not possible with Oracle Test Pilot",
-    )
     def test_create_test_db(self, *mocked_objects):
         creation = DatabaseCreation(connection)
         # Simulate test database creation raising "tablespace already exists"
@@ -67,10 +62,6 @@ class DatabaseCreationTests(TestCase):
                 creation._create_test_db(verbosity=0, keepdb=True)
 
     @mock.patch.object(DatabaseCreation, "_test_database_create", return_value=False)
-    @unittest.skipIf(
-        os.environ.get("TESTPILOT_USERNAME") is not None,
-        "Not possible with Oracle Test Pilot",
-    )
     def test_create_test_user(self, *mocked_objects):
         creation = DatabaseCreation(connection)
         with mock.patch.object(

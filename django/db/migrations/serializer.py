@@ -10,25 +10,14 @@ import pathlib
 import re
 import types
 import uuid
-import zoneinfo
 
 from django.conf import SettingsReference
 from django.db import models
 from django.db.migrations.operations.base import Operation
 from django.db.migrations.utils import COMPILED_REGEX_TYPE, RegexObject
-from django.db.models.deletion import DatabaseOnDelete
 from django.utils.functional import LazyObject, Promise
-from django.utils.module_loading import qualname
-from django.utils.version import PY315, get_docs_version
-
-FUNCTION_TYPES = (types.FunctionType, types.BuiltinFunctionType, types.MethodType)
-
-if isinstance(functools._lru_cache_wrapper, type):
-    # When using CPython's _functools C module, LRU cache function decorators
-    # present as a class and not a function, so add that class to the list of
-    # function types. In the pure Python implementation and PyPy they present
-    # as normal functions which are already handled.
-    FUNCTION_TYPES += (functools._lru_cache_wrapper,)
+from django.utils.timezone import utc
+from django.utils.version import get_docs_version
 
 
 class BaseSerializer:
@@ -58,11 +47,6 @@ class BaseSequenceSerializer(BaseSerializer):
         return value % (", ".join(strings)), imports
 
 
-class BaseUnorderedSequenceSerializer(BaseSequenceSerializer):
-    def __init__(self, value):
-        super().__init__(sorted(value, key=repr))
-
-
 class BaseSimpleSerializer(BaseSerializer):
     def serialize(self):
         return repr(self.value), set()
@@ -71,12 +55,6 @@ class BaseSimpleSerializer(BaseSerializer):
 class ChoicesSerializer(BaseSerializer):
     def serialize(self):
         return serializer_factory(self.value.value).serialize()
-
-
-class DatabaseOnDeleteSerializer(BaseSerializer):
-    def serialize(self):
-        path = self.value.__class__.__module__
-        return f"{path}.{self.value.__name__}", {f"import {path}"}
 
 
 class DateTimeSerializer(BaseSerializer):
@@ -90,10 +68,12 @@ class DatetimeDatetimeSerializer(BaseSerializer):
     """For datetime.datetime."""
 
     def serialize(self):
-        if self.value.tzinfo is not None and self.value.tzinfo != datetime.UTC:
-            self.value = self.value.astimezone(datetime.UTC)
+        if self.value.tzinfo is not None and self.value.tzinfo != utc:
+            self.value = self.value.astimezone(utc)
         imports = ["import datetime"]
-        return repr(self.value), set(imports)
+        if self.value.tzinfo is not None:
+            imports.append("from django.utils.timezone import utc")
+        return repr(self.value).replace("datetime.timezone.utc", "utc"), set(imports)
 
 
 class DecimalSerializer(BaseSerializer):
@@ -101,29 +81,19 @@ class DecimalSerializer(BaseSerializer):
         return repr(self.value), {"from decimal import Decimal"}
 
 
-class DeconstructibleSerializer(BaseSerializer):
+class DeconstructableSerializer(BaseSerializer):
     @staticmethod
     def serialize_deconstructed(path, args, kwargs):
-        name, imports = DeconstructibleSerializer._serialize_path(path)
+        name, imports = DeconstructableSerializer._serialize_path(path)
         strings = []
         for arg in args:
             arg_string, arg_imports = serializer_factory(arg).serialize()
             strings.append(arg_string)
             imports.update(arg_imports)
-        non_ident_kwargs = {}
         for kw, arg in sorted(kwargs.items()):
-            if kw.isidentifier():
-                arg_string, arg_imports = serializer_factory(arg).serialize()
-                imports.update(arg_imports)
-                strings.append("%s=%s" % (kw, arg_string))
-            else:
-                non_ident_kwargs[kw] = arg
-        if non_ident_kwargs:
-            # Serialize non-identifier keyword arguments as a dict.
-            kw_string, kw_imports = serializer_factory(non_ident_kwargs).serialize()
-            strings.append(f"**{kw_string}")
-            imports.update(kw_imports)
-
+            arg_string, arg_imports = serializer_factory(arg).serialize()
+            imports.update(arg_imports)
+            strings.append("%s=%s" % (kw, arg_string))
         return "%s(%s)" % (name, ", ".join(strings)), imports
 
     @staticmethod
@@ -154,27 +124,12 @@ class DictionarySerializer(BaseSerializer):
         return "{%s}" % (", ".join("%s: %s" % (k, v) for k, v in strings)), imports
 
 
-class FrozenDictionarySerializer(DictionarySerializer):
-    def serialize(self):
-        value, imports = super().serialize()
-        return f"frozendict({value})", imports
-
-
 class EnumSerializer(BaseSerializer):
     def serialize(self):
         enum_class = self.value.__class__
         module = enum_class.__module__
-        if issubclass(enum_class, enum.Flag):
-            members = list(self.value)
-        else:
-            members = (self.value,)
         return (
-            " | ".join(
-                [
-                    f"{module}.{enum_class.__qualname__}[{item.name!r}]"
-                    for item in members
-                ]
-            ),
+            "%s.%s[%r]" % (module, enum_class.__qualname__, self.value.name),
             {"import %s" % module},
         )
 
@@ -186,7 +141,7 @@ class FloatSerializer(BaseSimpleSerializer):
         return super().serialize()
 
 
-class FrozensetSerializer(BaseUnorderedSequenceSerializer):
+class FrozensetSerializer(BaseSequenceSerializer):
     def _format(self):
         return "frozenset([%s])"
 
@@ -198,7 +153,7 @@ class FunctionTypeSerializer(BaseSerializer):
         ):
             klass = self.value.__self__
             module = klass.__module__
-            return "%s.%s.%s" % (module, klass.__qualname__, self.value.__name__), {
+            return "%s.%s.%s" % (module, klass.__name__, self.value.__name__), {
                 "import %s" % module
             }
         # Further error checking
@@ -209,36 +164,36 @@ class FunctionTypeSerializer(BaseSerializer):
 
         module_name = self.value.__module__
 
-        try:
-            name = qualname(self.value)
-        except ValueError as e:
-            raise ValueError(
-                "Could not find function %s in %s.\n"
-                % (self.value.__name__, module_name)
-            ) from e
+        if "<" not in self.value.__qualname__:  # Qualname can include <locals>
+            return "%s.%s" % (module_name, self.value.__qualname__), {
+                "import %s" % self.value.__module__
+            }
 
-        return name, {"import %s" % module_name}
+        raise ValueError(
+            "Could not find function %s in %s.\n" % (self.value.__name__, module_name)
+        )
 
 
 class FunctoolsPartialSerializer(BaseSerializer):
     def serialize(self):
-        partial_name = self.value.__class__.__name__
-        return DeconstructibleSerializer.serialize_deconstructed(
-            f"functools.{partial_name}",
-            (self.value.func, *self.value.args),
-            self.value.keywords,
+        # Serialize functools.partial() arguments
+        func_string, func_imports = serializer_factory(self.value.func).serialize()
+        args_string, args_imports = serializer_factory(self.value.args).serialize()
+        keywords_string, keywords_imports = serializer_factory(
+            self.value.keywords
+        ).serialize()
+        # Add any imports needed by arguments
+        imports = {"import functools", *func_imports, *args_imports, *keywords_imports}
+        return (
+            "functools.%s(%s, *%s, **%s)"
+            % (
+                self.value.__class__.__name__,
+                func_string,
+                args_string,
+                keywords_string,
+            ),
+            imports,
         )
-
-
-class GenericAliasSerializer(BaseSerializer):
-    def serialize(self):
-        imports = set()
-        # Avoid iterating self.value, because it returns itself.
-        # https://github.com/python/cpython/issues/103450
-        for item in self.value.__args__:
-            _, item_imports = serializer_factory(item).serialize()
-            imports.update(item_imports)
-        return repr(self.value), imports
 
 
 class IterableSerializer(BaseSerializer):
@@ -255,13 +210,13 @@ class IterableSerializer(BaseSerializer):
         return value % (", ".join(strings)), imports
 
 
-class ModelFieldSerializer(DeconstructibleSerializer):
+class ModelFieldSerializer(DeconstructableSerializer):
     def serialize(self):
         attr_name, path, args, kwargs = self.value.deconstruct()
         return self.serialize_deconstructed(path, args, kwargs)
 
 
-class ModelManagerSerializer(DeconstructibleSerializer):
+class ModelManagerSerializer(DeconstructableSerializer):
     def serialize(self):
         as_manager, manager_path, qs_path, args, kwargs = self.value.deconstruct()
         if as_manager:
@@ -276,8 +231,7 @@ class OperationSerializer(BaseSerializer):
         from django.db.migrations.writer import OperationWriter
 
         string, imports = OperationWriter(self.value, indentation=0).serialize()
-        # Nested operation, trailing comma is handled in upper
-        # OperationWriter._write()
+        # Nested operation, trailing comma is handled in upper OperationWriter._write()
         return string.rstrip(","), imports
 
 
@@ -315,7 +269,7 @@ class SequenceSerializer(BaseSequenceSerializer):
         return "[%s]"
 
 
-class SetSerializer(BaseUnorderedSequenceSerializer):
+class SetSerializer(BaseSequenceSerializer):
     def _format(self):
         # Serialize as a set literal except when value is empty because {}
         # is an empty dict.
@@ -340,7 +294,7 @@ class TypeSerializer(BaseSerializer):
     def serialize(self):
         special_cases = [
             (models.Model, "models.Model", ["from django.db import models"]),
-            (types.NoneType, "types.NoneType", ["import types"]),
+            (type(None), "type(None)", []),
         ]
         for case, string, imports in special_cases:
             if case is self.value:
@@ -350,17 +304,14 @@ class TypeSerializer(BaseSerializer):
             if module == builtins.__name__:
                 return self.value.__name__, set()
             else:
-                return qualname(self.value), {"import %s" % module}
+                return "%s.%s" % (module, self.value.__qualname__), {
+                    "import %s" % module
+                }
 
 
 class UUIDSerializer(BaseSerializer):
     def serialize(self):
         return "uuid.%s" % repr(self.value), {"import uuid"}
-
-
-class ZoneInfoSerializer(BaseSerializer):
-    def serialize(self):
-        return repr(self.value), {"import zoneinfo"}
 
 
 class Serializer:
@@ -370,7 +321,6 @@ class Serializer:
         list: SequenceSerializer,
         set: SetSerializer,
         tuple: TupleSerializer,
-        **({frozendict: FrozenDictionarySerializer} if PY315 else {}),
         dict: DictionarySerializer,
         models.Choices: ChoicesSerializer,
         enum.Enum: EnumSerializer,
@@ -378,18 +328,19 @@ class Serializer:
         (datetime.date, datetime.timedelta, datetime.time): DateTimeSerializer,
         SettingsReference: SettingsReferenceSerializer,
         float: FloatSerializer,
-        (bool, int, types.NoneType, bytes, str, range): BaseSimpleSerializer,
+        (bool, int, type(None), bytes, str, range): BaseSimpleSerializer,
         decimal.Decimal: DecimalSerializer,
         (functools.partial, functools.partialmethod): FunctoolsPartialSerializer,
-        FUNCTION_TYPES: FunctionTypeSerializer,
-        types.GenericAlias: GenericAliasSerializer,
+        (
+            types.FunctionType,
+            types.BuiltinFunctionType,
+            types.MethodType,
+        ): FunctionTypeSerializer,
         collections.abc.Iterable: IterableSerializer,
         (COMPILED_REGEX_TYPE, RegexObject): RegexSerializer,
         uuid.UUID: UUIDSerializer,
         pathlib.PurePath: PathSerializer,
         os.PathLike: PathLikeSerializer,
-        zoneinfo.ZoneInfo: ZoneInfoSerializer,
-        DatabaseOnDelete: DatabaseOnDeleteSerializer,
     }
 
     @classmethod
@@ -423,7 +374,7 @@ def serializer_factory(value):
         return TypeSerializer(value)
     # Anything that knows how to deconstruct itself.
     if hasattr(value, "deconstruct"):
-        return DeconstructibleSerializer(value)
+        return DeconstructableSerializer(value)
     for type_, serializer_cls in Serializer._registry.items():
         if isinstance(value, type_):
             return serializer_cls(value)

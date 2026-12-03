@@ -1,5 +1,4 @@
 "File-based cache backend"
-
 import glob
 import os
 import pickle
@@ -7,12 +6,11 @@ import random
 import tempfile
 import time
 import zlib
-from hashlib import md5
 
 from django.core.cache.backends.base import DEFAULT_TIMEOUT, BaseCache
 from django.core.files import locks
 from django.core.files.move import file_move_safe
-from django.utils._os import safe_makedirs
+from django.utils.crypto import md5
 
 
 class FileBasedCache(BaseCache):
@@ -73,9 +71,7 @@ class FileBasedCache(BaseCache):
                         self._write_content(f, timeout, previous_value)
                         return True
                 finally:
-                    # Expired files are closed & unlocked by _is_expired().
-                    if not f.closed:
-                        locks.unlock(f)
+                    locks.unlock(f)
         except FileNotFoundError:
             return False
 
@@ -94,11 +90,10 @@ class FileBasedCache(BaseCache):
 
     def has_key(self, key, version=None):
         fname = self._key_to_file(key, version)
-        try:
+        if os.path.exists(fname):
             with open(fname, "rb") as f:
                 return not self._is_expired(f)
-        except FileNotFoundError:
-            return False
+        return False
 
     def _cull(self):
         """
@@ -118,8 +113,13 @@ class FileBasedCache(BaseCache):
             self._delete(fname)
 
     def _createdir(self):
-        # Apply the mode to intermediate-level directories too.
-        safe_makedirs(self._dir, mode=0o700, exist_ok=True)
+        # Set the umask because os.makedirs() doesn't apply the "mode" argument
+        # to intermediate-level directories.
+        old_umask = os.umask(0o077)
+        try:
+            os.makedirs(self._dir, 0o700, exist_ok=True)
+        finally:
+            os.umask(old_umask)
 
     def _key_to_file(self, key, version=None):
         """
@@ -165,5 +165,5 @@ class FileBasedCache(BaseCache):
         """
         return [
             os.path.join(self._dir, fname)
-            for fname in glob.glob(f"*{self.cache_suffix}", root_dir=self._dir)
+            for fname in glob.glob1(self._dir, "*%s" % self.cache_suffix)
         ]

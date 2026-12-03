@@ -5,7 +5,6 @@ import uuid
 from collections import namedtuple
 from copy import deepcopy
 from decimal import Decimal
-from typing import TYPE_CHECKING
 from unittest import mock
 
 from django.core.exceptions import FieldError
@@ -30,13 +29,11 @@ from django.db.models import (
     FloatField,
     Func,
     IntegerField,
-    JSONField,
     Max,
     Min,
     Model,
     OrderBy,
     OuterRef,
-    PositiveIntegerField,
     Q,
     StdDev,
     Subquery,
@@ -49,26 +46,20 @@ from django.db.models import (
 )
 from django.db.models.expressions import (
     Col,
-    ColPairs,
     Combinable,
     CombinedExpression,
-    NegatedExpression,
-    OutputFieldIsNoneError,
     RawSQL,
     Ref,
 )
 from django.db.models.functions import (
     Coalesce,
     Concat,
-    ExtractDay,
     Left,
     Length,
     Lower,
     Substr,
-    TruncDate,
     Upper,
 )
-from django.db.models.lookups import Exact
 from django.db.models.sql import constants
 from django.db.models.sql.datastructures import Join
 from django.test import SimpleTestCase, TestCase, skipUnlessDBFeature
@@ -79,7 +70,6 @@ from django.test.utils import (
     register_lookup,
 )
 from django.utils.functional import SimpleLazyObject
-from django.utils.version import PY314
 
 from .models import (
     UUID,
@@ -87,18 +77,13 @@ from .models import (
     Company,
     Employee,
     Experiment,
-    JSONFieldModel,
     Manager,
     Number,
     RemoteEmployee,
     Result,
     SimulationRun,
-    Text,
     Time,
 )
-
-if TYPE_CHECKING:
-    type AnnotatedKwarg = str
 
 
 class BasicExpressionsTests(TestCase):
@@ -142,16 +127,6 @@ class BasicExpressionsTests(TestCase):
             )
         )
         self.assertEqual(companies["result"], 2395)
-
-    def test_decimal_division_literal_value(self):
-        """
-        Division with a literal Decimal value preserves precision.
-        """
-        num = Number.objects.create(integer=2)
-        obj = Number.objects.annotate(
-            val=F("integer") / Value(Decimal("3.0"), output_field=DecimalField())
-        ).get(pk=num.pk)
-        self.assertAlmostEqual(obj.val, Decimal("0.6667"), places=4)
 
     def test_annotate_values_filter(self):
         companies = (
@@ -228,104 +203,6 @@ class BasicExpressionsTests(TestCase):
             ],
         )
 
-    def _test_slicing_of_f_expressions(self, model):
-        tests = [
-            (F("name")[:], "Example Inc."),
-            (F("name")[:7], "Example"),
-            (F("name")[:6][:5], "Examp"),  # Nested slicing.
-            (F("name")[0], "E"),
-            (F("name")[13], ""),
-            (F("name")[8:], "Inc."),
-            (F("name")[0:15], "Example Inc."),
-            (F("name")[2:7], "ample"),
-            (F("name")[1:][:3], "xam"),
-            (F("name")[2:2], ""),
-        ]
-        for expression, expected in tests:
-            with self.subTest(expression=expression, expected=expected):
-                obj = model.objects.get(name="Example Inc.")
-                try:
-                    obj.name = expression
-                    obj.save(update_fields=["name"])
-                    obj.refresh_from_db()
-                    self.assertEqual(obj.name, expected)
-                finally:
-                    obj.name = "Example Inc."
-                    obj.save(update_fields=["name"])
-
-    def test_slicing_of_f_expressions_charfield(self):
-        self._test_slicing_of_f_expressions(Company)
-
-    def test_slicing_of_f_expressions_textfield(self):
-        Text.objects.bulk_create(
-            [Text(name=company.name) for company in Company.objects.all()]
-        )
-        self._test_slicing_of_f_expressions(Text)
-
-    def test_slicing_of_f_expressions_with_annotate(self):
-        qs = Company.objects.annotate(
-            first_three=F("name")[:3],
-            after_three=F("name")[3:],
-            random_four=F("name")[2:5],
-            first_letter_slice=F("name")[:1],
-            first_letter_index=F("name")[0],
-        )
-        tests = [
-            ("first_three", ["Exa", "Foo", "Tes"]),
-            ("after_three", ["mple Inc.", "bar Ltd.", "t GmbH"]),
-            ("random_four", ["amp", "oba", "st "]),
-            ("first_letter_slice", ["E", "F", "T"]),
-            ("first_letter_index", ["E", "F", "T"]),
-        ]
-        for annotation, expected in tests:
-            with self.subTest(annotation):
-                self.assertCountEqual(qs.values_list(annotation, flat=True), expected)
-
-    def test_slicing_of_f_expression_with_annotated_expression(self):
-        qs = Company.objects.annotate(
-            new_name=Case(
-                When(based_in_eu=True, then=Concat(Value("EU:"), F("name"))),
-                default=F("name"),
-            ),
-            first_two=F("new_name")[:3],
-        )
-        self.assertCountEqual(
-            qs.values_list("first_two", flat=True),
-            ["Exa", "EU:", "Tes"],
-        )
-
-    def test_slicing_of_f_expressions_with_negative_index(self):
-        msg = "Negative indexing is not supported."
-        indexes = [slice(0, -4), slice(-4, 0), slice(-4), -5]
-        for i in indexes:
-            with self.subTest(i=i), self.assertRaisesMessage(ValueError, msg):
-                F("name")[i]
-
-    def test_slicing_of_f_expressions_with_slice_stop_less_than_slice_start(self):
-        msg = "Slice stop must be greater than slice start."
-        with self.assertRaisesMessage(ValueError, msg):
-            F("name")[4:2]
-
-    def test_slicing_of_f_expressions_with_invalid_type(self):
-        msg = "Argument to slice must be either int or slice instance."
-        with self.assertRaisesMessage(TypeError, msg):
-            F("name")["error"]
-
-    def test_slicing_of_f_expressions_with_step(self):
-        msg = "Step argument is not supported."
-        with self.assertRaisesMessage(ValueError, msg):
-            F("name")[::4]
-
-    def test_slicing_of_f_unsupported_field(self):
-        msg = "This field does not support slicing."
-        with self.assertRaisesMessage(NotSupportedError, msg):
-            Company.objects.update(num_chairs=F("num_chairs")[:4])
-
-    def test_slicing_of_outerref(self):
-        inner = Company.objects.filter(name__startswith=OuterRef("ceo__firstname")[0])
-        outer = Company.objects.filter(Exists(inner)).values_list("name", flat=True)
-        self.assertSequenceEqual(outer, ["Foobar Ltd."])
-
     def test_arithmetic(self):
         # We can perform arithmetic operations in expressions
         # Make sure we have 2 spare chairs
@@ -370,7 +247,7 @@ class BasicExpressionsTests(TestCase):
     def test_update_with_fk(self):
         # ForeignKey can become updated with the value of another ForeignKey.
         self.assertEqual(Company.objects.update(point_of_contact=F("ceo")), 3)
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Company.objects.all(),
             ["Joe Smith", "Frank Meyer", "Max Mustermann"],
             lambda c: str(c.point_of_contact),
@@ -381,24 +258,9 @@ class BasicExpressionsTests(TestCase):
         Number.objects.create(integer=1, float=1.0)
         Number.objects.create(integer=2)
         Number.objects.filter(float__isnull=False).update(float=Value(None))
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Number.objects.all(), [None, None], lambda n: n.float, ordered=False
         )
-
-    @skipUnlessDBFeature("supports_json_field")
-    def test_update_jsonfield_case_when_key_is_null(self):
-        obj = JSONFieldModel.objects.create(data={"key": None})
-        updated = JSONFieldModel.objects.update(
-            data=Case(
-                When(
-                    data__key=Value(None, JSONField()),
-                    then=Value({"key": "something"}, JSONField()),
-                ),
-            )
-        )
-        self.assertEqual(updated, 1)
-        obj.refresh_from_db()
-        self.assertEqual(obj.data, {"key": "something"})
 
     def test_filter_with_join(self):
         # F Expressions can also span joins
@@ -409,7 +271,7 @@ class BasicExpressionsTests(TestCase):
         )
         c.save()
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Company.objects.filter(ceo__firstname=F("point_of_contact__firstname")),
             ["Foobar Ltd.", "Test GmbH"],
             lambda c: c.name,
@@ -436,11 +298,8 @@ class BasicExpressionsTests(TestCase):
         # F expressions can be used to update attributes on single objects
         self.gmbh.num_employees = F("num_employees") + 4
         self.gmbh.save()
-        expected_num_queries = (
-            0 if connection.features.can_return_rows_from_update else 1
-        )
-        with self.assertNumQueries(expected_num_queries):
-            self.assertEqual(self.gmbh.num_employees, 36)
+        self.gmbh.refresh_from_db()
+        self.assertEqual(self.gmbh.num_employees, 36)
 
     def test_new_object_save(self):
         # We should be able to use Funcs when inserting new data
@@ -531,7 +390,7 @@ class BasicExpressionsTests(TestCase):
         Employee.objects.create(firstname="John", lastname="Doe")
         e2 = Employee.objects.create(firstname="Jack", lastname="Jackson")
         e3 = Employee.objects.create(firstname="Jack", lastname="jackson")
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             Employee.objects.filter(lastname__startswith=F("firstname")),
             [e2, e3] if connection.features.has_case_insensitive_like else [e2],
         )
@@ -676,7 +535,7 @@ class BasicExpressionsTests(TestCase):
 
         results = list(qs)
         # Could use Coalesce(subq, Value('')) instead except for the bug in
-        # oracledb mentioned in #23843.
+        # cx_Oracle mentioned in #23843.
         bob = results[0]
         if (
             bob["largest_company"] == ""
@@ -764,27 +623,9 @@ class BasicExpressionsTests(TestCase):
         subquery_test = Company.objects.filter(pk__in=Subquery(small_companies))
         self.assertCountEqual(subquery_test, [self.foobar_ltd, self.gmbh])
         subquery_test2 = Company.objects.filter(
-            pk=Subquery(small_companies.filter(num_employees=3)[:1])
+            pk=Subquery(small_companies.filter(num_employees=3))
         )
         self.assertCountEqual(subquery_test2, [self.foobar_ltd])
-
-    def test_lookups_subquery(self):
-        smallest_company = Company.objects.order_by("num_employees").values("name")[:1]
-        for lookup in CharField.get_lookups():
-            if lookup == "isnull":
-                continue  # not allowed, rhs must be a literal boolean.
-            if (
-                lookup == "in"
-                and not connection.features.allow_sliced_subqueries_with_in
-            ):
-                continue
-            if lookup == "range":
-                rhs = (Subquery(smallest_company), Subquery(smallest_company))
-            else:
-                rhs = Subquery(smallest_company)
-            with self.subTest(lookup=lookup):
-                qs = Company.objects.filter(**{f"name__{lookup}": rhs})
-                self.assertGreater(len(qs), 0)
 
     def test_uuid_pk_subquery(self):
         u = UUIDPK.objects.create()
@@ -814,7 +655,7 @@ class BasicExpressionsTests(TestCase):
             ),
         )
         self.assertSequenceEqual(
-            qs.order_by("pk").values_list("ceo_company", flat=True),
+            qs.values_list("ceo_company", flat=True),
             [self.example_inc.pk, self.foobar_ltd.pk, self.gmbh.pk],
         )
 
@@ -933,24 +774,6 @@ class BasicExpressionsTests(TestCase):
         # contain nested aggregates.
         self.assertNotIn("GROUP BY", sql)
 
-    def test_object_create_with_f_expression_in_subquery(self):
-        Company.objects.create(
-            name="Big company", num_employees=100000, num_chairs=1, ceo=self.max
-        )
-        biggest_company = Company.objects.create(
-            name="Biggest company",
-            num_chairs=1,
-            ceo=self.max,
-            num_employees=Subquery(
-                Company.objects.order_by("-num_employees")
-                .annotate(max_num_employees=Max("num_employees"))
-                .annotate(new_num_employees=F("max_num_employees") + 1)
-                .values("new_num_employees")[:1]
-            ),
-        )
-        biggest_company.refresh_from_db()
-        self.assertEqual(biggest_company.num_employees, 100001)
-
     @skipUnlessDBFeature("supports_over_clause")
     def test_aggregate_rawsql_annotation(self):
         with self.assertNumQueries(1) as ctx:
@@ -1007,23 +830,10 @@ class BasicExpressionsTests(TestCase):
                 )
                 .order_by("-salary_raise")
                 .values("salary_raise")[:1],
+                output_field=IntegerField(),
             ),
         ).get(pk=self.gmbh.pk)
         self.assertEqual(gmbh_salary.max_ceo_salary_raise, 2332)
-
-    def test_annotation_with_outerref_and_output_field(self):
-        gmbh_salary = Company.objects.annotate(
-            max_ceo_salary_raise=Subquery(
-                Company.objects.annotate(
-                    salary_raise=OuterRef("num_employees") + F("num_employees"),
-                )
-                .order_by("-salary_raise")
-                .values("salary_raise")[:1],
-                output_field=DecimalField(),
-            ),
-        ).get(pk=self.gmbh.pk)
-        self.assertEqual(gmbh_salary.max_ceo_salary_raise, 2332.0)
-        self.assertIsInstance(gmbh_salary.max_ceo_salary_raise, Decimal)
 
     def test_annotation_with_nested_outerref(self):
         self.gmbh.point_of_contact = Employee.objects.get(lastname="Meyer")
@@ -1040,36 +850,6 @@ class BasicExpressionsTests(TestCase):
             ),
         ).filter(ceo_company__isnull=False)
         self.assertEqual(qs.get().ceo_company, "Test GmbH")
-
-    def test_annotation_with_deeply_nested_outerref(self):
-        bob = Employee.objects.create(firstname="Bob", based_in_eu=True)
-        self.max.manager = Manager.objects.create(name="Rock", secretary=bob)
-        self.max.save()
-        qs = Employee.objects.filter(
-            Exists(
-                Manager.objects.filter(
-                    Exists(
-                        Employee.objects.filter(
-                            pk=OuterRef("secretary__pk"),
-                        )
-                        .annotate(
-                            secretary_based_in_eu=OuterRef(OuterRef("based_in_eu"))
-                        )
-                        .filter(
-                            Exists(
-                                Company.objects.filter(
-                                    # Inner OuterRef refers to an outer
-                                    # OuterRef (not ResolvedOuterRef).
-                                    based_in_eu=OuterRef("secretary_based_in_eu")
-                                )
-                            )
-                        )
-                    ),
-                    secretary__pk=OuterRef("pk"),
-                )
-            )
-        )
-        self.assertEqual(qs.get(), bob)
 
     def test_pickle_expression(self):
         expr = Value(1)
@@ -1226,7 +1006,7 @@ class IterableLookupInnerExpressionsTests(TestCase):
             [self.c5040, self.c5050, self.c5060],
         )
 
-    def test_expressions_range_lookups_join_choice(self):
+    def test_expressions_in_lookups_join_choice(self):
         midpoint = datetime.time(13, 0)
         t1 = Time.objects.create(time=datetime.time(12, 0))
         t2 = Time.objects.create(time=datetime.time(14, 0))
@@ -1246,7 +1026,7 @@ class IterableLookupInnerExpressionsTests(TestCase):
         queryset = SimulationRun.objects.exclude(
             midpoint__range=[F("start__time"), F("end__time")]
         )
-        self.assertQuerySetEqual(queryset, [], ordered=False)
+        self.assertQuerysetEqual(queryset, [], ordered=False)
         for alias in queryset.query.alias_map.values():
             if isinstance(alias, Join):
                 self.assertEqual(alias.join_type, constants.LOUTER)
@@ -1298,9 +1078,9 @@ class IterableLookupInnerExpressionsTests(TestCase):
         the test simple.
         """
         queryset = Company.objects.filter(name__in=[F("num_chairs") + "1)) OR ((1==1"])
-        self.assertQuerySetEqual(queryset, [], ordered=False)
+        self.assertQuerysetEqual(queryset, [], ordered=False)
 
-    def test_range_lookup_allows_F_expressions_and_expressions_for_dates(self):
+    def test_in_lookup_allows_F_expressions_and_expressions_for_datetimes(self):
         start = datetime.datetime(2016, 2, 3, 15, 0, 0)
         end = datetime.datetime(2016, 2, 5, 15, 0, 0)
         experiment_1 = Experiment.objects.create(
@@ -1331,36 +1111,9 @@ class IterableLookupInnerExpressionsTests(TestCase):
             experiment=experiment_2,
             result_time=datetime.datetime(2016, 1, 8, 5, 0, 0),
         )
-        tests = [
-            # Datetimes.
-            ([F("experiment__start"), F("experiment__end")], "result_time__range"),
-            # Dates.
-            (
-                [F("experiment__start__date"), F("experiment__end__date")],
-                "result_time__date__range",
-            ),
-        ]
-        for within_experiment_time, lookup in tests:
-            with self.subTest(lookup=lookup):
-                queryset = Result.objects.filter(**{lookup: within_experiment_time})
-                self.assertSequenceEqual(queryset, [r1])
-
-    def test_relabeled_clone_rhs(self):
-        Number.objects.bulk_create([Number(integer=1), Number(integer=2)])
-        self.assertIs(
-            Number.objects.filter(
-                # Ensure iterable of expressions are properly re-labelled on
-                # subquery pushdown. If the inner query __range right-hand-side
-                # members are not relabelled they will point at the outer query
-                # alias and this test will fail.
-                Exists(
-                    Number.objects.exclude(pk=OuterRef("pk")).filter(
-                        integer__range=(F("integer"), F("integer"))
-                    )
-                )
-            ).exists(),
-            True,
-        )
+        within_experiment_time = [F("experiment__start"), F("experiment__end")]
+        queryset = Result.objects.filter(result_time__range=within_experiment_time)
+        self.assertSequenceEqual(queryset, [r1])
 
 
 class FTests(SimpleTestCase):
@@ -1394,43 +1147,6 @@ class FTests(SimpleTestCase):
         self.assertNotEqual(f, value)
         self.assertNotEqual(value, f)
 
-    def test_contains(self):
-        msg = "argument of type 'F' is not iterable"
-        with self.assertRaisesMessage(TypeError, msg):
-            "" in F("name")
-
-    def test_replace_expressions_transform(self):
-        replacements = {F("timestamp"): Value(None)}
-        transform_ref = F("timestamp__date")
-        self.assertIs(transform_ref.replace_expressions(replacements), transform_ref)
-        invalid_transform_ref = F("timestamp__invalid")
-        self.assertIs(
-            invalid_transform_ref.replace_expressions(replacements),
-            invalid_transform_ref,
-        )
-        replacements = {F("timestamp"): Value(datetime.datetime(2025, 3, 1, 14, 10))}
-        self.assertEqual(
-            F("timestamp__date").replace_expressions(replacements),
-            TruncDate(Value(datetime.datetime(2025, 3, 1, 14, 10))),
-        )
-        self.assertEqual(
-            F("timestamp__date__day").replace_expressions(replacements),
-            ExtractDay(TruncDate(Value(datetime.datetime(2025, 3, 1, 14, 10)))),
-        )
-        invalid_nested_transform_ref = F("timestamp__date__invalid")
-        self.assertIs(
-            invalid_nested_transform_ref.replace_expressions(replacements),
-            invalid_nested_transform_ref,
-        )
-        # `replacements` is not unnecessarily looked up a second time for
-        # transform-less field references as it's the case the vast majority of
-        # the time.
-        mock_replacements = mock.Mock()
-        mock_replacements.get.return_value = None
-        field_ref = F("name")
-        self.assertIs(field_ref.replace_expressions(mock_replacements), field_ref)
-        mock_replacements.get.assert_called_once_with(field_ref)
-
 
 class ExpressionsTests(TestCase):
     def test_F_reuse(self):
@@ -1463,20 +1179,6 @@ class ExpressionsTests(TestCase):
                 Employee(firstname="Jean-Claude", lastname="Claude%"),
                 Employee(firstname="Johnny", lastname="Joh\\n"),
                 Employee(firstname="Johnny", lastname="_ohn"),
-                # These names have regex characters that must be escaped by
-                # backends (like MongoDB) that use regex matching rather than
-                # LIKE.
-                Employee(firstname="Johnny", lastname="^Joh"),
-                Employee(firstname="Johnny", lastname="Johnny$"),
-                Employee(firstname="Johnny", lastname="Joh."),
-                Employee(firstname="Johnny", lastname="[J]ohnny"),
-                Employee(firstname="Johnny", lastname="(J)ohnny"),
-                Employee(firstname="Johnny", lastname="J*ohnny"),
-                Employee(firstname="Johnny", lastname="J+ohnny"),
-                Employee(firstname="Johnny", lastname="J?ohnny"),
-                Employee(firstname="Johnny", lastname="J{1}ohnny"),
-                Employee(firstname="Johnny", lastname="J|ohnny"),
-                Employee(firstname="Johnny", lastname="J-ohnny"),
             ]
         )
         claude = Employee.objects.create(firstname="Jean-Claude", lastname="Claude")
@@ -1548,29 +1250,6 @@ class SimpleExpressionTests(SimpleTestCase):
             Expression(TestModel._meta.get_field("other_field")),
         )
 
-        class InitCaptureExpression(Expression):
-            def __init__(self, *args, **kwargs):
-                super().__init__(*args, **kwargs)
-
-        # The identity of expressions that obscure their __init__() signature
-        # with *args and **kwargs cannot be determined when bound with
-        # different combinations or *args and **kwargs.
-        self.assertNotEqual(
-            InitCaptureExpression(IntegerField()),
-            InitCaptureExpression(output_field=IntegerField()),
-        )
-
-        # However, they should be considered equal when their bindings are
-        # equal.
-        self.assertEqual(
-            InitCaptureExpression(IntegerField()),
-            InitCaptureExpression(IntegerField()),
-        )
-        self.assertEqual(
-            InitCaptureExpression(output_field=IntegerField()),
-            InitCaptureExpression(output_field=IntegerField()),
-        )
-
     def test_hash(self):
         self.assertEqual(hash(Expression()), hash(Expression()))
         self.assertEqual(
@@ -1591,42 +1270,6 @@ class SimpleExpressionTests(SimpleTestCase):
             hash(Expression(TestModel._meta.get_field("other_field"))),
         )
 
-    def test_get_expression_for_validation_only_one_source_expression(self):
-        expression = Expression()
-        expression.constraint_validation_compatible = False
-        msg = (
-            "Expressions with constraint_validation_compatible set to False must have "
-            "only one source expression."
-        )
-        with self.assertRaisesMessage(ValueError, msg):
-            expression.get_expression_for_validation()
-
-    def test_replace_expressions_falsey(self):
-        class AssignableExpression(Expression):
-            def __init__(self, *source_expressions):
-                super().__init__()
-                self.set_source_expressions(list(source_expressions))
-
-            def get_source_expressions(self):
-                return self.source_expressions
-
-            def set_source_expressions(self, exprs):
-                self.source_expressions = exprs
-
-        expression = AssignableExpression()
-        falsey = Q()
-        expression.set_source_expressions([falsey])
-        replaced = expression.replace_expressions({"replacement": Expression()})
-        self.assertEqual(replaced.get_source_expressions(), [falsey])
-
-    @unittest.skipUnless(PY314, "Deferred annotations are Python 3.14+ only")
-    def test_expression_signature_uses_deferred_annotations(self):
-        class AnnotatedExpression(Expression):
-            def __init__(self, *args, my_kw: AnnotatedKwarg, **kwargs):
-                super().__init__(*args, **kwargs)
-
-        self.assertEqual(AnnotatedExpression(my_kw=""), AnnotatedExpression(my_kw=""))
-
 
 class ExpressionsNumericTests(TestCase):
     @classmethod
@@ -1641,7 +1284,7 @@ class ExpressionsNumericTests(TestCase):
         We can fill a value in all objects with an other value of the
         same object.
         """
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Number.objects.all(),
             [(-1, -1), (42, 42), (1337, 1337)],
             lambda n: (n.integer, round(n.float)),
@@ -1655,7 +1298,7 @@ class ExpressionsNumericTests(TestCase):
         self.assertEqual(
             Number.objects.filter(integer__gt=0).update(integer=F("integer") + 1), 2
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Number.objects.all(),
             [(-1, -1), (43, 42), (1338, 1337)],
             lambda n: (n.integer, round(n.float)),
@@ -1670,7 +1313,7 @@ class ExpressionsNumericTests(TestCase):
         self.assertEqual(
             Number.objects.filter(integer__gt=0).update(integer=F("integer") + 1), 2
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Number.objects.exclude(float=F("integer")),
             [(43, 42), (1338, 1337)],
             lambda n: (n.integer, round(n.float)),
@@ -1703,11 +1346,8 @@ class ExpressionsNumericTests(TestCase):
         n = Number.objects.create(integer=1, decimal_value=Decimal("0.5"))
         n.decimal_value = F("decimal_value") - Decimal("0.4")
         n.save()
-        expected_num_queries = (
-            0 if connection.features.can_return_rows_from_update else 1
-        )
-        with self.assertNumQueries(expected_num_queries):
-            self.assertEqual(n.decimal_value, Decimal("0.1"))
+        n.refresh_from_db()
+        self.assertEqual(n.decimal_value, Decimal("0.1"))
 
 
 class ExpressionOperatorTests(TestCase):
@@ -2084,39 +1724,6 @@ class FTimeDeltaTests(TestCase):
             ]
             self.assertEqual(test_set, self.expnames[: i + 1])
 
-    def test_datetime_and_durationfield_addition_with_filter(self):
-        test_set = Experiment.objects.filter(end=F("start") + F("estimated_time"))
-        self.assertGreater(test_set.count(), 0)
-        self.assertEqual(
-            [e.name for e in test_set],
-            [
-                e.name
-                for e in Experiment.objects.all()
-                if e.end == e.start + e.estimated_time
-            ],
-        )
-
-    def test_datetime_and_duration_field_addition_with_annotate_and_no_output_field(
-        self,
-    ):
-        test_set = Experiment.objects.annotate(
-            estimated_end=F("start") + F("estimated_time")
-        )
-        self.assertEqual(
-            [e.estimated_end for e in test_set],
-            [e.start + e.estimated_time for e in test_set],
-        )
-
-    @skipUnlessDBFeature("supports_temporal_subtraction")
-    def test_datetime_subtraction_with_annotate_and_no_output_field(self):
-        test_set = Experiment.objects.annotate(
-            calculated_duration=F("end") - F("start")
-        )
-        self.assertEqual(
-            [e.calculated_duration for e in test_set],
-            [e.end - e.start for e in test_set],
-        )
-
     def test_mixed_comparisons1(self):
         for i, delay in enumerate(self.delays):
             test_set = [
@@ -2384,7 +1991,7 @@ class FTimeDeltaTests(TestCase):
             )
             .order_by("name")
         )
-        self.assertQuerySetEqual(over_estimate, ["e3", "e4", "e5"], lambda e: e.name)
+        self.assertQuerysetEqual(over_estimate, ["e3", "e4", "e5"], lambda e: e.name)
 
     def test_duration_with_datetime_microseconds(self):
         delta = datetime.timedelta(microseconds=8999999999999999)
@@ -2401,7 +2008,7 @@ class FTimeDeltaTests(TestCase):
         more_than_4_days = Experiment.objects.filter(
             assigned__lt=F("completed") - Value(datetime.timedelta(days=4))
         )
-        self.assertQuerySetEqual(more_than_4_days, ["e3", "e4", "e5"], lambda e: e.name)
+        self.assertQuerysetEqual(more_than_4_days, ["e3", "e4", "e5"], lambda e: e.name)
 
     def test_negative_timedelta_update(self):
         # subtract 30 seconds, 30 minutes, 2 hours and 2 days
@@ -2501,28 +2108,23 @@ class ValueTests(TestCase):
         self.assertNotEqual(value, other_value)
         self.assertNotEqual(value, no_output_field)
 
+    def test_raise_empty_expressionlist(self):
+        msg = "ExpressionList requires at least one expression"
+        with self.assertRaisesMessage(ValueError, msg):
+            ExpressionList()
+
     def test_compile_unresolved(self):
         # This test might need to be revisited later on if #25425 is enforced.
         compiler = Time.objects.all().query.get_compiler(connection=connection)
         value = Value("foo")
-        self.assertEqual(value.as_sql(compiler, connection), ("%s", ("foo",)))
+        self.assertEqual(value.as_sql(compiler, connection), ("%s", ["foo"]))
         value = Value("foo", output_field=CharField())
-        self.assertEqual(value.as_sql(compiler, connection), ("%s", ("foo",)))
+        self.assertEqual(value.as_sql(compiler, connection), ("%s", ["foo"]))
 
     def test_output_field_decimalfield(self):
         Time.objects.create()
         time = Time.objects.annotate(one=Value(1, output_field=DecimalField())).first()
         self.assertEqual(time.one, 1)
-
-    def test_output_field_is_none_error(self):
-        with self.assertRaises(OutputFieldIsNoneError):
-            Employee.objects.annotate(custom_expression=Value(None)).first()
-
-    def test_output_field_or_none_property_not_cached(self):
-        expression = Value(None, output_field=None)
-        self.assertIsNone(expression._output_field_or_none)
-        expression.output_field = BooleanField()
-        self.assertIsInstance(expression._output_field_or_none, BooleanField)
 
     def test_resolve_output_field(self):
         value_types = [
@@ -2609,23 +2211,6 @@ class ExistsTests(TestCase):
         self.assertSequenceEqual(qs, [manager])
         self.assertIs(qs.get().not_exists, True)
 
-    def test_filter_by_empty_exists(self):
-        manager = Manager.objects.create()
-        qs = Manager.objects.annotate(exists=Exists(Manager.objects.none())).filter(
-            pk=manager.pk, exists=False
-        )
-        self.assertSequenceEqual(qs, [manager])
-        self.assertIs(qs.get().exists, False)
-
-    def test_annotate_by_empty_custom_exists(self):
-        class CustomExists(Exists):
-            template = Subquery.template
-
-        manager = Manager.objects.create()
-        qs = Manager.objects.annotate(exists=CustomExists(Manager.objects.none()))
-        self.assertSequenceEqual(qs, [manager])
-        self.assertIs(qs.get().exists, False)
-
 
 class FieldTransformTests(TestCase):
     @classmethod
@@ -2671,10 +2256,6 @@ class ReprTests(SimpleTestCase):
             "<When: WHEN <Q: (AND: ('age__gte', 18))> THEN Value('legal')>",
         )
         self.assertEqual(repr(Col("alias", "field")), "Col(alias, field)")
-        self.assertEqual(
-            repr(ColPairs("alias", ["t1", "t2"], ["s1", "s2"], "f")),
-            "ColPairs('alias', ['t1', 't2'], ['s1', 's2'], 'f')",
-        )
         self.assertEqual(repr(F("published")), "F(published)")
         self.assertEqual(
             repr(F("cost") + F("tax")), "<CombinedExpression: F(cost) + F(tax)>"
@@ -2686,12 +2267,6 @@ class ReprTests(SimpleTestCase):
         self.assertEqual(
             repr(Func("published", function="TO_CHAR")),
             "Func(F(published), function=TO_CHAR)",
-        )
-        self.assertEqual(
-            repr(F("published")[0:2]), "Sliced(F(published), slice(0, 2, None))"
-        )
-        self.assertEqual(
-            repr(OuterRef("name")[1:5]), "Sliced(OuterRef(name), slice(1, 5, None))"
         )
         self.assertEqual(repr(OrderBy(Value(1))), "OrderBy(Value(1), descending=False)")
         self.assertEqual(repr(RawSQL("table.col", [])), "RawSQL(table.col, [])")
@@ -2798,24 +2373,7 @@ class CombinableTests(SimpleTestCase):
 
 
 class CombinedExpressionTests(SimpleTestCase):
-    def test_resolve_output_field_positive_integer(self):
-        connectors = [
-            Combinable.ADD,
-            Combinable.MUL,
-            Combinable.DIV,
-            Combinable.MOD,
-            Combinable.POW,
-        ]
-        for connector in connectors:
-            with self.subTest(connector=connector):
-                expr = CombinedExpression(
-                    Expression(PositiveIntegerField()),
-                    connector,
-                    Expression(PositiveIntegerField()),
-                )
-                self.assertIsInstance(expr.output_field, PositiveIntegerField)
-
-    def test_resolve_output_field_number(self):
+    def test_resolve_output_field(self):
         tests = [
             (IntegerField, AutoField, IntegerField),
             (AutoField, IntegerField, IntegerField),
@@ -2824,13 +2382,7 @@ class CombinedExpressionTests(SimpleTestCase):
             (IntegerField, FloatField, FloatField),
             (FloatField, IntegerField, FloatField),
         ]
-        connectors = [
-            Combinable.ADD,
-            Combinable.SUB,
-            Combinable.MUL,
-            Combinable.DIV,
-            Combinable.MOD,
-        ]
+        connectors = [Combinable.ADD, Combinable.SUB, Combinable.MUL, Combinable.DIV]
         for lhs, rhs, combined in tests:
             for connector in connectors:
                 with self.subTest(
@@ -2843,209 +2395,19 @@ class CombinedExpressionTests(SimpleTestCase):
                     )
                     self.assertIsInstance(expr.output_field, combined)
 
-    def test_resolve_output_field_with_null(self):
-        def null():
-            return Value(None)
-
-        tests = [
-            # Numbers.
-            (AutoField, Combinable.ADD, null),
-            (DecimalField, Combinable.ADD, null),
-            (FloatField, Combinable.ADD, null),
-            (IntegerField, Combinable.ADD, null),
-            (IntegerField, Combinable.SUB, null),
-            (null, Combinable.ADD, IntegerField),
-            # Dates.
-            (DateField, Combinable.ADD, null),
-            (DateTimeField, Combinable.ADD, null),
-            (DurationField, Combinable.ADD, null),
-            (TimeField, Combinable.ADD, null),
-            (TimeField, Combinable.SUB, null),
-            (null, Combinable.ADD, DateTimeField),
-            (DateField, Combinable.SUB, null),
-        ]
-        for lhs, connector, rhs in tests:
-            msg = (
-                f"Cannot infer type of {connector!r} expression involving these types: "
-            )
-            with self.subTest(lhs=lhs, connector=connector, rhs=rhs):
-                expr = CombinedExpression(
-                    Expression(lhs()),
-                    connector,
-                    Expression(rhs()),
-                )
-                with self.assertRaisesMessage(FieldError, msg):
-                    expr.output_field
-
-    def test_resolve_output_field_numbers_with_null(self):
-        test_values = [
-            (3.14159, None, FloatField),
-            (None, 3.14159, FloatField),
-            (None, 42, IntegerField),
-            (42, None, IntegerField),
-            (None, Decimal("3.14"), DecimalField),
-            (Decimal("3.14"), None, DecimalField),
-        ]
-        connectors = [
-            Combinable.ADD,
-            Combinable.SUB,
-            Combinable.MUL,
-            Combinable.DIV,
-            Combinable.MOD,
-            Combinable.POW,
-        ]
-        for lhs, rhs, expected_output_field in test_values:
-            for connector in connectors:
-                with self.subTest(lhs=lhs, connector=connector, rhs=rhs):
-                    expr = CombinedExpression(Value(lhs), connector, Value(rhs))
-                    self.assertIsInstance(expr.output_field, expected_output_field)
-
-    def test_resolve_output_field_dates(self):
-        tests = [
-            # Add - same type.
-            (DateField, Combinable.ADD, DateField, FieldError),
-            (DateTimeField, Combinable.ADD, DateTimeField, FieldError),
-            (TimeField, Combinable.ADD, TimeField, FieldError),
-            (DurationField, Combinable.ADD, DurationField, DurationField),
-            # Add - different type.
-            (DateField, Combinable.ADD, DurationField, DateTimeField),
-            (DateTimeField, Combinable.ADD, DurationField, DateTimeField),
-            (TimeField, Combinable.ADD, DurationField, TimeField),
-            (DurationField, Combinable.ADD, DateField, DateTimeField),
-            (DurationField, Combinable.ADD, DateTimeField, DateTimeField),
-            (DurationField, Combinable.ADD, TimeField, TimeField),
-            # Subtract - same type.
-            (DateField, Combinable.SUB, DateField, DurationField),
-            (DateTimeField, Combinable.SUB, DateTimeField, DurationField),
-            (TimeField, Combinable.SUB, TimeField, DurationField),
-            (DurationField, Combinable.SUB, DurationField, DurationField),
-            # Subtract - different type.
-            (DateField, Combinable.SUB, DurationField, DateTimeField),
-            (DateTimeField, Combinable.SUB, DurationField, DateTimeField),
-            (TimeField, Combinable.SUB, DurationField, TimeField),
-            (DurationField, Combinable.SUB, DateField, FieldError),
-            (DurationField, Combinable.SUB, DateTimeField, FieldError),
-            (DurationField, Combinable.SUB, DateTimeField, FieldError),
-        ]
-        for lhs, connector, rhs, combined in tests:
-            msg = (
-                f"Cannot infer type of {connector!r} expression involving these types: "
-            )
-            with self.subTest(lhs=lhs, connector=connector, rhs=rhs, combined=combined):
-                expr = CombinedExpression(
-                    Expression(lhs()),
-                    connector,
-                    Expression(rhs()),
-                )
-                if issubclass(combined, Exception):
-                    with self.assertRaisesMessage(combined, msg):
-                        expr.output_field
-                else:
-                    self.assertIsInstance(expr.output_field, combined)
-
-    def test_mixed_char_date_with_annotate(self):
-        queryset = Experiment.objects.annotate(nonsense=F("name") + F("assigned"))
-        msg = (
-            "Cannot infer type of '+' expression involving these types: CharField, "
-            "DateField. You must set output_field."
-        )
-        with self.assertRaisesMessage(FieldError, msg):
-            list(queryset)
-
 
 class ExpressionWrapperTests(SimpleTestCase):
     def test_empty_group_by(self):
         expr = ExpressionWrapper(Value(3), output_field=IntegerField())
-        self.assertEqual(expr.get_group_by_cols(), [])
+        self.assertEqual(expr.get_group_by_cols(alias=None), [])
 
     def test_non_empty_group_by(self):
         value = Value("f")
         value.output_field = None
         expr = ExpressionWrapper(Lower(value), output_field=IntegerField())
-        group_by_cols = expr.get_group_by_cols()
+        group_by_cols = expr.get_group_by_cols(alias=None)
         self.assertEqual(group_by_cols, [expr.expression])
         self.assertEqual(group_by_cols[0].output_field, expr.output_field)
-
-
-class NegatedExpressionTests(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        ceo = Employee.objects.create(firstname="Joe", lastname="Smith", salary=10)
-        cls.eu_company = Company.objects.create(
-            name="Example Inc.",
-            num_employees=2300,
-            num_chairs=5,
-            ceo=ceo,
-            based_in_eu=True,
-        )
-        cls.non_eu_company = Company.objects.create(
-            name="Foobar Ltd.",
-            num_employees=3,
-            num_chairs=4,
-            ceo=ceo,
-            based_in_eu=False,
-        )
-
-    def test_invert(self):
-        f = F("field")
-        self.assertEqual(~f, NegatedExpression(f))
-        self.assertIsNot(~~f, f)
-        self.assertEqual(~~f, f)
-
-    def test_filter(self):
-        self.assertSequenceEqual(
-            Company.objects.filter(~F("based_in_eu")),
-            [self.non_eu_company],
-        )
-
-        qs = Company.objects.annotate(eu_required=~Value(False))
-        self.assertSequenceEqual(
-            qs.filter(based_in_eu=F("eu_required")).order_by("eu_required"),
-            [self.eu_company],
-        )
-        self.assertSequenceEqual(
-            qs.filter(based_in_eu=~~F("eu_required")),
-            [self.eu_company],
-        )
-        self.assertSequenceEqual(
-            qs.filter(based_in_eu=~F("eu_required")),
-            [self.non_eu_company],
-        )
-        self.assertSequenceEqual(qs.filter(based_in_eu=~F("based_in_eu")), [])
-
-    def test_values(self):
-        self.assertSequenceEqual(
-            Company.objects.annotate(negated=~F("based_in_eu"))
-            .values_list("name", "negated")
-            .order_by("name"),
-            [("Example Inc.", False), ("Foobar Ltd.", True)],
-        )
-
-    def test_values_null(self):
-        eu = Case(When(based_in_eu=True, then=True), output_field=BooleanField())
-        self.assertSequenceEqual(
-            Company.objects.annotate(negated=~eu)
-            .values_list("name", "negated")
-            .order_by("name"),
-            [("Example Inc.", False), ("Foobar Ltd.", None)],
-        )
-
-    if not connection.features.supports_boolean_expr_in_select_clause:
-        unittest.expectedFailure(test_values_null)
-
-    def test_values_condition_null(self):
-        eu = Case(When(based_in_eu=True, then=True), output_field=BooleanField())
-        lookup = Exact(eu, True)
-        self.assertSequenceEqual(
-            Company.objects.alias(eu=eu)
-            .annotate(lookup=lookup, negated_lookup=~lookup, q=Q(eu=True))
-            .values_list("name", "lookup", "negated_lookup", "q")
-            .order_by("name"),
-            [("Example Inc.", True, False, True), ("Foobar Ltd.", None, None, None)],
-        )
-
-    if not connection.features.supports_boolean_expr_in_select_clause:
-        unittest.expectedFailure(test_values_condition_null)
 
 
 class OrderByTests(SimpleTestCase):
@@ -3056,7 +2418,7 @@ class OrderByTests(SimpleTestCase):
         )
         self.assertNotEqual(
             OrderBy(F("field"), nulls_last=True),
-            OrderBy(F("field")),
+            OrderBy(F("field"), nulls_last=False),
         )
 
     def test_hash(self):
@@ -3066,16 +2428,5 @@ class OrderByTests(SimpleTestCase):
         )
         self.assertNotEqual(
             hash(OrderBy(F("field"), nulls_last=True)),
-            hash(OrderBy(F("field"))),
+            hash(OrderBy(F("field"), nulls_last=False)),
         )
-
-    def test_nulls_false(self):
-        msg = "nulls_first and nulls_last values must be True or None."
-        with self.assertRaisesMessage(ValueError, msg):
-            OrderBy(F("field"), nulls_first=False)
-        with self.assertRaisesMessage(ValueError, msg):
-            OrderBy(F("field"), nulls_last=False)
-        with self.assertRaisesMessage(ValueError, msg):
-            F("field").asc(nulls_first=False)
-        with self.assertRaisesMessage(ValueError, msg):
-            F("field").desc(nulls_last=False)

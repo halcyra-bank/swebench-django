@@ -1,3 +1,4 @@
+import functools
 import itertools
 import logging
 import os
@@ -9,7 +10,6 @@ import time
 import traceback
 import weakref
 from collections import defaultdict
-from functools import cached_property, lru_cache, wraps
 from pathlib import Path
 from types import ModuleType
 from zipimport import zipimporter
@@ -18,6 +18,7 @@ import django
 from django.apps import apps
 from django.core.signals import request_finished
 from django.dispatch import Signal
+from django.utils.functional import cached_property
 from django.utils.version import get_version_tuple
 
 autoreload_started = Signal()
@@ -32,8 +33,6 @@ logger = logging.getLogger("django.utils.autoreload")
 # file paths to allow watching them in the future.
 _error_files = []
 _exception = None
-# Exception raised while loading the URLConf.
-_url_module_exception = None
 
 try:
     import termios
@@ -58,12 +57,12 @@ def is_django_path(path):
 
 
 def check_errors(fn):
-    @wraps(fn)
+    @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         global _exception
         try:
             fn(*args, **kwargs)
-        except Exception as e:
+        except Exception:
             _exception = sys.exc_info()
 
             et, ev, tb = _exception
@@ -76,15 +75,14 @@ def check_errors(fn):
 
             if filename not in _error_files:
                 _error_files.append(filename)
-            if _url_module_exception is not None:
-                raise e from _url_module_exception
 
-            raise e
+            raise
 
     return wrapper
 
 
 def raise_last_exception():
+    global _exception
     if _exception is not None:
         raise _exception[1]
 
@@ -122,7 +120,7 @@ def iter_all_python_module_files():
     return iter_modules_and_files(modules, frozenset(_error_files))
 
 
-@lru_cache(maxsize=1)
+@functools.lru_cache(maxsize=1)
 def iter_modules_and_files(modules, extra_files):
     """Iterate through all modules needed to be watched."""
     sys_file_paths = []
@@ -132,7 +130,7 @@ def iter_modules_and_files(modules, extra_files):
         # cause issues here.
         if not isinstance(module, ModuleType):
             continue
-        if module.__name__ in ("__main__", "__mp_main__"):
+        if module.__name__ == "__main__":
             # __main__ (usually manage.py) doesn't always have a __spec__ set.
             # Handle this by falling back to using __file__, resolved below.
             # See https://docs.python.org/reference/import.html#main-spec
@@ -172,7 +170,7 @@ def iter_modules_and_files(modules, extra_files):
     return frozenset(results)
 
 
-@lru_cache(maxsize=1)
+@functools.lru_cache(maxsize=1)
 def common_roots(paths):
     """
     Return a tuple of common roots that are shared between the given paths.
@@ -196,7 +194,7 @@ def common_roots(paths):
     # Turn the tree into a list of Path instances.
     def _walk(node, path):
         for prefix, child in node.items():
-            yield from _walk(child, [*path, prefix])
+            yield from _walk(child, path + (prefix,))
         if not node:
             yield Path(*path)
 
@@ -229,10 +227,9 @@ def get_child_arguments():
     import __main__
 
     py_script = Path(sys.argv[0])
-    exe_entrypoint = py_script.with_suffix(".exe")
 
     args = [sys.executable] + ["-W%s" % o for o in sys.warnoptions]
-    if sys.implementation.name in ("cpython", "pypy"):
+    if sys.implementation.name == "cpython":
         args.extend(
             f"-X{key}" if value is True else f"-X{key}={value}"
             for key, value in sys._xoptions.items()
@@ -240,7 +237,7 @@ def get_child_arguments():
     # __spec__ is set when the server was started with the `-m` option,
     # see https://docs.python.org/3/reference/import.html#main-spec
     # __spec__ may not exist, e.g. when running in a Conda env.
-    if getattr(__main__, "__spec__", None) is not None and not exe_entrypoint.exists():
+    if getattr(__main__, "__spec__", None) is not None:
         spec = __main__.__spec__
         if (spec.name == "__main__" or spec.name.endswith(".__main__")) and spec.parent:
             name = spec.parent
@@ -251,6 +248,7 @@ def get_child_arguments():
     elif not py_script.exists():
         # sys.argv[0] may not exist for several reasons on Windows.
         # It may exist with a .exe extension or have a -script.py suffix.
+        exe_entrypoint = py_script.with_suffix(".exe")
         if exe_entrypoint.exists():
             # Should be executed directly, ignoring sys.executable.
             return [exe_entrypoint, *sys.argv[1:]]
@@ -271,19 +269,6 @@ def trigger_reload(filename):
 
 def restart_with_reloader():
     new_environ = {**os.environ, DJANGO_AUTORELOAD_ENV: "true"}
-    orig = getattr(sys, "orig_argv", ())
-    if any(
-        (arg == "-u")
-        or (
-            arg.startswith("-")
-            and not arg.startswith(("--", "-X", "-W"))
-            and len(arg) > 2
-            and arg[1:].isalpha()
-            and "u" in arg
-        )
-        for arg in orig[1:]
-    ):
-        new_environ.setdefault("PYTHONUNBUFFERED", "1")
     args = get_child_arguments()
     while True:
         p = subprocess.run(args, env=new_environ, close_fds=False)
@@ -342,7 +327,6 @@ class BaseReloader:
             return False
 
     def run(self, django_main_thread):
-        global _url_module_exception
         logger.debug("Waiting for apps ready_event.")
         self.wait_for_apps_ready(apps, django_main_thread)
         from django.urls import get_resolver
@@ -351,10 +335,10 @@ class BaseReloader:
         # reloader starts by accessing the urlconf_module property.
         try:
             get_resolver().urlconf_module
-        except Exception as e:
+        except Exception:
             # Loading the urlconf can result in errors during development.
-            # If this occurs then store the error and continue.
-            _url_module_exception = e
+            # If this occurs then swallow the error and continue.
+            pass
         logger.debug("Apps ready_event triggered. Sending autoreload_started signal.")
         autoreload_started.send(sender=self)
         self.run_loop()
@@ -463,7 +447,7 @@ class WatchmanReloader(BaseReloader):
         # changes, however, as this is currently an internal API,  no files
         # will be being watched outside of sys.path. Fixing this by checking
         # inside watch_glob() and watch_dir() is expensive, instead this could
-        # fall back to the StatReloader if this case is detected? For
+        # could fall back to the StatReloader if this case is detected? For
         # now, watching its parent, if possible, is sufficient.
         if not root.exists():
             if not root.parent.exists():
@@ -479,15 +463,14 @@ class WatchmanReloader(BaseReloader):
         logger.debug("Watchman watch-project result: %s", result)
         return result["watch"], result.get("relative_path")
 
-    @lru_cache
+    @functools.lru_cache
     def _get_clock(self, root):
         return self.client.query("clock", root)["clock"]
 
     def _subscribe(self, directory, name, expression):
         root, rel_path = self._watch_root(directory)
-        # Only receive notifications of files changing, filtering out other
-        # types like special files:
-        # https://facebook.github.io/watchman/docs/type
+        # Only receive notifications of files changing, filtering out other types
+        # like special files: https://facebook.github.io/watchman/docs/type
         only_files_expression = [
             "allof",
             ["anyof", ["type", "f"], ["type", "l"]],
@@ -530,8 +513,8 @@ class WatchmanReloader(BaseReloader):
         """
         Watch a directory with a specific glob. If the directory doesn't yet
         exist, attempt to watch the parent directory and amend the patterns to
-        include this. It's important this method isn't called more than once
-        per directory when updating all subscriptions. Subsequent calls will
+        include this. It's important this method isn't called more than one per
+        directory when updating all subscriptions. Subsequent calls will
         overwrite the named subscription, so it must include all possible glob
         expressions.
         """
@@ -674,7 +657,16 @@ def start_django(reloader, main_func, *args, **kwargs):
     django_main_thread.start()
 
     while not reloader.should_stop:
-        reloader.run(django_main_thread)
+        try:
+            reloader.run(django_main_thread)
+        except WatchmanUnavailable as ex:
+            # It's possible that the watchman service shuts down or otherwise
+            # becomes unavailable. In that case, use the StatReloader.
+            reloader = StatReloader()
+            logger.error("Error connecting to Watchman: %s", ex)
+            logger.info(
+                "Watching for file changes with %s", reloader.__class__.__name__
+            )
 
 
 def run_with_reloader(main_func, *args, **kwargs):

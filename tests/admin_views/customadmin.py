@@ -1,7 +1,6 @@
 """
 A second, custom AdminSite -- see tests.CustomAdminSiteTests.
 """
-
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import User
@@ -18,7 +17,6 @@ class Admin2(admin.AdminSite):
     login_template = "custom_admin/login.html"
     logout_template = "custom_admin/logout.html"
     index_template = ["custom_admin/index.html"]  # a list, to test fix for #18697
-    password_change_form = forms.CustomAdminPasswordChangeForm
     password_change_template = "custom_admin/password_change_form.html"
     password_change_done_template = "custom_admin/password_change_done.html"
 
@@ -37,14 +35,6 @@ class Admin2(admin.AdminSite):
     def password_change(self, request, extra_context=None):
         return super().password_change(request, {"spam": "eggs"})
 
-    def get_app_list(self, request, app_label=None):
-        app_list = super().get_app_list(request, app_label=app_label)
-        # Reverse order of apps and models.
-        app_list = list(reversed(app_list))
-        for app in app_list:
-            app["models"].sort(key=lambda x: x["name"], reverse=True)
-        return app_list
-
 
 class UserLimitedAdmin(UserAdmin):
     # used for testing password change on a user not in queryset
@@ -60,23 +50,8 @@ class CustomPwdTemplateUserAdmin(UserAdmin):
 
 
 class BookAdmin(admin.ModelAdmin):
-    delete_confirmation_max_display = 1
-
     def get_deleted_objects(self, objs, request):
-        return (
-            ["a deletable object", "another object", "last object"],
-            {"books": 1},
-            set(),
-            [],
-        )
-
-
-class BookAdminZeroDisplay(BookAdmin):
-    delete_confirmation_max_display = 0
-
-
-class QuestionAdminZeroDisplay(base_admin.QuestionAdmin):
-    delete_confirmation_max_display = 0
+        return ["a deletable object"], {"books": 1}, set(), []
 
 
 site = Admin2(name="admin2")
@@ -95,7 +70,3 @@ site.register(models.Simple, base_admin.AttributeErrorRaisingAdmin)
 
 simple_site = Admin2(name="admin4")
 simple_site.register(User, CustomPwdTemplateUserAdmin)
-
-zero_display_site = Admin2(name="admin_zero_display")
-zero_display_site.register(models.Book, BookAdminZeroDisplay)
-zero_display_site.register(models.Question, QuestionAdminZeroDisplay)

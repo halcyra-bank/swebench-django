@@ -1,18 +1,17 @@
+import asyncio
 import difflib
 import json
 import logging
-import pickle
 import posixpath
 import sys
 import threading
 import unittest
+import warnings
 from collections import Counter
 from contextlib import contextmanager
 from copy import copy, deepcopy
 from difflib import get_close_matches
 from functools import wraps
-from inspect import iscoroutinefunction
-from unittest import mock
 from unittest.suite import _DebugResult
 from unittest.util import safe_repr
 from urllib.parse import (
@@ -22,7 +21,7 @@ from urllib.parse import (
     urljoin,
     urlparse,
     urlsplit,
-    urlunsplit,
+    urlunparse,
 )
 from urllib.request import url2pathname
 
@@ -40,11 +39,9 @@ from django.core.management.sql import emit_post_migrate_signal
 from django.core.servers.basehttp import ThreadedWSGIServer, WSGIRequestHandler
 from django.core.signals import setting_changed
 from django.db import DEFAULT_DB_ALIAS, connection, connections, transaction
-from django.db.backends.base.base import NO_DB_ALIAS, BaseDatabaseWrapper
 from django.forms.fields import CharField
 from django.http import QueryDict
 from django.http.request import split_domain_port, validate_host
-from django.template.base import PartialTemplate
 from django.test.client import AsyncClient, Client
 from django.test.html import HTMLParseError, parse_html
 from django.test.signals import template_rendered
@@ -55,10 +52,10 @@ from django.test.utils import (
     modify_settings,
     override_settings,
 )
+from django.utils.deprecation import RemovedInDjango50Warning
 from django.utils.functional import classproperty
+from django.utils.version import PY310
 from django.views.static import serve
-
-logger = logging.getLogger("django.test")
 
 __all__ = (
     "TestCase",
@@ -68,27 +65,12 @@ __all__ = (
     "skipUnlessDBFeature",
 )
 
-# Make unittest ignore frames in this module when reporting failures.
-__unittest = True
-
 
 def to_list(value):
     """Put value into a list if it's not already one."""
     if not isinstance(value, list):
         value = [value]
     return value
-
-
-def is_pickable(obj):
-    """
-    Returns true if the object can be dumped and loaded through the pickle
-    module.
-    """
-    try:
-        pickle.loads(pickle.dumps(obj))
-    except (AttributeError, TypeError, pickle.PickleError):
-        return False
-    return True
 
 
 def assert_and_parse_html(self, html, user_msg, msg):
@@ -134,23 +116,13 @@ class _AssertTemplateUsedContext:
         self.count = count
 
         self.rendered_templates = []
+        self.rendered_template_names = []
         self.context = ContextList()
 
     def on_template_render(self, sender, signal, template, context, **kwargs):
         self.rendered_templates.append(template)
+        self.rendered_template_names.append(template.name)
         self.context.append(copy(context))
-
-    @property
-    def rendered_template_names(self):
-        return [
-            (
-                f"{t.origin.template_name}#{t.name}"
-                if isinstance(t, PartialTemplate)
-                else t.name
-            )
-            for t in self.rendered_templates
-            if t.name is not None
-        ]
 
     def test(self):
         self.test_case._assert_template_used(
@@ -189,18 +161,18 @@ class _DatabaseFailure:
         self.wrapped = wrapped
         self.message = message
 
-    def __call__(self, *args, **kwargs):
+    def __call__(self):
         raise DatabaseOperationForbidden(self.message)
 
 
 class SimpleTestCase(unittest.TestCase):
+
     # The class we'll use for the test client self.client.
     # Can be overridden in derived classes.
     client_class = Client
     async_client_class = AsyncClient
     _overridden_settings = None
     _modified_settings = None
-    _pre_setup_ran_eagerly = False
 
     databases = set()
     _disallowed_database_msg = (
@@ -209,14 +181,24 @@ class SimpleTestCase(unittest.TestCase):
         "proper test isolation or add %(alias)r to %(test)s.databases to silence "
         "this failure."
     )
+    _disallowed_connection_methods = [
+        ("connect", "connections"),
+        ("temporary_connection", "connections"),
+        ("cursor", "queries"),
+        ("chunked_cursor", "queries"),
+    ]
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         if cls._overridden_settings:
-            cls.enterClassContext(override_settings(**cls._overridden_settings))
+            cls._cls_overridden_context = override_settings(**cls._overridden_settings)
+            cls._cls_overridden_context.enable()
+            cls.addClassCleanup(cls._cls_overridden_context.disable)
         if cls._modified_settings:
-            cls.enterClassContext(modify_settings(cls._modified_settings))
+            cls._cls_modified_context = modify_settings(cls._modified_settings)
+            cls._cls_modified_context.enable()
+            cls.addClassCleanup(cls._cls_modified_context.disable)
         cls._add_databases_failures()
         cls.addClassCleanup(cls._remove_databases_failures)
 
@@ -248,10 +230,7 @@ class SimpleTestCase(unittest.TestCase):
             if alias in cls.databases:
                 continue
             connection = connections[alias]
-            disallowed_methods = (
-                connection.features.disallowed_simple_test_case_connection_methods
-            )
-            for name, operation in disallowed_methods:
+            for name, operation in cls._disallowed_connection_methods:
                 message = cls._disallowed_database_msg % {
                     "test": "%s.%s" % (cls.__module__, cls.__qualname__),
                     "alias": alias,
@@ -259,13 +238,6 @@ class SimpleTestCase(unittest.TestCase):
                 }
                 method = getattr(connection, name)
                 setattr(connection, name, _DatabaseFailure(method, message))
-        cls.enterClassContext(
-            mock.patch.object(
-                BaseDatabaseWrapper,
-                "ensure_connection",
-                new=cls.ensure_connection_patch_method(),
-            )
-        )
 
     @classmethod
     def _remove_databases_failures(cls):
@@ -273,62 +245,17 @@ class SimpleTestCase(unittest.TestCase):
             if alias in cls.databases:
                 continue
             connection = connections[alias]
-            disallowed_methods = (
-                connection.features.disallowed_simple_test_case_connection_methods
-            )
-            for name, _ in disallowed_methods:
+            for name, _ in cls._disallowed_connection_methods:
                 method = getattr(connection, name)
                 setattr(connection, name, method.wrapped)
-
-    @classmethod
-    def ensure_connection_patch_method(cls):
-        real_ensure_connection = BaseDatabaseWrapper.ensure_connection
-
-        def patched_ensure_connection(self, *args, **kwargs):
-            if (
-                self.connection is None
-                and self.alias not in cls.databases
-                and self.alias != NO_DB_ALIAS
-                # Dynamically created connections are always allowed.
-                and self.alias in connections
-            ):
-                # Connection has not yet been established, but the alias is not
-                # allowed.
-                message = cls._disallowed_database_msg % {
-                    "test": f"{cls.__module__}.{cls.__qualname__}",
-                    "alias": self.alias,
-                    "operation": "threaded connections",
-                }
-                return _DatabaseFailure(self.ensure_connection, message)()
-
-            real_ensure_connection(self, *args, **kwargs)
-
-        return patched_ensure_connection
 
     def __call__(self, result=None):
         """
         Wrapper around default __call__ method to perform common Django test
-        set up. This means that user-defined TestCases aren't required to
+        set up. This means that user-defined Test Cases aren't required to
         include a call to super().setUp().
         """
         self._setup_and_call(result)
-
-    def __getstate__(self):
-        """
-        Make SimpleTestCase picklable for parallel tests using subtests.
-        """
-        state = super().__dict__
-        # _outcome and _subtest cannot be tested on picklability, since they
-        # contain the TestCase itself, leading to an infinite recursion.
-        if state["_outcome"]:
-            pickable_state = {"_outcome": None, "_subtest": None}
-            for key, value in state.items():
-                if key in pickable_state or not is_pickable(value):
-                    continue
-                pickable_state[key] = value
-            return pickable_state
-
-        return state
 
     def debug(self):
         """Perform the same as __call__(), without catching the exception."""
@@ -349,15 +276,12 @@ class SimpleTestCase(unittest.TestCase):
         )
 
         # Convert async test methods.
-        if iscoroutinefunction(testMethod):
+        if asyncio.iscoroutinefunction(testMethod):
             setattr(self, self._testMethodName, async_to_sync(testMethod))
 
         if not skipped:
             try:
-                if self.__class__._pre_setup_ran_eagerly:
-                    self.__class__._pre_setup_ran_eagerly = False
-                else:
-                    self._pre_setup()
+                self._pre_setup()
             except Exception:
                 if debug:
                     raise
@@ -376,15 +300,14 @@ class SimpleTestCase(unittest.TestCase):
                 result.addError(self, sys.exc_info())
                 return
 
-    @classmethod
-    def _pre_setup(cls):
+    def _pre_setup(self):
         """
         Perform pre-test setup:
         * Create a test client.
         * Clear the mail test outbox.
         """
-        cls.client = cls.client_class()
-        cls.async_client = cls.async_client_class()
+        self.client = self.client_class()
+        self.async_client = self.async_client_class()
         mail.outbox = []
 
     def _post_teardown(self):
@@ -400,8 +323,8 @@ class SimpleTestCase(unittest.TestCase):
 
     def modify_settings(self, **kwargs):
         """
-        A context manager that temporarily applies changes to a list setting
-        and reverts back to the original value when exiting the context.
+        A context manager that temporarily applies changes a list setting and
+        reverts back to the original value when exiting the context.
         """
         return modify_settings(**kwargs)
 
@@ -498,12 +421,10 @@ class SimpleTestCase(unittest.TestCase):
                 # Get the redirection page, using the same client that was used
                 # to obtain the original response.
                 extra = response.client.extra or {}
-                headers = response.client.headers or {}
                 redirect_response = response.client.get(
                     path,
                     QueryDict(query),
                     secure=(scheme == "https"),
-                    headers=headers,
                     **extra,
                 )
                 self.assertEqual(
@@ -536,22 +457,17 @@ class SimpleTestCase(unittest.TestCase):
         def normalize(url):
             """Sort the URL's query string parameters."""
             url = str(url)  # Coerce reverse_lazy() URLs.
-            scheme, netloc, path, query, fragment = urlsplit(url)
+            scheme, netloc, path, params, query, fragment = urlparse(url)
             query_parts = sorted(parse_qsl(query))
-            return urlunsplit((scheme, netloc, path, urlencode(query_parts), fragment))
+            return urlunparse(
+                (scheme, netloc, path, params, urlencode(query_parts), fragment)
+            )
 
-        if msg_prefix:
-            msg_prefix += ": "
         self.assertEqual(
             normalize(url1),
             normalize(url2),
             msg_prefix + "Expected '%s' to equal '%s'." % (url1, url2),
         )
-
-    def _text_repr(self, content, force_string):
-        if isinstance(content, bytes) and not force_string:
-            return safe_repr(content)
-        return "'%s'" % str(content)
 
     def _assert_contains(self, response, text, status_code, msg_prefix, html):
         # If the response supports deferred rendering and hasn't been rendered
@@ -575,14 +491,14 @@ class SimpleTestCase(unittest.TestCase):
 
         if response.streaming:
             content = b"".join(response.streaming_content)
-            # Reset the content so it can be checked again (idempotency).
-            response.streaming_content = [content]
         else:
             content = response.content
-        response_content = content
         if not isinstance(text, bytes) or html:
             text = str(text)
             content = content.decode(response.charset)
+            text_repr = "'%s'" % text
+        else:
+            text_repr = repr(text)
         if html:
             content = assert_and_parse_html(
                 self, content, None, "Response's content is not valid HTML:"
@@ -591,7 +507,7 @@ class SimpleTestCase(unittest.TestCase):
                 self, text, None, "Second argument is not valid HTML:"
             )
         real_count = content.count(text)
-        return real_count, msg_prefix, response_content
+        return (text_repr, real_count, msg_prefix)
 
     def assertContains(
         self, response, text, count=None, status_code=200, msg_prefix="", html=False
@@ -603,29 +519,22 @@ class SimpleTestCase(unittest.TestCase):
         If ``count`` is None, the count doesn't matter - the assertion is true
         if the text occurs at least once in the response.
         """
-        real_count, msg_prefix, response_content = self._assert_contains(
+        text_repr, real_count, msg_prefix = self._assert_contains(
             response, text, status_code, msg_prefix, html
         )
 
-        if (count is None and real_count > 0) or (
-            (count is not None and real_count == count)
-        ):
-            return
-
-        text_repr = self._text_repr(text, force_string=html)
-
         if count is not None:
-            msg = (
-                f"{real_count} != {count} : {msg_prefix}Found {real_count} instances "
-                f"of {text_repr} (expected {count}) in the following response\n"
-                f"{response_content!r}"
+            self.assertEqual(
+                real_count,
+                count,
+                msg_prefix
+                + "Found %d instances of %s in response (expected %d)"
+                % (real_count, text_repr, count),
             )
         else:
-            msg = (
-                f"False is not true : {msg_prefix}Couldn't find {text_repr} in the "
-                f"following response\n{response_content!r}"
+            self.assertTrue(
+                real_count != 0, msg_prefix + "Couldn't find %s in response" % text_repr
             )
-        self.fail(msg)
 
     def assertNotContains(
         self, response, text, status_code=200, msg_prefix="", html=False
@@ -635,16 +544,13 @@ class SimpleTestCase(unittest.TestCase):
         successfully, (i.e., the HTTP status code was as expected) and that
         ``text`` doesn't occur in the content of the response.
         """
-        real_count, msg_prefix, response_content = self._assert_contains(
+        text_repr, real_count, msg_prefix = self._assert_contains(
             response, text, status_code, msg_prefix, html
         )
 
-        if real_count != 0:
-            text_repr = self._text_repr(text, force_string=html)
-            self.fail(
-                f"{real_count} != 0 :{msg_prefix}{text_repr} unexpectedly found in the "
-                f"following response\n{response_content!r}"
-            )
+        self.assertEqual(
+            real_count, 0, msg_prefix + "Response should not contain %s" % text_repr
+        )
 
     def _check_test_client_response(self, response, attribute, method_name):
         """
@@ -657,107 +563,153 @@ class SimpleTestCase(unittest.TestCase):
                 "the Django test Client."
             )
 
-    def _form_repr(self, form, formset, form_index):
-        if formset is None:
-            return f"form {form!r}"
-        return f"form {form_index} of formset {formset!r}"
-
-    def _assert_form_error(
-        self, form, field, errors, msg_prefix, formset=None, form_index=None
-    ):
+    def _assert_form_error(self, form, field, errors, msg_prefix, form_repr):
         if not form.is_bound:
             self.fail(
-                "%sThe %s is not bound, it will never have any errors."
-                % (msg_prefix, self._form_repr(form, formset, form_index))
+                f"{msg_prefix}The {form_repr} is not bound, it will never have any "
+                f"errors."
             )
 
         if field is not None and field not in form.fields:
             self.fail(
-                "%sThe %s does not contain the field %r."
-                % (msg_prefix, self._form_repr(form, formset, form_index), field)
+                f"{msg_prefix}The {form_repr} does not contain the field {field!r}."
             )
-        field_errors = (
-            form.non_field_errors() if field is None else form.errors.get(field, [])
-        )
-
-        if field_errors == errors:
-            return
-
-        # Use assertEqual to show detailed diff if errors don't match.
         if field is None:
-            failure_message = "The non-field errors of %s don't match." % (
-                self._form_repr(form, formset, form_index),
-            )
+            field_errors = form.non_field_errors()
+            failure_message = f"The non-field errors of {form_repr} don't match."
         else:
-            failure_message = "The errors of field %r on %s don't match." % (
-                field,
-                self._form_repr(form, formset, form_index),
+            field_errors = form.errors.get(field, [])
+            failure_message = (
+                f"The errors of field {field!r} on {form_repr} don't match."
             )
+
         self.assertEqual(field_errors, errors, msg_prefix + failure_message)
 
-    def assertFormError(self, form, field, errors, msg_prefix=""):
+    def assertFormError(self, response, form, field, errors, msg_prefix=""):
         """
-        Assert that a field named "field" on the given form object has specific
-        errors.
-
-        errors can be either a single error message or a list of errors
-        messages. Using errors=[] test that the field has no errors.
-
-        You can pass field=None to check the form's non-field errors.
+        Assert that a form used to render the response has a specific field
+        error.
         """
+        self._check_test_client_response(response, "context", "assertFormError")
         if msg_prefix:
             msg_prefix += ": "
+
+        # Put context(s) into a list to simplify processing.
+        contexts = [] if response.context is None else to_list(response.context)
+        if not contexts:
+            self.fail(
+                msg_prefix + "Response did not use any contexts to render the response"
+            )
+
+        if errors is None:
+            warnings.warn(
+                "Passing errors=None to assertFormError() is deprecated, use "
+                "errors=[] instead.",
+                RemovedInDjango50Warning,
+                stacklevel=2,
+            )
+            errors = []
+        # Put error(s) into a list to simplify processing.
         errors = to_list(errors)
-        self._assert_form_error(form, field, errors, msg_prefix)
 
-    def assertFormSetError(self, formset, form_index, field, errors, msg_prefix=""):
+        # Search all contexts for the error.
+        found_form = False
+        for i, context in enumerate(contexts):
+            if form in context:
+                found_form = True
+                self._assert_form_error(
+                    context[form], field, errors, msg_prefix, "form %r" % context[form]
+                )
+        if not found_form:
+            self.fail(
+                msg_prefix + "The form '%s' was not used to render the response" % form
+            )
+
+    def assertFormsetError(
+        self, response, formset, form_index, field, errors, msg_prefix=""
+    ):
         """
-        Similar to assertFormError() but for formsets.
+        Assert that a formset used to render the response has a specific error.
 
-        Use form_index=None to check the formset's non-form errors (in that
-        case, you must also use field=None).
-        Otherwise use an integer to check the formset's n-th form for errors.
-
-        Other parameters are the same as assertFormError().
+        For field errors, specify the ``form_index`` and the ``field``.
+        For non-field errors, specify the ``form_index`` and the ``field`` as
+        None.
+        For non-form errors, specify ``form_index`` as None and the ``field``
+        as None.
         """
+        self._check_test_client_response(response, "context", "assertFormsetError")
+        # Add punctuation to msg_prefix
+        if msg_prefix:
+            msg_prefix += ": "
+
+        # Put context(s) into a list to simplify processing.
+        contexts = [] if response.context is None else to_list(response.context)
+        if not contexts:
+            self.fail(
+                msg_prefix + "Response did not use any contexts to "
+                "render the response"
+            )
+
+        if errors is None:
+            warnings.warn(
+                "Passing errors=None to assertFormsetError() is deprecated, "
+                "use errors=[] instead.",
+                RemovedInDjango50Warning,
+                stacklevel=2,
+            )
+            errors = []
+
         if form_index is None and field is not None:
             raise ValueError("You must use field=None with form_index=None.")
 
-        if msg_prefix:
-            msg_prefix += ": "
+        # Put error(s) into a list to simplify processing.
         errors = to_list(errors)
 
-        if not formset.is_bound:
+        # Search all contexts for the error.
+        found_formset = False
+        for i, context in enumerate(contexts):
+            if formset not in context or not hasattr(context[formset], "forms"):
+                continue
+            formset_repr = repr(context[formset])
+            if not context[formset].is_bound:
+                self.fail(
+                    f"{msg_prefix}The formset {formset_repr} is not bound, it will "
+                    f"never have any errors."
+                )
+            found_formset = True
+            if form_index is not None:
+                form_count = context[formset].total_form_count()
+                if form_index >= form_count:
+                    form_or_forms = "forms" if form_count > 1 else "form"
+                    self.fail(
+                        f"{msg_prefix}The formset {formset_repr} only has "
+                        f"{form_count} {form_or_forms}."
+                    )
+            if form_index is not None:
+                form_repr = f"form {form_index} of formset {formset_repr}"
+                self._assert_form_error(
+                    context[formset].forms[form_index],
+                    field,
+                    errors,
+                    msg_prefix,
+                    form_repr,
+                )
+            else:
+                failure_message = (
+                    f"{msg_prefix}The non-form errors of formset {formset_repr} don't "
+                    f"match."
+                )
+                self.assertEqual(
+                    context[formset].non_form_errors(), errors, failure_message
+                )
+        if not found_formset:
             self.fail(
-                f"{msg_prefix}The formset {formset!r} is not bound, it will never have "
-                f"any errors."
+                msg_prefix
+                + "The formset '%s' was not used to render the response" % formset
             )
-        if form_index is not None and form_index >= formset.total_form_count():
-            form_count = formset.total_form_count()
-            form_or_forms = "forms" if form_count > 1 else "form"
-            self.fail(
-                f"{msg_prefix}The formset {formset!r} only has {form_count} "
-                f"{form_or_forms}."
-            )
-        if form_index is not None:
-            self._assert_form_error(
-                formset.forms[form_index],
-                field,
-                errors,
-                msg_prefix,
-                formset=formset,
-                form_index=form_index,
-            )
-        else:
-            formset_errors = formset.non_form_errors()
-            if formset_errors == errors:
-                # Skip assertion if errors already match.
-                return
-
-            failure_message = f"The non-form errors of formset {formset!r} don't match."
-            self.assertEqual(formset_errors, errors, msg_prefix + failure_message)
 
     def _get_template_used(self, response, template_name, msg_prefix, method_name):
+
         if response is None and template_name is None:
             raise TypeError("response and/or template_name argument must be provided")
 
@@ -899,6 +851,32 @@ class SimpleTestCase(unittest.TestCase):
             **kwargs,
         )
 
+    # A similar method is available in Python 3.10+.
+    if not PY310:
+
+        @contextmanager
+        def assertNoLogs(self, logger, level=None):
+            """
+            Assert no messages are logged on the logger, with at least the
+            given level.
+            """
+            if isinstance(level, int):
+                level = logging.getLevelName(level)
+            elif level is None:
+                level = "INFO"
+            try:
+                with self.assertLogs(logger, level) as cm:
+                    yield
+            except AssertionError as e:
+                msg = e.args[0]
+                expected_msg = (
+                    f"no logs of level {level} or higher triggered on {logger}"
+                )
+                if msg != expected_msg:
+                    raise e
+            else:
+                self.fail(f"Unexpected logs found: {cm.output!r}")
+
     def assertFieldOutput(
         self,
         fieldclass,
@@ -990,41 +968,25 @@ class SimpleTestCase(unittest.TestCase):
             self.fail(self._formatMessage(msg, standardMsg))
 
     def assertInHTML(self, needle, haystack, count=None, msg_prefix=""):
-        parsed_needle = assert_and_parse_html(
+        needle = assert_and_parse_html(
             self, needle, None, "First argument is not valid HTML:"
         )
-        parsed_haystack = assert_and_parse_html(
+        haystack = assert_and_parse_html(
             self, haystack, None, "Second argument is not valid HTML:"
         )
-        real_count = parsed_haystack.count(parsed_needle)
-
-        if (count is None and real_count > 0) or count == real_count:
-            return
-
-        if msg_prefix:
-            msg_prefix += ": "
-        haystack_repr = safe_repr(haystack)
+        real_count = haystack.count(needle)
         if count is not None:
-            if count == 0:
-                msg = (
-                    f"{needle!r} unexpectedly found in the following response\n"
-                    f"{haystack_repr}"
-                )
-            else:
-                msg = (
-                    f"Found {real_count} instances of {needle!r} (expected {count}) in "
-                    f"the following response\n{haystack_repr}"
-                )
-            msg = f"{real_count} != {count} : {msg_prefix}{msg}"
-        else:
-            msg = (
-                f"False is not true : {msg_prefix}Couldn't find {needle!r} in the "
-                f"following response\n{haystack_repr}"
+            self.assertEqual(
+                real_count,
+                count,
+                msg_prefix
+                + "Found %d instances of '%s' in response (expected %d)"
+                % (real_count, needle, count),
             )
-        self.fail(msg)
-
-    def assertNotInHTML(self, needle, haystack, msg_prefix=""):
-        self.assertInHTML(needle, haystack, count=0, msg_prefix=msg_prefix)
+        else:
+            self.assertTrue(
+                real_count != 0, msg_prefix + "Couldn't find '%s' in response" % needle
+            )
 
     def assertJSONEqual(self, raw, expected_data, msg=None):
         """
@@ -1104,13 +1066,13 @@ class SimpleTestCase(unittest.TestCase):
 
 
 class TransactionTestCase(SimpleTestCase):
+
     # Subclasses can ask for resetting of auto increment sequence before each
     # test case
     reset_sequences = False
 
     # Subclasses can enable only a subset of apps for faster tests
     available_apps = None
-    _available_apps_calls_balanced = 0
 
     # Subclasses can define fixtures which will be automatically installed.
     fixtures = None
@@ -1128,22 +1090,7 @@ class TransactionTestCase(SimpleTestCase):
     # This can be slow; this flag allows enabling on a per-case basis.
     serialized_rollback = False
 
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        if not issubclass(cls, TestCase):
-            cls._pre_setup()
-            cls._pre_setup_ran_eagerly = True
-
-    @classmethod
-    def tearDownClass(cls):
-        super().tearDownClass()
-        if not issubclass(cls, TestCase) and cls._available_apps_calls_balanced > 0:
-            apps.unset_available_apps()
-            cls._available_apps_calls_balanced -= 1
-
-    @classmethod
-    def _pre_setup(cls):
+    def _pre_setup(self):
         """
         Perform pre-test setup:
         * If the class has an 'available_apps' attribute, restrict the app
@@ -1152,21 +1099,20 @@ class TransactionTestCase(SimpleTestCase):
         * If the class has a 'fixtures' attribute, install those fixtures.
         """
         super()._pre_setup()
-        if cls.available_apps is not None:
-            apps.set_available_apps(cls.available_apps)
-            cls._available_apps_calls_balanced += 1
+        if self.available_apps is not None:
+            apps.set_available_apps(self.available_apps)
             setting_changed.send(
                 sender=settings._wrapped.__class__,
                 setting="INSTALLED_APPS",
-                value=cls.available_apps,
+                value=self.available_apps,
                 enter=True,
             )
-            for db_name in cls._databases_names(include_mirrors=False):
+            for db_name in self._databases_names(include_mirrors=False):
                 emit_post_migrate_signal(verbosity=0, interactive=False, db=db_name)
         try:
-            cls._fixture_setup()
+            self._fixture_setup()
         except Exception:
-            if cls.available_apps is not None:
+            if self.available_apps is not None:
                 apps.unset_available_apps()
                 setting_changed.send(
                     sender=settings._wrapped.__class__,
@@ -1178,7 +1124,7 @@ class TransactionTestCase(SimpleTestCase):
         # Clear the queries_log so that it's less likely to overflow (a single
         # test probably won't execute 9K queries). If queries_log overflows,
         # then assertNumQueries() doesn't work.
-        for db_name in cls._databases_names(include_mirrors=False):
+        for db_name in self._databases_names(include_mirrors=False):
             connections[db_name].queries_log.clear()
 
     @classmethod
@@ -1194,8 +1140,7 @@ class TransactionTestCase(SimpleTestCase):
             )
         ]
 
-    @staticmethod
-    def _reset_sequences(db_name):
+    def _reset_sequences(self, db_name):
         conn = connections[db_name]
         if conn.features.supports_sequence_reset:
             sql_list = conn.ops.sequence_reset_by_name_sql(
@@ -1207,27 +1152,30 @@ class TransactionTestCase(SimpleTestCase):
                         for sql in sql_list:
                             cursor.execute(sql)
 
-    @classmethod
-    def _fixture_setup(cls):
-        for db_name in cls._databases_names(include_mirrors=False):
+    def _fixture_setup(self):
+        for db_name in self._databases_names(include_mirrors=False):
             # Reset sequences
-            if cls.reset_sequences:
-                cls._reset_sequences(db_name)
+            if self.reset_sequences:
+                self._reset_sequences(db_name)
 
             # Provide replica initial data from migrated apps, if needed.
-            if cls.serialized_rollback and hasattr(
+            if self.serialized_rollback and hasattr(
                 connections[db_name], "_test_serialized_contents"
             ):
-                if cls.available_apps is not None:
+                if self.available_apps is not None:
                     apps.unset_available_apps()
                 connections[db_name].creation.deserialize_db_from_string(
                     connections[db_name]._test_serialized_contents
                 )
-                if cls.available_apps is not None:
-                    apps.set_available_apps(cls.available_apps)
+                if self.available_apps is not None:
+                    apps.set_available_apps(self.available_apps)
 
-            if cls.fixtures:
-                call_command("loaddata", *cls.fixtures, verbosity=0, database=db_name)
+            if self.fixtures:
+                # We have to use this slightly awkward syntax due to the fact
+                # that we're using *args and **kwargs together.
+                call_command(
+                    "loaddata", *self.fixtures, **{"verbosity": 0, "database": db_name}
+                )
 
     def _should_reload_connections(self):
         return True
@@ -1245,16 +1193,15 @@ class TransactionTestCase(SimpleTestCase):
             if self._should_reload_connections():
                 # Some DB cursors include SQL statements as part of cursor
                 # creation. If you have a test that does a rollback, the effect
-                # of these statements is lost, which can affect the operation
-                # of tests (e.g., losing a timezone setting causing objects to
-                # be created with the wrong time). To make sure this doesn't
+                # of these statements is lost, which can affect the operation of
+                # tests (e.g., losing a timezone setting causing objects to be
+                # created with the wrong time). To make sure this doesn't
                 # happen, get a clean connection at the start of every test.
-                for conn in connections.all(initialized_only=True):
+                for conn in connections.all():
                     conn.close()
         finally:
-            if self.__class__.available_apps is not None:
+            if self.available_apps is not None:
                 apps.unset_available_apps()
-                self.__class__._available_apps_calls_balanced -= 1
                 setting_changed.send(
                     sender=settings._wrapped.__class__,
                     setting="INSTALLED_APPS",
@@ -1285,7 +1232,7 @@ class TransactionTestCase(SimpleTestCase):
                 inhibit_post_migrate=inhibit_post_migrate,
             )
 
-    def assertQuerySetEqual(self, qs, values, transform=None, ordered=True, msg=None):
+    def assertQuerysetEqual(self, qs, values, transform=None, ordered=True, msg=None):
         values = list(values)
         items = qs
         if transform is not None:
@@ -1323,18 +1270,6 @@ def connections_support_transactions(aliases=None):
         else (connections[alias] for alias in aliases)
     )
     return all(conn.features.supports_transactions for conn in conns)
-
-
-def connections_support_savepoints(aliases=None):
-    """
-    Return whether or not all (or specified) connections support savepoints.
-    """
-    conns = (
-        connections.all()
-        if aliases is None
-        else (connections[alias] for alias in aliases)
-    )
-    return all(conn.features.uses_savepoints for conn in conns)
 
 
 class TestData:
@@ -1412,16 +1347,9 @@ class TestCase(TransactionTestCase):
         return connections_support_transactions(cls.databases)
 
     @classmethod
-    def _databases_support_savepoints(cls):
-        return connections_support_savepoints(cls.databases)
-
-    @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        if not (
-            cls._databases_support_transactions()
-            and cls._databases_support_savepoints()
-        ):
+        if not cls._databases_support_transactions():
             return
         cls.cls_atomics = cls._enter_atomics()
 
@@ -1431,8 +1359,7 @@ class TestCase(TransactionTestCase):
                     call_command(
                         "loaddata",
                         *cls.fixtures,
-                        verbosity=0,
-                        database=db_name,
+                        **{"verbosity": 0, "database": db_name},
                     )
                 except Exception:
                     cls._rollback_atomics(cls.cls_atomics)
@@ -1449,12 +1376,9 @@ class TestCase(TransactionTestCase):
 
     @classmethod
     def tearDownClass(cls):
-        if (
-            cls._databases_support_transactions()
-            and cls._databases_support_savepoints()
-        ):
+        if cls._databases_support_transactions():
             cls._rollback_atomics(cls.cls_atomics)
-            for conn in connections.all(initialized_only=True):
+            for conn in connections.all():
                 conn.close()
         super().tearDownClass()
 
@@ -1468,26 +1392,16 @@ class TestCase(TransactionTestCase):
             return False
         return super()._should_reload_connections()
 
-    @classmethod
-    def _fixture_setup(cls):
-        if not cls._databases_support_transactions():
+    def _fixture_setup(self):
+        if not self._databases_support_transactions():
             # If the backend does not support transactions, we should reload
             # class data before each test
-            cls.setUpTestData()
+            self.setUpTestData()
             return super()._fixture_setup()
 
-        if cls.reset_sequences:
+        if self.reset_sequences:
             raise TypeError("reset_sequences cannot be used on TestCase instances")
-        cls.atomics = cls._enter_atomics()
-        if not cls._databases_support_savepoints():
-            if cls.fixtures:
-                for db_name in cls._databases_names(include_mirrors=False):
-                    call_command(
-                        "loaddata",
-                        *cls.fixtures,
-                        **{"verbosity": 0, "database": db_name},
-                    )
-            cls.setUpTestData()
+        self.atomics = self._enter_atomics()
 
     def _fixture_teardown(self):
         if not self._databases_support_transactions():
@@ -1517,23 +1431,10 @@ class TestCase(TransactionTestCase):
         finally:
             while True:
                 callback_count = len(connections[using].run_on_commit)
-                for _, callback, robust in connections[using].run_on_commit[
-                    start_count:
-                ]:
+                for _, callback in connections[using].run_on_commit[start_count:]:
                     callbacks.append(callback)
                     if execute:
-                        if robust:
-                            try:
-                                callback()
-                            except Exception as e:
-                                name = getattr(callback, "__qualname__", callback)
-                                logger.exception(
-                                    "Error calling %s in on_commit() (%s).",
-                                    name,
-                                    e,
-                                )
-                        else:
-                            callback()
+                        callback()
 
                 if callback_count == len(connections[using].run_on_commit):
                     break
@@ -1623,7 +1524,9 @@ def _deferredSkip(condition, reason, name):
 def skipIfDBFeature(*features):
     """Skip a test if a database has at least one of the named features."""
     return _deferredSkip(
-        lambda: any(getattr(connection.features, feature) for feature in features),
+        lambda: any(
+            getattr(connection.features, feature, False) for feature in features
+        ),
         "Database has feature(s) %s" % ", ".join(features),
         "skipIfDBFeature",
     )
@@ -1632,7 +1535,9 @@ def skipIfDBFeature(*features):
 def skipUnlessDBFeature(*features):
     """Skip a test unless a database has all the named features."""
     return _deferredSkip(
-        lambda: not all(getattr(connection.features, feature) for feature in features),
+        lambda: not all(
+            getattr(connection.features, feature, False) for feature in features
+        ),
         "Database doesn't support feature(s): %s" % ", ".join(features),
         "skipUnlessDBFeature",
     )
@@ -1641,7 +1546,9 @@ def skipUnlessDBFeature(*features):
 def skipUnlessAnyDBFeature(*features):
     """Skip a test unless a database has any of the named features."""
     return _deferredSkip(
-        lambda: not any(getattr(connection.features, feature) for feature in features),
+        lambda: not any(
+            getattr(connection.features, feature, False) for feature in features
+        ),
         "Database doesn't support any of the feature(s): %s" % ", ".join(features),
         "skipUnlessAnyDBFeature",
     )
@@ -1674,11 +1581,11 @@ class FSFilesHandler(WSGIHandler):
         * the host is provided as part of the base_url
         * the request's path isn't under the media path (or equal)
         """
-        return path.startswith(self.base_url.path) and not self.base_url.netloc
+        return path.startswith(self.base_url[2]) and not self.base_url[1]
 
     def file_path(self, url):
         """Return the relative path to the file on disk for the given URL."""
-        relative_url = url.removeprefix(self.base_url.path)
+        relative_url = url[len(self.base_url[2]) :]
         return url2pathname(relative_url)
 
     def get_response(self, request):
@@ -1759,9 +1666,7 @@ class LiveServerThread(threading.Thread):
         try:
             # Create the handler for serving static and media files
             handler = self.static_handler(_MediaFilesHandler(WSGIHandler()))
-            self.httpd = self._create_server(
-                connections_override=self.connections_override,
-            )
+            self.httpd = self._create_server()
             # If binding to port zero, assign the port allocated by the OS.
             if self.port == 0:
                 self.port = self.httpd.server_address[1]
@@ -1783,12 +1688,11 @@ class LiveServerThread(threading.Thread):
         )
 
     def terminate(self):
-        if self.is_ready.is_set():
-            if hasattr(self, "httpd"):
-                # Stop the WSGI server
-                self.httpd.shutdown()
-                self.httpd.server_close()
-            self.join()
+        if hasattr(self, "httpd"):
+            # Stop the WSGI server
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        self.join()
 
 
 class LiveServerTestCase(TransactionTestCase):
@@ -1798,9 +1702,9 @@ class LiveServerTestCase(TransactionTestCase):
     framework, such as Selenium for example, instead of the built-in dummy
     client.
     It inherits from TransactionTestCase instead of TestCase because the
-    threads don't share the same transactions (unless if using in-memory
-    sqlite) and each thread needs to commit all their transactions so that the
-    other thread can see the changes.
+    threads don't share the same transactions (unless if using in-memory sqlite)
+    and each thread needs to commit all their transactions so that the other
+    thread can see the changes.
     """
 
     host = "localhost"
@@ -1829,9 +1733,11 @@ class LiveServerTestCase(TransactionTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.enterClassContext(
-            modify_settings(ALLOWED_HOSTS={"append": cls.allowed_host})
+        cls._live_server_modified_settings = modify_settings(
+            ALLOWED_HOSTS={"append": cls.allowed_host},
         )
+        cls._live_server_modified_settings.enable()
+        cls.addClassCleanup(cls._live_server_modified_settings.disable)
         cls._start_server_thread()
 
     @classmethod

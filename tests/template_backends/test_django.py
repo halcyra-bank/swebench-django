@@ -11,6 +11,7 @@ from .test_dummy import TemplateStringsTests
 
 
 class DjangoTemplatesTests(TemplateStringsTests):
+
     engine_class = DjangoTemplates
     backend_name = "django"
     request_factory = RequestFactory()
@@ -175,25 +176,27 @@ class DjangoTemplatesTests(TemplateStringsTests):
             "Hello, Bob &amp; Jim",
         )
 
-    def test_default_template_loaders(self):
-        """The cached template loader is always enabled by default."""
-        for debug in (True, False):
-            with self.subTest(DEBUG=debug), self.settings(DEBUG=debug):
-                engine = DjangoTemplates(
-                    {"DIRS": [], "APP_DIRS": True, "NAME": "django", "OPTIONS": {}}
-                )
-                self.assertEqual(
-                    engine.engine.loaders,
-                    [
-                        (
-                            "django.template.loaders.cached.Loader",
-                            [
-                                "django.template.loaders.filesystem.Loader",
-                                "django.template.loaders.app_directories.Loader",
-                            ],
-                        )
-                    ],
-                )
+    default_loaders = [
+        "django.template.loaders.filesystem.Loader",
+        "django.template.loaders.app_directories.Loader",
+    ]
+
+    @override_settings(DEBUG=False)
+    def test_non_debug_default_template_loaders(self):
+        engine = DjangoTemplates(
+            {"DIRS": [], "APP_DIRS": True, "NAME": "django", "OPTIONS": {}}
+        )
+        self.assertEqual(
+            engine.engine.loaders,
+            [("django.template.loaders.cached.Loader", self.default_loaders)],
+        )
+
+    @override_settings(DEBUG=True)
+    def test_debug_default_template_loaders(self):
+        engine = DjangoTemplates(
+            {"DIRS": [], "APP_DIRS": True, "NAME": "django", "OPTIONS": {}}
+        )
+        self.assertEqual(engine.engine.loaders, self.default_loaders)
 
     def test_dirs_pathlib(self):
         engine = DjangoTemplates(

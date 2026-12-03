@@ -4,19 +4,17 @@ import unittest
 from django.apps.registry import Apps
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.test import TestCase, skipUnlessDBFeature
+from django.test import TestCase
 
 from .models import (
     CustomPKModel,
     FlexibleDatePost,
     ModelToValidate,
     Post,
-    UniqueDbDefaultExpressionModel,
     UniqueErrorsModel,
     UniqueFieldsModel,
     UniqueForDateModel,
     UniqueFuncConstraintModel,
-    UniqueTogetherDbDefaultExpressionModel,
     UniqueTogetherModel,
 )
 
@@ -148,43 +146,9 @@ class PerformUniqueChecksTest(TestCase):
             mtv = ModelToValidate(number=10, name="Some Name")
             mtv.full_clean()
 
-    def test_unique_db_default(self):
-        UniqueFieldsModel.objects.create(unique_charfield="foo", non_unique_field=42)
-        um = UniqueFieldsModel(unique_charfield="bar", non_unique_field=42)
-        with self.assertRaises(ValidationError) as cm:
-            um.full_clean()
-        self.assertEqual(
-            cm.exception.message_dict,
-            {
-                "unique_integerfield": [
-                    "Unique fields model with this Unique integerfield already exists."
-                ]
-            },
-        )
-
-    @skipUnlessDBFeature("supports_expression_defaults")
-    def test_unique_db_default_expression(self):
-        """
-        A unique field whose db_default is a non-constant expression cannot
-        be validated before the value is generated on INSERT, so the unique
-        check is skipped (uniqueness is enforced by the database constraint).
-        """
-        UniqueDbDefaultExpressionModel.objects.create()
-        m = UniqueDbDefaultExpressionModel()
+    def test_func_unique_check_not_performed(self):
         with self.assertNumQueries(0):
-            m.full_clean()
-
-    @skipUnlessDBFeature("supports_expression_defaults")
-    def test_unique_together_db_default_expression(self):
-        """
-        A unique check containing a field with a non-constant db_default is
-        skipped entirely; a partial lookup on the remaining fields would be
-        incorrect.
-        """
-        UniqueTogetherDbDefaultExpressionModel.objects.create(number=1)
-        m = UniqueTogetherDbDefaultExpressionModel(number=1)
-        with self.assertNumQueries(0):
-            m.full_clean()
+            UniqueFuncConstraintModel(field="some name").full_clean()
 
     def test_unique_for_date(self):
         Post.objects.create(

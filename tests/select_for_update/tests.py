@@ -13,8 +13,6 @@ from django.db import (
     router,
     transaction,
 )
-from django.db.models import F, Value
-from django.db.models.functions import Concat
 from django.test import (
     TransactionTestCase,
     override_settings,
@@ -35,6 +33,7 @@ from .models import (
 
 
 class SelectForUpdateTests(TransactionTestCase):
+
     available_apps = ["select_for_update"]
 
     def setUp(self):
@@ -152,15 +151,6 @@ class SelectForUpdateTests(TransactionTestCase):
         self.assertTrue(self.has_for_update_sql(ctx.captured_queries, of=expected))
 
     @skipUnlessDBFeature("has_select_for_update_of")
-    def test_for_update_of_values_list(self):
-        queries = Person.objects.select_for_update(
-            of=("self",),
-        ).values_list(Concat(Value("Dr. "), F("name")), "born")
-        with transaction.atomic():
-            values = queries.get(pk=self.person.pk)
-        self.assertSequenceEqual(values, ("Dr. Reinhardt", self.city1.pk))
-
-    @skipUnlessDBFeature("has_select_for_update_of")
     def test_for_update_sql_model_inheritance_generated_of(self):
         with transaction.atomic(), CaptureQueriesContext(connection) as ctx:
             list(EUCountry.objects.select_for_update(of=("self",)))
@@ -253,7 +243,7 @@ class SelectForUpdateTests(TransactionTestCase):
     def test_for_update_sql_model_proxy_generated_of(self):
         with transaction.atomic(), CaptureQueriesContext(connection) as ctx:
             list(
-                CityCountryProxy.objects.select_related("country").select_for_update(
+                CityCountryProxy.objects.select_related("country",).select_for_update(
                     of=("country",),
                 )
             )
@@ -301,7 +291,7 @@ class SelectForUpdateTests(TransactionTestCase):
             qs = Person.objects.select_for_update(of=("self", "born"))
             self.assertIs(qs.exists(), True)
 
-    @skipUnlessDBFeature("has_select_for_update_nowait", "supports_transactions")
+    @skipUnlessDBFeature("has_select_for_update_nowait")
     def test_nowait_raises_error_on_block(self):
         """
         If nowait is specified, we expect an error to be raised rather
@@ -322,7 +312,7 @@ class SelectForUpdateTests(TransactionTestCase):
         self.end_blocking_transaction()
         self.assertIsInstance(status[-1], DatabaseError)
 
-    @skipUnlessDBFeature("has_select_for_update_skip_locked", "supports_transactions")
+    @skipUnlessDBFeature("has_select_for_update_skip_locked")
     def test_skip_locked_skips_locked_rows(self):
         """
         If skip_locked is specified, the locked row is skipped resulting in
@@ -432,7 +422,7 @@ class SelectForUpdateTests(TransactionTestCase):
             with self.subTest(name=name):
                 with self.assertRaisesMessage(FieldError, msg % name):
                     with transaction.atomic():
-                        Person.objects.select_related("born", "profile").exclude(
+                        Person.objects.select_related("born", "profile",).exclude(
                             profile=None
                         ).select_for_update(of=(name,)).get()
 
@@ -501,7 +491,7 @@ class SelectForUpdateTests(TransactionTestCase):
                     str(Person.objects.filter(name="foo").select_for_update().query),
                 )
 
-    @skipUnlessDBFeature("has_select_for_update", "supports_transactions")
+    @skipUnlessDBFeature("has_select_for_update")
     def test_for_update_requires_transaction(self):
         """
         A TransactionManagementError is raised
@@ -511,7 +501,7 @@ class SelectForUpdateTests(TransactionTestCase):
         with self.assertRaisesMessage(transaction.TransactionManagementError, msg):
             list(Person.objects.select_for_update())
 
-    @skipUnlessDBFeature("has_select_for_update", "supports_transactions")
+    @skipUnlessDBFeature("has_select_for_update")
     def test_for_update_requires_transaction_only_in_execution(self):
         """
         No TransactionManagementError is raised
@@ -602,14 +592,14 @@ class SelectForUpdateTests(TransactionTestCase):
         # find that it has updated the person's name.
         self.assertFalse(thread.is_alive())
 
-        # We must commit the transaction to ensure that MySQL gets a fresh
-        # read, since by default it runs in REPEATABLE READ mode
+        # We must commit the transaction to ensure that MySQL gets a fresh read,
+        # since by default it runs in REPEATABLE READ mode
         transaction.commit()
 
         p = Person.objects.get(pk=self.person.pk)
         self.assertEqual("Fred", p.name)
 
-    @skipUnlessDBFeature("has_select_for_update", "supports_transactions")
+    @skipUnlessDBFeature("has_select_for_update")
     def test_raw_lock_not_available(self):
         """
         Running a raw query which can't obtain a FOR UPDATE lock raises

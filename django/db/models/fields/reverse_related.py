@@ -9,12 +9,11 @@ They also act as reverse fields for the purposes of the Meta API because
 they're the closest concept currently available.
 """
 
-from functools import cached_property
-
 from django.core import exceptions
+from django.utils.functional import cached_property
 from django.utils.hashable import make_hashable
 
-from ..utils import get_blank_choice_label
+from . import BLANK_CHOICE_DASH
 from .mixins import FieldCacheMixin
 
 
@@ -64,8 +63,7 @@ class ForeignObjectRel(FieldCacheMixin):
     # AttributeError
     @cached_property
     def hidden(self):
-        """Should the related object be hidden?"""
-        return bool(self.related_name) and self.related_name[-1] == "+"
+        return self.is_hidden()
 
     @cached_property
     def name(self):
@@ -115,12 +113,6 @@ class ForeignObjectRel(FieldCacheMixin):
 
     def get_lookup(self, lookup_name):
         return self.field.get_lookup(lookup_name)
-
-    def get_lookups(self):
-        return self.field.get_lookups()
-
-    def get_transform(self, name):
-        return self.field.get_transform(name)
 
     def get_internal_type(self):
         return self.field.get_internal_type()
@@ -173,7 +165,7 @@ class ForeignObjectRel(FieldCacheMixin):
     def get_choices(
         self,
         include_blank=True,
-        blank_choice=None,
+        blank_choice=BLANK_CHOICE_DASH,
         limit_choices_to=None,
         ordering=(),
     ):
@@ -184,16 +176,18 @@ class ForeignObjectRel(FieldCacheMixin):
         Analog of django.db.models.fields.Field.get_choices(), provided
         initially for utilization by RelatedFieldListFilter.
         """
-        if blank_choice is None:
-            blank_choice = [("", get_blank_choice_label())]
         limit_choices_to = limit_choices_to or self.limit_choices_to
         qs = self.related_model._default_manager.complex_filter(limit_choices_to)
         if ordering:
             qs = qs.order_by(*ordering)
         return (blank_choice if include_blank else []) + [(x.pk, str(x)) for x in qs]
 
-    def get_joining_fields(self):
-        return self.field.get_reverse_joining_fields()
+    def is_hidden(self):
+        """Should the related object be hidden?"""
+        return bool(self.related_name) and self.related_name[-1] == "+"
+
+    def get_joining_columns(self):
+        return self.field.get_reverse_joining_columns()
 
     def get_extra_restriction(self, alias, related_alias):
         return self.field.get_extra_restriction(related_alias, alias)
@@ -207,10 +201,6 @@ class ForeignObjectRel(FieldCacheMixin):
         # By default foreign object doesn't relate to any remote field (for
         # example custom multicolumn joins currently have no remote field).
         self.field_name = None
-
-    @cached_property
-    def accessor_name(self):
-        return self.get_accessor_name()
 
     def get_accessor_name(self, model=None):
         # This method encapsulates the logic that decides what name to give an
@@ -240,13 +230,12 @@ class ForeignObjectRel(FieldCacheMixin):
     def path_infos(self):
         return self.get_path_info()
 
-    @cached_property
-    def cache_name(self):
+    def get_cache_name(self):
         """
         Return the name of the cache key to use for storing an instance of the
         forward model on the reverse model.
         """
-        return self.accessor_name
+        return self.get_accessor_name()
 
 
 class ManyToOneRel(ForeignObjectRel):
@@ -294,7 +283,7 @@ class ManyToOneRel(ForeignObjectRel):
 
     @property
     def identity(self):
-        return (*super().identity, self.field_name)
+        return super().identity + (self.field_name,)
 
     def get_related_field(self):
         """
@@ -385,8 +374,7 @@ class ManyToManyRel(ForeignObjectRel):
 
     @property
     def identity(self):
-        return (
-            *super().identity,
+        return super().identity + (
             self.through,
             make_hashable(self.through_fields),
             self.db_constraint,

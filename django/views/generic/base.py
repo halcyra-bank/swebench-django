@@ -1,6 +1,4 @@
 import logging
-from inspect import iscoroutinefunction, markcoroutinefunction
-from urllib.parse import urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 from django.http import (
@@ -13,8 +11,6 @@ from django.http import (
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils.decorators import classonlymethod
-from django.utils.functional import classproperty
-from django.utils.log import log_response
 
 logger = logging.getLogger("django.request")
 
@@ -49,7 +45,6 @@ class View:
         "head",
         "options",
         "trace",
-        "query",
     ]
 
     def __init__(self, **kwargs):
@@ -61,23 +56,6 @@ class View:
         # instance, or raise an error.
         for key, value in kwargs.items():
             setattr(self, key, value)
-
-    @classproperty
-    def view_is_async(cls):
-        handlers = [
-            getattr(cls, method)
-            for method in cls.http_method_names
-            if (method != "options" and hasattr(cls, method))
-        ]
-        if not handlers:
-            return False
-        is_async = iscoroutinefunction(handlers[0])
-        if not all(iscoroutinefunction(h) == is_async for h in handlers[1:]):
-            raise ImproperlyConfigured(
-                f"{cls.__qualname__} HTTP handlers must either be all sync or all "
-                "async."
-            )
-        return is_async
 
     @classonlymethod
     def as_view(cls, **initkwargs):
@@ -118,10 +96,6 @@ class View:
         # the dispatch method.
         view.__dict__.update(cls.dispatch.__dict__)
 
-        # Mark the callback if the view class is async.
-        if cls.view_is_async:
-            markcoroutinefunction(view)
-
         return view
 
     def setup(self, request, *args, **kwargs):
@@ -136,46 +110,29 @@ class View:
         # Try to dispatch to the right method; if a method doesn't exist,
         # defer to the error handler. Also defer to the error handler if the
         # request method isn't on the approved list.
-        method = request.method.lower()
-        if method in self.http_method_names:
-            handler = getattr(self, method, self.http_method_not_allowed)
+        if request.method.lower() in self.http_method_names:
+            handler = getattr(
+                self, request.method.lower(), self.http_method_not_allowed
+            )
         else:
             handler = self.http_method_not_allowed
         return handler(request, *args, **kwargs)
 
     def http_method_not_allowed(self, request, *args, **kwargs):
-        response = HttpResponseNotAllowed(self._allowed_methods())
-        log_response(
+        logger.warning(
             "Method Not Allowed (%s): %s",
             request.method,
             request.path,
-            response=response,
-            request=request,
+            extra={"status_code": 405, "request": request},
         )
-
-        if self.view_is_async:
-
-            async def func():
-                return response
-
-            return func()
-        else:
-            return response
+        return HttpResponseNotAllowed(self._allowed_methods())
 
     def options(self, request, *args, **kwargs):
         """Handle responding to requests for the OPTIONS HTTP verb."""
         response = HttpResponse()
         response.headers["Allow"] = ", ".join(self._allowed_methods())
         response.headers["Content-Length"] = "0"
-
-        if self.view_is_async:
-
-            async def func():
-                return response
-
-            return func()
-        else:
-            return response
+        return response
 
     def _allowed_methods(self):
         return [m.upper() for m in self.http_method_names if hasattr(self, m)]
@@ -236,7 +193,6 @@ class RedirectView(View):
     url = None
     pattern_name = None
     query_string = False
-    preserve_request = False
 
     def get_redirect_url(self, *args, **kwargs):
         """
@@ -253,25 +209,21 @@ class RedirectView(View):
 
         args = self.request.META.get("QUERY_STRING", "")
         if args and self.query_string:
-            if urlparse(url).query:
-                url = f"{url}&{args}"
-            else:
-                url = f"{url}?{args}"
+            url = "%s?%s" % (url, args)
         return url
 
     def get(self, request, *args, **kwargs):
         url = self.get_redirect_url(*args, **kwargs)
         if url:
             if self.permanent:
-                return HttpResponsePermanentRedirect(
-                    url, preserve_request=self.preserve_request
-                )
+                return HttpResponsePermanentRedirect(url)
             else:
-                return HttpResponseRedirect(url, preserve_request=self.preserve_request)
+                return HttpResponseRedirect(url)
         else:
-            response = HttpResponseGone()
-            log_response("Gone: %s", request.path, response=response, request=request)
-            return response
+            logger.warning(
+                "Gone: %s", request.path, extra={"status_code": 410, "request": request}
+            )
+            return HttpResponseGone()
 
     def head(self, request, *args, **kwargs):
         return self.get(request, *args, **kwargs)
@@ -289,7 +241,4 @@ class RedirectView(View):
         return self.get(request, *args, **kwargs)
 
     def patch(self, request, *args, **kwargs):
-        return self.get(request, *args, **kwargs)
-
-    def query(self, request, *args, **kwargs):
         return self.get(request, *args, **kwargs)

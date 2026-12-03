@@ -6,25 +6,23 @@ import copy
 import datetime
 import warnings
 from collections import defaultdict
-from graphlib import CycleError, TopologicalSorter
 from itertools import chain
 
-from django.forms.utils import flatatt, to_current_timezone
+from django.forms.utils import to_current_timezone
 from django.templatetags.static import static
 from django.utils import formats
-from django.utils.choices import normalize_choices
+from django.utils.datastructures import OrderedSet
 from django.utils.dates import MONTHS
 from django.utils.formats import get_format
 from django.utils.html import format_html, html_safe
 from django.utils.regex_helper import _lazy_re_compile
 from django.utils.safestring import mark_safe
+from django.utils.topological_sort import CyclicDependencyError, stable_topological_sort
 from django.utils.translation import gettext_lazy as _
 
 from .renderers import get_default_renderer
 
 __all__ = (
-    "Script",
-    "Stylesheet",
     "Media",
     "MediaDefiningClass",
     "Widget",
@@ -32,9 +30,6 @@ __all__ = (
     "NumberInput",
     "EmailInput",
     "URLInput",
-    "ColorInput",
-    "SearchInput",
-    "TelInput",
     "PasswordInput",
     "HiddenInput",
     "MultipleHiddenInput",
@@ -64,79 +59,6 @@ class MediaOrderConflictWarning(RuntimeWarning):
 
 
 @html_safe
-class MediaAsset:
-    element_template = "{path}"
-
-    def __init__(self, path, **attributes):
-        self._path = path
-        self.attributes = attributes
-
-    def __eq__(self, other):
-        # Compare path and attrs to ensure performant comparison
-        # in Media.merge.
-        return (
-            self.__class__ is other.__class__
-            and self._path == other._path
-            and self.attributes == other.attributes
-        ) or (isinstance(other, str) and self._path == other)
-
-    def __hash__(self):
-        # Compare path and attrs to ensure performant comparison
-        # in Media.merge.
-        if self.attributes:
-            return hash(self._path) ^ hash(frozenset(self.attributes.items()))
-        return hash(self._path)
-
-    def __str__(self):
-        return self.render()
-
-    def __repr__(self):
-        return f"{type(self).__qualname__}({self._path!r})"
-
-    def render(self, *, attrs=None):
-        if (
-            attrs
-            and self.attributes
-            and (conflicts := attrs.keys() & self.attributes.keys())
-        ):
-            conflicts = ", ".join(sorted(conflicts))
-            raise ValueError(
-                f"{self.__class__.__qualname__} has conflicting attributes: "
-                f"{conflicts}"
-            )
-        return format_html(
-            self.element_template,
-            path=self.path,
-            attributes=flatatt({**(attrs or {}), **self.attributes}),
-        )
-
-    @property
-    def path(self):
-        """
-        Ensure an absolute path.
-        Relative paths are resolved via the {% static %} template tag.
-        """
-        if self._path.startswith(("http://", "https://", "/")):
-            return self._path
-        return static(self._path)
-
-
-class Script(MediaAsset):
-    element_template = '<script src="{path}"{attributes}></script>'
-
-    def __init__(self, src, **attributes):
-        # Alter the signature to allow src to be passed as a keyword argument.
-        super().__init__(src, **attributes)
-
-
-class Stylesheet(MediaAsset):
-    element_template = '<link href="{path}"{attributes}>'
-
-    def __init__(self, href, **attributes):
-        super().__init__(path=href, rel="stylesheet", **attributes)
-
-
-@html_safe
 class Media:
     def __init__(self, media=None, css=None, js=None):
         if media is not None:
@@ -147,22 +69,8 @@ class Media:
                 css = {}
             if js is None:
                 js = []
-        self._css_lists = [self._normalize_css(css)]
-        self._js_lists = [self._normalize_js(js)]
-
-    @staticmethod
-    def _normalize_js(js):
-        return [(path if hasattr(path, "__html__") else Script(path)) for path in js]
-
-    @staticmethod
-    def _normalize_css(css):
-        return {
-            medium: [
-                (path if hasattr(path, "__html__") else Stylesheet(path, media=medium))
-                for path in paths
-            ]
-            for medium, paths in css.items()
-        }
+        self._css_lists = [css]
+        self._js_lists = [js]
 
     def __repr__(self):
         return "Media(css=%r, js=%r)" % (self._css, self._js)
@@ -182,35 +90,35 @@ class Media:
     def _js(self):
         return self.merge(*self._js_lists)
 
-    def render(self, *, attrs=None):
+    def render(self):
         return mark_safe(
             "\n".join(
                 chain.from_iterable(
-                    getattr(self, "render_" + name)(attrs=attrs) for name in MEDIA_TYPES
+                    getattr(self, "render_" + name)() for name in MEDIA_TYPES
                 )
             )
         )
 
-    def render_js(self, *, attrs=None):
+    def render_js(self):
         return [
-            (
-                path.render(attrs=attrs)
-                if isinstance(path, MediaAsset)
-                else path.__html__()
-            )
+            path.__html__()
+            if hasattr(path, "__html__")
+            else format_html('<script src="{}"></script>', self.absolute_path(path))
             for path in self._js
         ]
 
-    def render_css(self, *, attrs=None):
-        # To keep rendering order consistent, we can't just iterate over
-        # items(). We need to sort the keys, and iterate over the sorted list.
+    def render_css(self):
+        # To keep rendering order consistent, we can't just iterate over items().
+        # We need to sort the keys, and iterate over the sorted list.
         media = sorted(self._css)
         return chain.from_iterable(
             [
-                (
-                    path.render(attrs=attrs)
-                    if isinstance(path, MediaAsset)
-                    else path.__html__()
+                path.__html__()
+                if hasattr(path, "__html__")
+                else format_html(
+                    '<link href="{}" media="{}" rel="stylesheet">',
+                    self.absolute_path(path),
+                    medium,
                 )
                 for path in self._css[medium]
             ]
@@ -243,27 +151,31 @@ class Media:
         in a certain order. In JavaScript you may not be able to reference a
         global or in CSS you might want to override a style.
         """
-        ts = TopologicalSorter()
-        for head, *tail in filter(None, lists):
-            ts.add(head)  # Ensure that the first items are included.
-            for item in tail:
-                if head != item:  # Avoid circular dependency to self.
-                    ts.add(item, head)
+        dependency_graph = defaultdict(set)
+        all_items = OrderedSet()
+        for list_ in filter(None, lists):
+            head = list_[0]
+            # The first items depend on nothing but have to be part of the
+            # dependency graph to be included in the result.
+            dependency_graph.setdefault(head, set())
+            for item in list_:
+                all_items.add(item)
+                # No self dependencies
+                if head != item:
+                    dependency_graph[item].add(head)
                 head = item
         try:
-            return list(ts.static_order())
-        except CycleError:
+            return stable_topological_sort(all_items, dependency_graph)
+        except CyclicDependencyError:
             warnings.warn(
                 "Detected duplicate Media files in an opposite order: {}".format(
                     ", ".join(repr(list_) for list_ in lists)
                 ),
                 MediaOrderConflictWarning,
             )
-            return list(dict.fromkeys(chain.from_iterable(filter(None, lists))))
+            return list(all_items)
 
     def __add__(self, other):
-        if not isinstance(other, Media):
-            return NotImplemented
         combined = Media()
         combined._css_lists = self._css_lists[:]
         combined._js_lists = self._js_lists[:]
@@ -295,7 +207,7 @@ def media_property(cls):
                 else:
                     m = Media()
                     for medium in extend:
-                        m += base[medium]
+                        m = m + base[medium]
                 return m + Media(definition)
             return Media(definition)
         return base
@@ -322,7 +234,6 @@ class Widget(metaclass=MediaDefiningClass):
     is_localized = False
     is_required = False
     supports_microseconds = True
-    use_fieldset = False
 
     def __init__(self, attrs=None):
         self.attrs = {} if attrs is None else attrs.copy()
@@ -345,14 +256,7 @@ class Widget(metaclass=MediaDefiningClass):
         """
         Return a value as it should appear when rendered in a template.
         """
-        from django.db.models.expressions import DatabaseDefault
-
-        if (
-            value == ""
-            or value is None
-            # Empty value when db_default is used.
-            or isinstance(value, DatabaseDefault)
-        ):
+        if value == "" or value is None:
             return None
         if self.is_localized:
             return formats.localize_input(value)
@@ -396,8 +300,8 @@ class Widget(metaclass=MediaDefiningClass):
 
     def id_for_label(self, id_):
         """
-        Return the HTML ID attribute of this Widget for use by a <label>, given
-        the ID of the field. Return an empty string if no ID is available.
+        Return the HTML ID attribute of this Widget for use by a <label>,
+        given the ID of the field. Return None if no ID is available.
 
         This hook is necessary because some widgets have multiple HTML
         elements and, thus, multiple IDs. In that case, this method should
@@ -448,21 +352,6 @@ class EmailInput(Input):
 class URLInput(Input):
     input_type = "url"
     template_name = "django/forms/widgets/url.html"
-
-
-class ColorInput(Input):
-    input_type = "color"
-    template_name = "django/forms/widgets/color.html"
-
-
-class SearchInput(Input):
-    input_type = "search"
-    template_name = "django/forms/widgets/search.html"
-
-
-class TelInput(Input):
-    input_type = "tel"
-    template_name = "django/forms/widgets/tel.html"
 
 
 class PasswordInput(Input):
@@ -523,27 +412,9 @@ class MultipleHiddenInput(HiddenInput):
 
 
 class FileInput(Input):
-    allow_multiple_selected = False
     input_type = "file"
     needs_multipart_form = True
     template_name = "django/forms/widgets/file.html"
-
-    def __init__(self, attrs=None):
-        if (
-            attrs is not None
-            and not self.allow_multiple_selected
-            and attrs.get("multiple", False)
-        ):
-            raise ValueError(
-                "%s doesn't support uploading multiple files."
-                % self.__class__.__qualname__
-            )
-        if self.allow_multiple_selected:
-            if attrs is None:
-                attrs = {"multiple": True}
-            else:
-                attrs.setdefault("multiple", True)
-        super().__init__(attrs)
 
     def format_value(self, value):
         """File input never renders a value."""
@@ -551,13 +422,7 @@ class FileInput(Input):
 
     def value_from_datadict(self, data, files, name):
         "File widgets take data from FILES, not POST"
-        getter = files.get
-        if self.allow_multiple_selected:
-            try:
-                getter = files.getlist
-            except AttributeError:
-                pass
-        return getter(name)
+        return files.get(name)
 
     def value_omitted_from_data(self, data, files, name):
         return name not in files
@@ -574,8 +439,6 @@ class ClearableFileInput(FileInput):
     initial_text = _("Currently")
     input_text = _("Change")
     template_name = "django/forms/widgets/clearable_file_input.html"
-    checked = False
-    use_fieldset = False
 
     def clear_checkbox_name(self, name):
         """
@@ -617,23 +480,20 @@ class ClearableFileInput(FileInput):
                 "clear_checkbox_label": self.clear_checkbox_label,
             }
         )
-        context["widget"]["attrs"].setdefault("disabled", False)
-        context["widget"]["attrs"]["checked"] = self.checked
         return context
 
     def value_from_datadict(self, data, files, name):
         upload = super().value_from_datadict(data, files, name)
-        self.checked = self.clear_checkbox_name(name) in data
         if not self.is_required and CheckboxInput().value_from_datadict(
             data, files, self.clear_checkbox_name(name)
         ):
+
             if upload:
                 # If the user contradicts themselves (uploads a new file AND
                 # checks the "clear" checkbox), we return a unique marker
                 # object that FileField will turn into a ValidationError.
                 return FILE_INPUT_CONTRADICTION
-            # False signals to clear any existing value, as opposed to just
-            # None
+            # False signals to clear any existing value, as opposed to just None
             return False
         return upload
 
@@ -646,7 +506,6 @@ class ClearableFileInput(FileInput):
 
 class Textarea(Widget):
     template_name = "django/forms/widgets/textarea.html"
-    input_type = "textarea"
 
     def __init__(self, attrs=None):
         # Use slightly better defaults than HTML's 20x2 box
@@ -740,7 +599,10 @@ class ChoiceWidget(Widget):
 
     def __init__(self, attrs=None, choices=()):
         super().__init__(attrs)
-        self.choices = choices
+        # choices can be any iterable, but we may need to render this widget
+        # multiple times. Thus, collapse it into a list so it can be consumed
+        # more than once.
+        self.choices = list(choices)
 
     def __deepcopy__(self, memo):
         obj = copy.copy(self)
@@ -858,14 +720,6 @@ class ChoiceWidget(Widget):
             value = [value]
         return [str(v) if v is not None else "" for v in value]
 
-    @property
-    def choices(self):
-        return self._choices
-
-    @choices.setter
-    def choices(self, value):
-        self._choices = normalize_choices(value)
-
 
 class Select(ChoiceWidget):
     input_type = "select"
@@ -967,7 +821,6 @@ class RadioSelect(ChoiceWidget):
     input_type = "radio"
     template_name = "django/forms/widgets/radio.html"
     option_template_name = "django/forms/widgets/radio_option.html"
-    use_fieldset = True
 
     def id_for_label(self, id_, index=None):
         """
@@ -1009,7 +862,6 @@ class MultiWidget(Widget):
     """
 
     template_name = "django/forms/widgets/multiwidget.html"
-    use_fieldset = True
 
     def __init__(self, widgets, attrs=None):
         if isinstance(widgets, dict):
@@ -1029,9 +881,9 @@ class MultiWidget(Widget):
         if self.is_localized:
             for widget in self.widgets:
                 widget.is_localized = self.is_localized
-        # value is a list/tuple of values, each corresponding to a widget
+        # value is a list of values, each corresponding to a widget
         # in self.widgets.
-        if not isinstance(value, (list, tuple)):
+        if not isinstance(value, list):
             value = self.decompress(value)
 
         final_attrs = context["widget"]["attrs"]
@@ -1089,7 +941,7 @@ class MultiWidget(Widget):
         """
         media = Media()
         for w in self.widgets:
-            media += w.media
+            media = media + w.media
         return media
 
     media = property(_get_media)
@@ -1175,7 +1027,6 @@ class SelectDateWidget(Widget):
     input_type = "select"
     select_widget = Select
     date_re = _lazy_re_compile(r"(\d{4}|0)-(\d\d?)-(\d\d?)$")
-    use_fieldset = True
 
     def __init__(self, attrs=None, years=None, months=None, empty_label=None):
         self.attrs = attrs or {}
@@ -1313,8 +1164,6 @@ class SelectDateWidget(Widget):
                 # Return pseudo-ISO dates with zeros for any unselected values,
                 # e.g. '2017-0-23'.
                 return "%s-%s-%s" % (y or 0, m or 0, d or 0)
-            except OverflowError:
-                return "0-0-0"
             return date_value.strftime(input_format)
         return data.get(name)
 

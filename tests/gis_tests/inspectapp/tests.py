@@ -2,11 +2,10 @@ import os
 import re
 from io import StringIO
 
-from django.contrib.gis.gdal import Driver, GDALException
+from django.contrib.gis.gdal import GDAL_VERSION, Driver, GDALException
 from django.contrib.gis.utils.ogrinspect import ogrinspect
 from django.core.management import call_command
 from django.db import connection, connections
-from django.db.backends.sqlite3.creation import DatabaseCreation
 from django.test import SimpleTestCase, TestCase, skipUnlessDBFeature
 from django.test.utils import modify_settings
 
@@ -14,7 +13,6 @@ from ..test_data import TEST_DATA
 from .models import AllOGRFields
 
 
-@skipUnlessDBFeature("supports_inspectdb")
 class InspectDbTests(TestCase):
     def test_geom_columns(self):
         """
@@ -91,7 +89,8 @@ class OGRInspectTest(SimpleTestCase):
         # Same test with a 25D-type geometry field
         shp_file = os.path.join(TEST_DATA, "gas_lines", "gas_leitung.shp")
         model_def = ogrinspect(shp_file, "MyModel", multi_geom=True)
-        self.assertIn("geom = models.MultiLineStringField(srid=31253)", model_def)
+        srid = "-1" if GDAL_VERSION < (2, 3) else "31253"
+        self.assertIn("geom = models.MultiLineStringField(srid=%s)" % srid, model_def)
 
     def test_date_field(self):
         shp_file = os.path.join(TEST_DATA, "cities", "cities.shp")
@@ -120,8 +119,8 @@ class OGRInspectTest(SimpleTestCase):
             self.skipTest("Unable to setup an OGR connection to your database")
 
         try:
-            # Writing shapefiles via GDAL currently does not support writing
-            # OGRTime fields, so we need to actually use a database
+            # Writing shapefiles via GDAL currently does not support writing OGRTime
+            # fields, so we need to actually use a database
             model_def = ogrinspect(
                 ogr_db,
                 "Measurement",
@@ -142,17 +141,25 @@ class OGRInspectTest(SimpleTestCase):
             )
         )
 
-        # The ordering of model fields might vary depending on several factors.
-        self.assertIn(
-            "    f_decimal = models.DecimalField(max_digits=0, decimal_places=0)",
-            model_def,
-        )
+        # The ordering of model fields might vary depending on several factors
+        # (version of GDAL, etc.).
+        if connection.vendor == "sqlite":
+            # SpatiaLite introspection is somewhat lacking (#29461).
+            self.assertIn("    f_decimal = models.CharField(max_length=0)", model_def)
+        else:
+            self.assertIn(
+                "    f_decimal = models.DecimalField(max_digits=0, decimal_places=0)",
+                model_def,
+            )
         self.assertIn("    f_int = models.IntegerField()", model_def)
         if not connection.ops.mariadb:
             # Probably a bug between GDAL and MariaDB on time fields.
             self.assertIn("    f_datetime = models.DateTimeField()", model_def)
             self.assertIn("    f_time = models.TimeField()", model_def)
-        self.assertIn("    f_float = models.FloatField()", model_def)
+        if connection.vendor == "sqlite":
+            self.assertIn("    f_float = models.CharField(max_length=0)", model_def)
+        else:
+            self.assertIn("    f_float = models.FloatField()", model_def)
         max_length = 0 if connection.vendor == "sqlite" else 10
         self.assertIn(
             "    f_char = models.CharField(max_length=%s)" % max_length, model_def
@@ -197,10 +204,10 @@ def get_ogr_db_string():
     GDAL will create its own connection to the database, so we re-use the
     connection settings from the Django test.
     """
-    db = connections.settings["default"]
+    db = connections.databases["default"]
 
-    # Map from the django backend into the OGR driver name and database
-    # identifier https://gdal.org/drivers/vector/
+    # Map from the django backend into the OGR driver name and database identifier
+    # https://gdal.org/drivers/vector/
     #
     # TODO: Support Oracle (OCI).
     drivers = {
@@ -226,7 +233,7 @@ def get_ogr_db_string():
         return None
 
     # SQLite/SpatiaLite in-memory databases
-    if DatabaseCreation.is_in_memory_db(db["NAME"]):
+    if db["NAME"] == ":memory:":
         return None
 
     # Build the params of the OGR database connection string

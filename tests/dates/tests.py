@@ -80,7 +80,7 @@ class DatesTests(TestCase):
                 datetime.date(2010, 7, 28),
             ],
         )
-        self.assertSequenceEqual(
+        self.assertQuerysetEqual(
             Article.objects.dates("comments__approval_date", "day"), []
         )
         self.assertSequenceEqual(

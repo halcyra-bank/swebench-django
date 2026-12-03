@@ -2,8 +2,9 @@ import warnings
 
 from django.test import SimpleTestCase
 from django.utils.deprecation import (
+    DeprecationInstanceCheck,
     RemovedAfterNextVersionWarning,
-    RemovedInDjango2028Warning,
+    RemovedInNextVersionWarning,
     RenameMethodsBase,
 )
 
@@ -24,13 +25,11 @@ class RenameMethodsTests(SimpleTestCase):
         the faulty method.
         """
         msg = "`Manager.old` method should be renamed `new`."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
 
             class Manager(metaclass=RenameManagerMethods):
                 def old(self):
                     pass
-
-        self.assertEqual(ctx.filename, __file__)
 
     def test_get_new_defined(self):
         """
@@ -49,22 +48,19 @@ class RenameMethodsTests(SimpleTestCase):
         self.assertEqual(len(recorded), 0)
 
         msg = "`Manager.old` is deprecated, use `new` instead."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
             manager.old()
-        self.assertEqual(ctx.filename, __file__)
 
     def test_get_old_defined(self):
         """
         Ensure `old` complains when only `old` is defined.
         """
         msg = "`Manager.old` method should be renamed `new`."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
 
             class Manager(metaclass=RenameManagerMethods):
                 def old(self):
                     pass
-
-        self.assertEqual(ctx.filename, __file__)
 
         manager = Manager()
 
@@ -74,9 +70,8 @@ class RenameMethodsTests(SimpleTestCase):
         self.assertEqual(len(recorded), 0)
 
         msg = "`Manager.old` is deprecated, use `new` instead."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
             manager.old()
-        self.assertEqual(ctx.filename, __file__)
 
     def test_deprecated_subclass_renamed(self):
         """
@@ -89,25 +84,21 @@ class RenameMethodsTests(SimpleTestCase):
                 pass
 
         msg = "`Deprecated.old` method should be renamed `new`."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
 
             class Deprecated(Renamed):
                 def old(self):
                     super().old()
 
-        self.assertEqual(ctx.filename, __file__)
-
         deprecated = Deprecated()
 
         msg = "`Renamed.old` is deprecated, use `new` instead."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
             deprecated.new()
-        self.assertEqual(ctx.filename, __file__)
 
         msg = "`Deprecated.old` is deprecated, use `new` instead."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
             deprecated.old()
-        self.assertEqual(ctx.filename, __file__)
 
     def test_renamed_subclass_deprecated(self):
         """
@@ -115,13 +106,11 @@ class RenameMethodsTests(SimpleTestCase):
         `old` subclass one that didn't.
         """
         msg = "`Deprecated.old` method should be renamed `new`."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
 
             class Deprecated(metaclass=RenameManagerMethods):
                 def old(self):
                     pass
-
-        self.assertEqual(ctx.filename, __file__)
 
         class Renamed(Deprecated):
             def new(self):
@@ -135,9 +124,8 @@ class RenameMethodsTests(SimpleTestCase):
         self.assertEqual(len(recorded), 0)
 
         msg = "`Renamed.old` is deprecated, use `new` instead."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
             renamed.old()
-        self.assertEqual(ctx.filename, __file__)
 
     def test_deprecated_subclass_renamed_and_mixins(self):
         """
@@ -159,24 +147,20 @@ class RenameMethodsTests(SimpleTestCase):
                 super().old()
 
         msg = "`DeprecatedMixin.old` method should be renamed `new`."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
 
             class Deprecated(DeprecatedMixin, RenamedMixin, Renamed):
                 pass
 
-        self.assertEqual(ctx.filename, __file__)
-
         deprecated = Deprecated()
 
         msg = "`RenamedMixin.old` is deprecated, use `new` instead."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
             deprecated.new()
-        self.assertEqual(ctx.filename, __file__)
 
         msg = "`DeprecatedMixin.old` is deprecated, use `new` instead."
-        with self.assertWarnsMessage(DeprecationWarning, msg) as ctx:
+        with self.assertWarnsMessage(DeprecationWarning, msg):
             deprecated.old()
-        self.assertEqual(ctx.filename, __file__)
 
     def test_removedafternextversionwarning_pending(self):
         self.assertTrue(
@@ -184,14 +168,12 @@ class RenameMethodsTests(SimpleTestCase):
         )
 
 
-# RemovedInDjango2028Warning.
-class DeprecatedWarningsTests(SimpleTestCase):
-    def test_removed_in_django_70_warning_alias(self):
-        msg = (
-            "RemovedInDjango2028Warning should be used instead of "
-            "RemovedInDjango70Warning."
-        )
-        with self.assertWarnsMessage(UserWarning, msg):
-            from django.utils.deprecation import RemovedInDjango70Warning
+class DeprecationInstanceCheckTest(SimpleTestCase):
+    def test_warning(self):
+        class Manager(metaclass=DeprecationInstanceCheck):
+            alternative = "fake.path.Foo"
+            deprecation_warning = RemovedInNextVersionWarning
 
-        self.assertIs(RemovedInDjango70Warning, RemovedInDjango2028Warning)
+        msg = "`Manager` is deprecated, use `fake.path.Foo` instead."
+        with self.assertWarnsMessage(RemovedInNextVersionWarning, msg):
+            isinstance(object, Manager)

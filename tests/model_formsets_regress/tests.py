@@ -259,7 +259,7 @@ class InlineFormsetTests(TestCase):
 
         self.assertTrue(formset.is_valid())
         formset.save()
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             dalnet.host_set.order_by("hostname"),
             Host.objects.filter(
                 hostname__in=[
@@ -407,8 +407,7 @@ class BaseCustomDeleteFormSet(BaseFormSet):
     A formset mix-in that lets a form decide if it's to be deleted.
     Works for BaseFormSets. Also works for ModelFormSets with #14099 fixed.
 
-    form.should_delete() is called. The formset delete field is also
-    suppressed.
+    form.should_delete() is called. The formset delete field is also suppressed.
     """
 
     def add_fields(self, form, index):
@@ -483,10 +482,7 @@ class FormfieldShouldDeleteFormTests(TestCase):
         data = dict(self.data)
         data["form-INITIAL_FORMS"] = 4
         data.update(
-            {
-                "form-%d-id" % i: user.pk
-                for i, user in enumerate(User.objects.order_by("pk"))
-            }
+            {"form-%d-id" % i: user.pk for i, user in enumerate(User.objects.all())}
         )
         formset = self.NormalFormset(data, queryset=User.objects.all())
         self.assertTrue(formset.is_valid())
@@ -520,10 +516,7 @@ class FormfieldShouldDeleteFormTests(TestCase):
         data = dict(self.data)
         data["form-INITIAL_FORMS"] = 4
         data.update(
-            {
-                "form-%d-id" % i: user.pk
-                for i, user in enumerate(User.objects.order_by("pk"))
-            }
+            {"form-%d-id" % i: user.pk for i, user in enumerate(User.objects.all())}
         )
         data.update(self.delete_all_ids)
         formset = self.DeleteFormset(data, queryset=User.objects.all())

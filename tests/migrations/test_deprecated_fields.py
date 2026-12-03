@@ -1,7 +1,7 @@
 from django.core.management import call_command
 from django.test import override_settings
 
-from .base import MigrationTestBase
+from .test_base import MigrationTestBase
 
 
 class Tests(MigrationTestBase):
