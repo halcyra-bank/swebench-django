@@ -24,6 +24,19 @@ class DatabaseClient(BaseDatabaseClient):
             args += ['-h', host]
         if port:
             args += ['-p', str(port)]
+
+        # Add SSL parameters if present
+        sslcert = conn_params.get('sslcert')
+        sslkey = conn_params.get('sslkey')
+        sslrootcert = conn_params.get('sslrootcert')
+
+        if sslcert:
+            args += ['--sslcert', sslcert]
+        if sslkey:
+            args += ['--sslkey', sslkey]
+        if sslrootcert:
+            args += ['--sslrootcert', sslrootcert]
+
         args += [dbname]
 
         sigint_handler = signal.getsignal(signal.SIGINT)
