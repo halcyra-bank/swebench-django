@@ -2,19 +2,18 @@ import datetime
 import pickle
 import sys
 import unittest
-from itertools import chain
 from operator import attrgetter
+from threading import Lock
 
-from django.core.exceptions import EmptyResultSet, FieldError, FullResultSet
+from django.core.exceptions import EmptyResultSet, FieldError
 from django.db import DEFAULT_DB_ALIAS, connection
-from django.db.models import CharField, Count, Exists, F, Max, OuterRef, Q
+from django.db.models import Count, Exists, F, Max, OuterRef, Q
 from django.db.models.expressions import RawSQL
-from django.db.models.functions import ExtractYear, Length, LTrim
 from django.db.models.sql.constants import LOUTER
-from django.db.models.sql.where import AND, OR, NothingNode, WhereNode
+from django.db.models.sql.where import NothingNode, WhereNode
 from django.test import SimpleTestCase, TestCase, skipUnlessDBFeature
-from django.test.utils import CaptureQueriesContext, ignore_warnings, register_lookup
-from django.utils.deprecation import RemovedInDjango2028Warning
+from django.test.utils import CaptureQueriesContext, ignore_warnings
+from django.utils.deprecation import RemovedInDjango50Warning
 
 from .models import (
     FK1,
@@ -114,11 +113,6 @@ from .models import (
 )
 
 
-class UnpickleableError(Exception):
-    def __reduce__(self):
-        raise type(self)("Cannot pickle.")
-
-
 class Queries1Tests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -129,17 +123,17 @@ class Queries1Tests(TestCase):
         cls.t4 = Tag.objects.create(name="t4", parent=cls.t3)
         cls.t5 = Tag.objects.create(name="t5", parent=cls.t3)
 
-        cls.n1 = Note.objects.create(note="n1", misc="foo")
-        cls.n2 = Note.objects.create(note="n2", misc="bar")
-        cls.n3 = Note.objects.create(note="n3", misc="foo", negate=False)
+        cls.n1 = Note.objects.create(note="n1", misc="foo", id=1)
+        cls.n2 = Note.objects.create(note="n2", misc="bar", id=2)
+        cls.n3 = Note.objects.create(note="n3", misc="foo", id=3, negate=False)
 
         cls.ann1 = Annotation.objects.create(name="a1", tag=cls.t1)
         cls.ann1.notes.add(cls.n1)
         ann2 = Annotation.objects.create(name="a2", tag=cls.t4)
         ann2.notes.add(cls.n2, cls.n3)
 
-        # Create these out of order so that sorting by 'id' will be different
-        # to sorting by 'info'. Helps detect some problems later.
+        # Create these out of order so that sorting by 'id' will be different to sorting
+        # by 'info'. Helps detect some problems later.
         cls.e2 = ExtraInfo.objects.create(
             info="e2", note=cls.n2, value=41, filterable=False
         )
@@ -178,8 +172,8 @@ class Queries1Tests(TestCase):
         cls.r2 = Report.objects.create(name="r2", creator=cls.a3)
         cls.r3 = Report.objects.create(name="r3")
 
-        # Ordering by 'rank' gives us rank2, rank1, rank3. Ordering by the
-        # Meta.ordering will be rank3, rank2, rank1.
+        # Ordering by 'rank' gives us rank2, rank1, rank3. Ordering by the Meta.ordering
+        # will be rank3, rank2, rank1.
         cls.rank1 = Ranking.objects.create(rank=2, author=cls.a2)
 
         cls.c1 = Cover.objects.create(title="first", item=cls.i4)
@@ -196,8 +190,7 @@ class Queries1Tests(TestCase):
         # It is possible to reuse U for the second subquery, no need to use W.
         self.assertNotIn("w0", str(qs4.query).lower())
         # So, 'U0."id"' is referenced in SELECT and WHERE twice.
-        id_col = "%s." % connection.ops.quote_name("u0").lower()
-        self.assertEqual(str(qs4.query).lower().count(id_col), 4)
+        self.assertEqual(str(qs4.query).lower().count("u0."), 4)
 
     def test_ticket1050(self):
         self.assertSequenceEqual(
@@ -243,9 +236,9 @@ class Queries1Tests(TestCase):
             [self.i1],
         )
 
-        # Each filter call is processed "at once" against a single table, so
-        # this is different from the previous example as it tries to find tags
-        # that are two things at once (rather than two tags).
+        # Each filter call is processed "at once" against a single table, so this is
+        # different from the previous example as it tries to find tags that are two
+        # things at once (rather than two tags).
         self.assertSequenceEqual(
             Item.objects.filter(Q(tags=self.t1) & Q(tags=self.t2)), []
         )
@@ -309,17 +302,16 @@ class Queries1Tests(TestCase):
         )
 
     def test_ticket6074(self):
-        # Merging two empty result sets shouldn't leave a queryset with no
-        # constraints (which would match everything).
+        # Merging two empty result sets shouldn't leave a queryset with no constraints
+        # (which would match everything).
         self.assertSequenceEqual(Author.objects.filter(Q(id__in=[])), [])
         self.assertSequenceEqual(Author.objects.filter(Q(id__in=[]) | Q(id__in=[])), [])
 
     def test_tickets_1878_2939(self):
         self.assertEqual(Item.objects.values("creator").distinct().count(), 3)
 
-        # Create something with a duplicate 'name' so that we can test
-        # multi-column cases (which require some tricky SQL transformations
-        # under the covers).
+        # Create something with a duplicate 'name' so that we can test multi-column
+        # cases (which require some tricky SQL transformations under the covers).
         xx = Item(name="four", created=self.time1, creator=self.a2, note=self.n1)
         xx.save()
         self.assertEqual(
@@ -399,47 +391,6 @@ class Queries1Tests(TestCase):
         qs = qs.order_by("id")
         self.assertNotIn("OUTER JOIN", str(qs.query))
 
-    def test_order_by_related_field_transform(self):
-        extra_12 = ExtraInfo.objects.create(
-            info="extra 12",
-            date=DateTimePK.objects.create(date=datetime.datetime(2021, 12, 10)),
-        )
-        extra_11 = ExtraInfo.objects.create(
-            info="extra 11",
-            date=DateTimePK.objects.create(date=datetime.datetime(2022, 11, 10)),
-        )
-        self.assertSequenceEqual(
-            ExtraInfo.objects.filter(date__isnull=False).order_by("date__month"),
-            [extra_11, extra_12],
-        )
-
-    def test_filter_by_related_field_transform(self):
-        extra_old = ExtraInfo.objects.create(
-            info="extra 12",
-            date=DateTimePK.objects.create(date=datetime.datetime(2020, 12, 10)),
-        )
-        ExtraInfo.objects.create(info="extra 11", date=DateTimePK.objects.create())
-        a5 = Author.objects.create(name="a5", num=5005, extra=extra_old)
-
-        fk_field = ExtraInfo._meta.get_field("date")
-        with register_lookup(fk_field, ExtractYear):
-            self.assertSequenceEqual(
-                ExtraInfo.objects.filter(date__year=2020),
-                [extra_old],
-            )
-            self.assertSequenceEqual(
-                Author.objects.filter(extra__date__year=2020), [a5]
-            )
-
-    def test_filter_by_related_field_nested_transforms(self):
-        extra = ExtraInfo.objects.create(info=" extra")
-        a5 = Author.objects.create(name="a5", num=5005, extra=extra)
-        info_field = ExtraInfo._meta.get_field("info")
-        with register_lookup(info_field, Length), register_lookup(CharField, LTrim):
-            self.assertSequenceEqual(
-                Author.objects.filter(extra__info__ltrim__length=5), [a5]
-            )
-
     def test_get_clears_ordering(self):
         """
         get() should clear ordering for optimization purposes.
@@ -495,8 +446,7 @@ class Queries1Tests(TestCase):
             [self.i3],
         )
 
-        # Excluding from a relation that cannot be NULL should not use outer
-        # joins.
+        # Excluding from a relation that cannot be NULL should not use outer joins.
         query = Item.objects.exclude(creator__in=[self.a1, self.a2]).query
         self.assertNotIn(LOUTER, [x.join_type for x in query.alias_map.values()])
 
@@ -591,8 +541,8 @@ class Queries1Tests(TestCase):
         )
 
     def test_heterogeneous_qs_combination(self):
-        # Combining querysets built on different models should behave in a
-        # well-defined fashion. We raise an error.
+        # Combining querysets built on different models should behave in a well-defined
+        # fashion. We raise an error.
         msg = "Cannot combine queries on two different base models."
         with self.assertRaisesMessage(TypeError, msg):
             Author.objects.all() & Tag.objects.all()
@@ -618,7 +568,7 @@ class Queries1Tests(TestCase):
     def test_ticket2496(self):
         self.assertSequenceEqual(
             Item.objects.extra(tables=["queries_author"])
-            .select_related("creator")
+            .select_related()
             .order_by("name")[:1],
             [self.i4],
         )
@@ -646,8 +596,8 @@ class Queries1Tests(TestCase):
         # case, Cover is ordered by Item's default, which uses Note's default).
         self.assertSequenceEqual(Cover.objects.all(), [self.c1, self.c2])
 
-        # If the remote model does not have a default ordering, we order by its
-        # 'id' field.
+        # If the remote model does not have a default ordering, we order by its 'id'
+        # field.
         self.assertSequenceEqual(
             Item.objects.order_by("creator", "name"),
             [self.i1, self.i3, self.i2, self.i4],
@@ -669,10 +619,8 @@ class Queries1Tests(TestCase):
         self.assertEqual(len(qs.query.alias_map), 1)
 
     def test_tickets_2874_3002(self):
-        qs = Item.objects.select_related("creator", "note").order_by(
-            "note__note", "name"
-        )
-        self.assertQuerySetEqual(qs, [self.i2, self.i4, self.i1, self.i3])
+        qs = Item.objects.select_related().order_by("note__note", "name")
+        self.assertQuerysetEqual(qs, [self.i2, self.i4, self.i1, self.i3])
 
         # This is also a good select_related() test because there are multiple
         # Note entries in the SQL. The two Note items should be different.
@@ -707,13 +655,11 @@ class Queries1Tests(TestCase):
         self.assertIn("note_id", ExtraInfo.objects.values()[0])
         # You can also pass it in explicitly.
         self.assertSequenceEqual(
-            ExtraInfo.objects.values("note_id"),
-            [{"note_id": self.n1.pk}, {"note_id": self.n2.pk}],
+            ExtraInfo.objects.values("note_id"), [{"note_id": 1}, {"note_id": 2}]
         )
         # ...or use the field name.
         self.assertSequenceEqual(
-            ExtraInfo.objects.values("note"),
-            [{"note": self.n1.pk}, {"note": self.n2.pk}],
+            ExtraInfo.objects.values("note"), [{"note": 1}, {"note": 2}]
         )
 
     def test_ticket6154(self):
@@ -858,7 +804,7 @@ class Queries1Tests(TestCase):
         # We should also be able to pickle things that use select_related().
         # The only tricky thing here is to ensure that we do the related
         # selections properly after unpickling.
-        qs = Item.objects.select_related("creator", "note")
+        qs = Item.objects.select_related()
         query = qs.query.get_compiler(qs.db).as_sql()[0]
         query2 = pickle.loads(pickle.dumps(qs.query))
         self.assertEqual(query2.get_compiler(qs.db).as_sql()[0], query)
@@ -894,27 +840,22 @@ class Queries1Tests(TestCase):
         Eaten.objects.create(meal="m")
         q = Eaten.objects.none()
         with self.assertNumQueries(0):
-            self.assertSequenceEqual(q.all(), [])
-            self.assertSequenceEqual(q.filter(meal="m"), [])
-            self.assertSequenceEqual(q.exclude(meal="m"), [])
-            self.assertSequenceEqual(q.complex_filter({"pk": 1}), [])
-            self.assertSequenceEqual(q.select_related("food"), [])
-            self.assertSequenceEqual(q.annotate(Count("food")), [])
-            self.assertSequenceEqual(q.order_by("meal", "food"), [])
-            self.assertSequenceEqual(q.distinct(), [])
-            self.assertSequenceEqual(q.reverse(), [])
-            self.assertSequenceEqual(q.defer("meal"), [])
-            self.assertSequenceEqual(q.only("meal"), [])
-
-    def test_ticket7235_extra(self):
-        Eaten.objects.create(meal="m")
-        q = Eaten.objects.none()
-        with self.assertNumQueries(0):
-            self.assertSequenceEqual(q.extra(select={"foo": "1"}), [])
+            self.assertQuerysetEqual(q.all(), [])
+            self.assertQuerysetEqual(q.filter(meal="m"), [])
+            self.assertQuerysetEqual(q.exclude(meal="m"), [])
+            self.assertQuerysetEqual(q.complex_filter({"pk": 1}), [])
+            self.assertQuerysetEqual(q.select_related("food"), [])
+            self.assertQuerysetEqual(q.annotate(Count("food")), [])
+            self.assertQuerysetEqual(q.order_by("meal", "food"), [])
+            self.assertQuerysetEqual(q.distinct(), [])
+            self.assertQuerysetEqual(q.extra(select={"foo": "1"}), [])
+            self.assertQuerysetEqual(q.reverse(), [])
             q.query.low_mark = 1
             msg = "Cannot change a query once a slice has been taken."
             with self.assertRaisesMessage(TypeError, msg):
                 q.extra(select={"foo": "1"})
+            self.assertQuerysetEqual(q.defer("meal"), [])
+            self.assertQuerysetEqual(q.only("meal"), [])
 
     def test_ticket7791(self):
         # There were "issues" when ordering and distinct-ing on fields related
@@ -936,11 +877,25 @@ class Queries1Tests(TestCase):
             [self.t2, self.t3],
         )
 
+        # Multi-valued values() and values_list() querysets should raise errors.
+        with self.assertRaisesMessage(
+            TypeError, "Cannot use multi-field values as a filter value."
+        ):
+            Tag.objects.filter(
+                name__in=Tag.objects.filter(parent=self.t1).values("name", "id")
+            )
+        with self.assertRaisesMessage(
+            TypeError, "Cannot use multi-field values as a filter value."
+        ):
+            Tag.objects.filter(
+                name__in=Tag.objects.filter(parent=self.t1).values_list("name", "id")
+            )
+
     def test_ticket9985(self):
         # qs.values_list(...).values(...) combinations should work.
         self.assertSequenceEqual(
             Note.objects.values_list("note", flat=True).values("id").order_by("id"),
-            [{"id": self.n1.pk}, {"id": self.n2.pk}, {"id": self.n3.pk}],
+            [{"id": 1}, {"id": 2}, {"id": 3}],
         )
         self.assertSequenceEqual(
             Annotation.objects.filter(
@@ -967,7 +922,7 @@ class Queries1Tests(TestCase):
         def g():
             yield n_obj.pk
 
-        self.assertSequenceEqual(Note.objects.filter(pk__in=f()), [])
+        self.assertQuerysetEqual(Note.objects.filter(pk__in=f()), [])
         self.assertEqual(list(Note.objects.filter(pk__in=g())), [n_obj])
 
     def test_ticket10742(self):
@@ -1078,41 +1033,41 @@ class Queries1Tests(TestCase):
             Tag._meta.ordering = original_ordering
 
     def test_exclude(self):
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Item.objects.exclude(tags__name="t4"),
             Item.objects.filter(~Q(tags__name="t4")),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Item.objects.exclude(Q(tags__name="t4") | Q(tags__name="t3")),
             Item.objects.filter(~(Q(tags__name="t4") | Q(tags__name="t3"))),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Item.objects.exclude(Q(tags__name="t4") | ~Q(tags__name="t3")),
             Item.objects.filter(~(Q(tags__name="t4") | ~Q(tags__name="t3"))),
         )
 
     def test_nested_exclude(self):
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Item.objects.exclude(~Q(tags__name="t4")),
             Item.objects.filter(~~Q(tags__name="t4")),
         )
 
     def test_double_exclude(self):
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Item.objects.filter(Q(tags__name="t4")),
             Item.objects.filter(~~Q(tags__name="t4")),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Item.objects.filter(Q(tags__name="t4")),
             Item.objects.filter(~Q(~Q(tags__name="t4"))),
         )
 
     def test_exclude_in(self):
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Item.objects.exclude(Q(tags__name__in=["t4", "t3"])),
             Item.objects.filter(~Q(tags__name__in=["t4", "t3"])),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Item.objects.filter(Q(tags__name__in=["t4", "t3"])),
             Item.objects.filter(~~Q(tags__name__in=["t4", "t3"])),
         )
@@ -1153,8 +1108,7 @@ class Queries1Tests(TestCase):
         self.assertEqual(str(q.query).count("LEFT OUTER JOIN"), 0)
         self.assertEqual(str(q.query).count("INNER JOIN"), 1)
 
-        # Querying without isnull should not convert anything to left outer
-        # join.
+        # Querying without isnull should not convert anything to left outer join.
         q = Tag.objects.filter(parent__parent=self.t1)
         self.assertSequenceEqual(q, [self.t4, self.t5])
         self.assertEqual(str(q.query).count("LEFT OUTER JOIN"), 0)
@@ -1188,8 +1142,7 @@ class Queries1Tests(TestCase):
         self.assertNotIn("INNER JOIN", str(q.query))
 
     def test_ticket_10790_5(self):
-        # Querying with isnull=False across m2m field should not create outer
-        # joins
+        # Querying with isnull=False across m2m field should not create outer joins
         q = Author.objects.filter(item__tags__isnull=False)
         self.assertSequenceEqual(q, [self.a1, self.a1, self.a2, self.a2, self.a4])
         self.assertEqual(str(q.query).count("LEFT OUTER JOIN"), 0)
@@ -1206,8 +1159,8 @@ class Queries1Tests(TestCase):
         self.assertEqual(str(q.query).count("INNER JOIN"), 4)
 
     def test_ticket_10790_6(self):
-        # Querying with isnull=True across m2m field should not create inner
-        # joins and strip last outer join
+        # Querying with isnull=True across m2m field should not create inner joins
+        # and strip last outer join
         q = Author.objects.filter(item__tags__parent__parent__isnull=True)
         self.assertSequenceEqual(
             q,
@@ -1234,8 +1187,7 @@ class Queries1Tests(TestCase):
         self.assertEqual(str(q.query).count("INNER JOIN"), 1)
 
     def test_ticket_10790_8(self):
-        # Querying with combined q-objects should also strip the left outer
-        # join
+        # Querying with combined q-objects should also strip the left outer join
         q = Tag.objects.filter(Q(parent__isnull=True) | Q(parent=self.t1))
         self.assertSequenceEqual(q, [self.t1, self.t2, self.t3])
         self.assertEqual(str(q.query).count("LEFT OUTER JOIN"), 0)
@@ -1360,35 +1312,6 @@ class Queries1Tests(TestCase):
         )
         self.assertSequenceEqual(Note.objects.exclude(negate=True), [self.n3])
 
-    def test_combining_does_not_mutate(self):
-        all_authors = Author.objects.all()
-        authors_with_report = Author.objects.filter(
-            Exists(Report.objects.filter(creator__pk=OuterRef("id")))
-        )
-        authors_without_report = all_authors.exclude(pk__in=authors_with_report)
-        items_before = Item.objects.filter(creator__in=authors_without_report)
-        self.assertCountEqual(items_before, [self.i2, self.i3, self.i4])
-        # Combining querysets doesn't mutate them.
-        all_authors | authors_with_report
-        all_authors & authors_with_report
-
-        authors_without_report = all_authors.exclude(pk__in=authors_with_report)
-        items_after = Item.objects.filter(creator__in=authors_without_report)
-
-        self.assertCountEqual(items_after, [self.i2, self.i3, self.i4])
-        self.assertCountEqual(items_before, items_after)
-
-    @skipUnlessDBFeature("supports_select_union")
-    def test_union_values_subquery(self):
-        items = Item.objects.filter(creator=OuterRef("pk"))
-        item_authors = Author.objects.annotate(is_creator=Exists(items)).order_by()
-        reports = Report.objects.filter(creator=OuterRef("pk"))
-        report_authors = Author.objects.annotate(is_creator=Exists(reports)).order_by()
-        all_authors = item_authors.union(report_authors).order_by("is_creator")
-        self.assertEqual(
-            list(all_authors.values_list("is_creator", flat=True)), [False, True]
-        )
-
 
 class Queries2Tests(TestCase):
     @classmethod
@@ -1492,7 +1415,7 @@ class Queries2Tests(TestCase):
 class Queries3Tests(TestCase):
     def test_ticket7107(self):
         # This shouldn't create an infinite loop.
-        self.assertSequenceEqual(Valid.objects.all(), [])
+        self.assertQuerysetEqual(Valid.objects.all(), [])
 
     def test_datetimes_invalid_field(self):
         # An error should be raised when QuerySet.datetimes() is passed the
@@ -1629,7 +1552,7 @@ class Queries4Tests(TestCase):
         otherteachers = Teacher.objects.exclude(pk=t1.pk).exclude(friends=t1)
         qs1 = otherteachers.filter(schools=s1).filter(schools=s2)
         qs2 = otherteachers.filter(schools=s1).filter(schools=s3)
-        self.assertSequenceEqual(qs1 | qs2, [])
+        self.assertQuerysetEqual(qs1 | qs2, [])
 
     def test_ticket7095(self):
         # Updates that are filtered on the model being updated are somewhat
@@ -1673,15 +1596,14 @@ class Queries4Tests(TestCase):
         self.assertEqual(obj.person.details.data, "d2")
 
     def test_order_by_resetting(self):
-        # Calling order_by() with no parameters removes any existing ordering
-        # on the model. But it should still be possible to add new ordering
-        # after that.
+        # Calling order_by() with no parameters removes any existing ordering on the
+        # model. But it should still be possible to add new ordering after that.
         qs = Author.objects.order_by().order_by("name")
         self.assertIn("ORDER BY", qs.query.get_compiler(qs.db).as_sql()[0])
 
     def test_order_by_reverse_fk(self):
-        # It is possible to order by reverse of foreign key, although that can
-        # lead to duplicate results.
+        # It is possible to order by reverse of foreign key, although that can lead
+        # to duplicate results.
         c1 = SimpleCategory.objects.create(name="category1")
         c2 = SimpleCategory.objects.create(name="category2")
         CategoryItem.objects.create(category=c1)
@@ -1702,7 +1624,7 @@ class Queries4Tests(TestCase):
     def test_ticket10181(self):
         # Avoid raising an EmptyResultSet if an inner query is probably
         # empty (and hence, not executed).
-        self.assertSequenceEqual(
+        self.assertQuerysetEqual(
             Tag.objects.filter(id__in=Tag.objects.filter(id__in=[])), []
         )
 
@@ -1848,8 +1770,8 @@ class Queries5Tests(TestCase):
     def setUpTestData(cls):
         # Ordering by 'rank' gives us rank2, rank1, rank3. Ordering by the
         # Meta.ordering will be rank3, rank2, rank1.
-        cls.n1 = Note.objects.create(note="n1", misc="foo")
-        cls.n2 = Note.objects.create(note="n2", misc="bar")
+        cls.n1 = Note.objects.create(note="n1", misc="foo", id=1)
+        cls.n2 = Note.objects.create(note="n2", misc="bar", id=2)
         e1 = ExtraInfo.objects.create(info="e1", note=cls.n1)
         e2 = ExtraInfo.objects.create(info="e2", note=cls.n2)
         a1 = Author.objects.create(name="a1", num=1001, extra=e1)
@@ -1870,7 +1792,6 @@ class Queries5Tests(TestCase):
             [self.rank1, self.rank2, self.rank3],
         )
 
-    def test_ordering_with_extra(self):
         # Ordering of extra() pieces is possible, too and you can mix extra
         # fields and model fields in the ordering.
         self.assertSequenceEqual(
@@ -1978,18 +1899,13 @@ class Queries5Tests(TestCase):
         )
 
     def test_extra_select_alias_sql_injection(self):
+        crafted_alias = """injected_name" from "queries_note"; --"""
         msg = (
-            "Column aliases cannot contain whitespace characters, hashes, "
-            "control characters, quotation marks, semicolons, or SQL comments."
+            "Column aliases cannot contain whitespace characters, quotation marks, "
+            "semicolons, or SQL comments."
         )
-        for crafted_alias in [
-            """injected_name" from "queries_note"; --""",
-            # Control characters.
-            *(f"name{chr(c)}" for c in chain(range(32), range(0x7F, 0xA0))),
-        ]:
-            with self.subTest(crafted_alias):
-                with self.assertRaisesMessage(ValueError, msg):
-                    Note.objects.extra(select={crafted_alias: "1"})
+        with self.assertRaisesMessage(ValueError, msg):
+            Note.objects.extra(select={crafted_alias: "1"})
 
     def test_queryset_reuse(self):
         # Using querysets doesn't mutate aliases.
@@ -1998,13 +1914,16 @@ class Queries5Tests(TestCase):
         self.assertEqual(authors.count(), 1)
 
     def test_filter_unsaved_object(self):
-        msg = "Model instances passed to related filters must be saved."
+        # These tests will catch ValueError in Django 5.0 when passing unsaved
+        # model instances to related filters becomes forbidden.
+        # msg = "Model instances passed to related filters must be saved."
+        msg = "Passing unsaved model instances to related filters is deprecated."
         company = Company.objects.create(name="Django")
-        with self.assertRaisesMessage(ValueError, msg):
+        with self.assertWarnsMessage(RemovedInDjango50Warning, msg):
             Employment.objects.filter(employer=Company(name="unsaved"))
-        with self.assertRaisesMessage(ValueError, msg):
+        with self.assertWarnsMessage(RemovedInDjango50Warning, msg):
             Employment.objects.filter(employer__in=[company, Company(name="unsaved")])
-        with self.assertRaisesMessage(ValueError, msg):
+        with self.assertWarnsMessage(RemovedInDjango50Warning, msg):
             StaffUser.objects.filter(staff=Staff(name="unsaved"))
 
 
@@ -2013,14 +1932,8 @@ class SelectRelatedTests(TestCase):
         # Once upon a time, select_related() with circular relations would loop
         # infinitely if you forgot to specify "depth". Now we set an arbitrary
         # default upper bound.
-        self.assertSequenceEqual(X.objects.all(), [])
-        # RemovedInDjango2028Warning: when the deprecation ends, remove this
-        # test case.
-        with ignore_warnings(
-            category=RemovedInDjango2028Warning,
-            message="Calling select_related() with no arguments is deprecated.",
-        ):
-            self.assertSequenceEqual(X.objects.select_related(), [])
+        self.assertQuerysetEqual(X.objects.all(), [])
+        self.assertQuerysetEqual(X.objects.select_related(), [])
 
 
 class SubclassFKTests(TestCase):
@@ -2041,7 +1954,7 @@ class SubclassFKTests(TestCase):
 
 class CustomPkTests(TestCase):
     def test_ticket7371(self):
-        self.assertQuerySetEqual(Related.objects.order_by("custom"), [])
+        self.assertQuerysetEqual(Related.objects.order_by("custom"), [])
 
 
 class NullableRelOrderingTests(TestCase):
@@ -2075,14 +1988,14 @@ class NullableRelOrderingTests(TestCase):
 class DisjunctiveFilterTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.n1 = Note.objects.create(note="n1", misc="foo")
+        cls.n1 = Note.objects.create(note="n1", misc="foo", id=1)
         cls.e1 = ExtraInfo.objects.create(info="e1", note=cls.n1)
 
     def test_ticket7872(self):
         # Another variation on the disjunctive filtering theme.
 
-        # For the purposes of this regression test, it's important that there
-        # is no Join object related to the LeafA we create.
+        # For the purposes of this regression test, it's important that there is no
+        # Join object related to the LeafA we create.
         l1 = LeafA.objects.create(data="first")
         self.assertSequenceEqual(LeafA.objects.all(), [l1])
         self.assertSequenceEqual(
@@ -2117,7 +2030,7 @@ class Queries6Tests(TestCase):
         cls.t3 = Tag.objects.create(name="t3", parent=cls.t1)
         cls.t4 = Tag.objects.create(name="t4", parent=cls.t3)
         cls.t5 = Tag.objects.create(name="t5", parent=cls.t3)
-        n1 = Note.objects.create(note="n1", misc="foo")
+        n1 = Note.objects.create(note="n1", misc="foo", id=1)
         cls.ann1 = Annotation.objects.create(name="a1", tag=cls.t1)
         cls.ann1.notes.add(n1)
         cls.ann2 = Annotation.objects.create(name="a2", tag=cls.t4)
@@ -2138,9 +2051,8 @@ class Queries6Tests(TestCase):
         self.assertFalse(qs)
 
     def test_nested_queries_sql(self):
-        # Nested queries should not evaluate the inner query as part of
-        # constructing the SQL (so we should see a nested query here, indicated
-        # by two "SELECT" calls).
+        # Nested queries should not evaluate the inner query as part of constructing the
+        # SQL (so we should see a nested query here, indicated by two "SELECT" calls).
         qs = Annotation.objects.filter(notes__in=Note.objects.filter(note="xyzzy"))
         self.assertEqual(qs.query.get_compiler(qs.db).as_sql()[0].count("SELECT"), 2)
 
@@ -2161,9 +2073,8 @@ class Queries6Tests(TestCase):
             [self.t1, self.t3],
         )
 
-        # This example is tricky because the parent could be NULL, so only
-        # checking parents with annotations omits some results (tag t1, in this
-        # case).
+        # This example is tricky because the parent could be NULL, so only checking
+        # parents with annotations omits some results (tag t1, in this case).
         self.assertSequenceEqual(
             Tag.objects.exclude(parent__annotation__name="a1"),
             [self.t1, self.t4, self.t5],
@@ -2229,7 +2140,7 @@ class Queries6Tests(TestCase):
                 {"tag_per_parent__max": 2},
             )
         sql = captured_queries[0]["sql"]
-        self.assertIn("AS %s" % connection.ops.quote_name("parent"), sql)
+        self.assertIn("AS %s" % connection.ops.quote_name("col1"), sql)
 
     def test_xor_subquery(self):
         self.assertSequenceEqual(
@@ -2244,11 +2155,10 @@ class Queries6Tests(TestCase):
 class RawQueriesTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        Note.objects.create(note="n1", misc="foo")
+        Note.objects.create(note="n1", misc="foo", id=1)
 
     def test_ticket14729(self):
-        # Test representation of raw query with one or few parameters passed as
-        # list
+        # Test representation of raw query with one or few parameters passed as list
         query = "SELECT * FROM queries_note WHERE note = %s"
         params = ["n1"]
         qs = Note.objects.raw(query, params=params)
@@ -2275,7 +2185,7 @@ class GeneratorExpressionTests(SimpleTestCase):
 class ComparisonTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.n1 = Note.objects.create(note="n1", misc="foo")
+        cls.n1 = Note.objects.create(note="n1", misc="foo", id=1)
         e1 = ExtraInfo.objects.create(info="e1", note=cls.n1)
         cls.a2 = Author.objects.create(name="a2", num=2002, extra=e1)
 
@@ -2425,18 +2335,18 @@ class SubqueryTests(TestCase):
         """
         query = DumbCategory.objects.filter(
             id__in=DumbCategory.objects.order_by("-id")[0:2]
-        ).order_by("id")[0:2]
-        self.assertSequenceEqual([x.id for x in query], [3, 4])
+        )[0:2]
+        self.assertEqual({x.id for x in query}, {3, 4})
 
         query = DumbCategory.objects.filter(
             id__in=DumbCategory.objects.order_by("-id")[1:3]
-        ).order_by("id")[1:3]
-        self.assertSequenceEqual([x.id for x in query], [3])
+        )[1:3]
+        self.assertEqual({x.id for x in query}, {3})
 
         query = DumbCategory.objects.filter(
             id__in=DumbCategory.objects.order_by("-id")[2:]
-        ).order_by("id")[1:]
-        self.assertSequenceEqual([x.id for x in query], [2])
+        )[1:]
+        self.assertEqual({x.id for x in query}, {2})
 
     def test_related_sliced_subquery(self):
         """
@@ -2539,19 +2449,19 @@ class QuerySetBitwiseOperationTests(TestCase):
     @skipUnlessDBFeature("allow_sliced_subqueries_with_in")
     def test_or_with_rhs_slice(self):
         qs1 = Classroom.objects.filter(has_blackboard=True)
-        qs2 = Classroom.objects.filter(has_blackboard=False).order_by("pk")[:1]
+        qs2 = Classroom.objects.filter(has_blackboard=False)[:1]
         self.assertCountEqual(qs1 | qs2, [self.room_1, self.room_2, self.room_3])
 
     @skipUnlessDBFeature("allow_sliced_subqueries_with_in")
     def test_or_with_lhs_slice(self):
-        qs1 = Classroom.objects.filter(has_blackboard=True).order_by("pk")[:1]
+        qs1 = Classroom.objects.filter(has_blackboard=True)[:1]
         qs2 = Classroom.objects.filter(has_blackboard=False)
         self.assertCountEqual(qs1 | qs2, [self.room_1, self.room_2, self.room_4])
 
     @skipUnlessDBFeature("allow_sliced_subqueries_with_in")
     def test_or_with_both_slice(self):
-        qs1 = Classroom.objects.filter(has_blackboard=False).order_by("pk")[:1]
-        qs2 = Classroom.objects.filter(has_blackboard=True).order_by("pk")[:1]
+        qs1 = Classroom.objects.filter(has_blackboard=False)[:1]
+        qs2 = Classroom.objects.filter(has_blackboard=True)[:1]
         self.assertCountEqual(qs1 | qs2, [self.room_1, self.room_2])
 
     @skipUnlessDBFeature("allow_sliced_subqueries_with_in")
@@ -2563,19 +2473,19 @@ class QuerySetBitwiseOperationTests(TestCase):
     @skipUnlessDBFeature("allow_sliced_subqueries_with_in")
     def test_xor_with_rhs_slice(self):
         qs1 = Classroom.objects.filter(has_blackboard=True)
-        qs2 = Classroom.objects.filter(has_blackboard=False).order_by("pk")[:1]
+        qs2 = Classroom.objects.filter(has_blackboard=False)[:1]
         self.assertCountEqual(qs1 ^ qs2, [self.room_1, self.room_2, self.room_3])
 
     @skipUnlessDBFeature("allow_sliced_subqueries_with_in")
     def test_xor_with_lhs_slice(self):
-        qs1 = Classroom.objects.filter(has_blackboard=True).order_by("pk")[:1]
+        qs1 = Classroom.objects.filter(has_blackboard=True)[:1]
         qs2 = Classroom.objects.filter(has_blackboard=False)
         self.assertCountEqual(qs1 ^ qs2, [self.room_1, self.room_2, self.room_4])
 
     @skipUnlessDBFeature("allow_sliced_subqueries_with_in")
     def test_xor_with_both_slice(self):
-        qs1 = Classroom.objects.filter(has_blackboard=False).order_by("pk")[:1]
-        qs2 = Classroom.objects.filter(has_blackboard=True).order_by("pk")[:1]
+        qs1 = Classroom.objects.filter(has_blackboard=False)[:1]
+        qs2 = Classroom.objects.filter(has_blackboard=True)[:1]
         self.assertCountEqual(qs1 ^ qs2, [self.room_1, self.room_2])
 
     @skipUnlessDBFeature("allow_sliced_subqueries_with_in")
@@ -2612,8 +2522,7 @@ class QuerySetBitwiseOperationTests(TestCase):
 class CloneTests(TestCase):
     def test_evaluated_queryset_as_argument(self):
         """
-        If a queryset is already evaluated, it can still be used as a query
-        arg.
+        If a queryset is already evaluated, it can still be used as a query arg.
         """
         n = Note(note="Test1", misc="misc")
         n.save()
@@ -2624,8 +2533,8 @@ class CloneTests(TestCase):
         # Evaluate the Note queryset, populating the query cache
         list(n_list)
         # Make one of cached results unpickable.
-        n_list._result_cache[0].error = UnpickleableError()
-        with self.assertRaises(UnpickleableError):
+        n_list._result_cache[0].lock = Lock()
+        with self.assertRaises(TypeError):
             pickle.dumps(n_list)
         # Use the note queryset in a query, and evaluate
         # that query in a way that involves cloning.
@@ -2701,12 +2610,6 @@ class ValuesQuerysetTests(TestCase):
         qs = Number.objects.values_list("num")
         qs = qs.values_list("num", flat=True)
         self.assertSequenceEqual(qs, [72])
-
-    def test_duplicate_values_list(self):
-        value = Number.objects.values_list("num", "num").get()
-        self.assertEqual(value, (72, 72))
-        value = Number.objects.values_list(F("num"), F("num")).get()
-        self.assertEqual(value, (72, 72))
 
     def test_extra_values(self):
         # testing for ticket 14930 issues
@@ -2918,7 +2821,7 @@ class QuerySetSupportsPythonIdioms(TestCase):
     def test_slicing_cannot_filter_queryset_once_sliced(self):
         msg = "Cannot filter a query once a slice has been taken."
         with self.assertRaisesMessage(TypeError, msg):
-            Article.objects.all()[0:5].filter(name="foo")
+            Article.objects.all()[0:5].filter(id=1)
 
     def test_slicing_cannot_reorder_queryset_once_sliced(self):
         msg = "Cannot reorder a query once a slice has been taken."
@@ -2978,8 +2881,8 @@ class WeirdQuerysetSlicingTests(TestCase):
 
     def test_tickets_7698_10202(self):
         # People like to slice with '0' as the high-water mark.
-        self.assertSequenceEqual(Article.objects.all()[0:0], [])
-        self.assertSequenceEqual(Article.objects.all()[0:0][:10], [])
+        self.assertQuerysetEqual(Article.objects.all()[0:0], [])
+        self.assertQuerysetEqual(Article.objects.all()[0:0][:10], [])
         self.assertEqual(Article.objects.all()[:0].count(), 0)
         msg = "Cannot change a query once a slice has been taken."
         with self.assertRaisesMessage(TypeError, msg):
@@ -3002,8 +2905,8 @@ class WeirdQuerysetSlicingTests(TestCase):
     def test_zero_length_values_slicing(self):
         n = 42
         with self.assertNumQueries(0):
-            self.assertQuerySetEqual(Article.objects.values()[n:n], [])
-            self.assertQuerySetEqual(Article.objects.values_list()[n:n], [])
+            self.assertQuerysetEqual(Article.objects.values()[n:n], [])
+            self.assertQuerysetEqual(Article.objects.values_list()[n:n], [])
 
 
 class EscapingTests(TestCase):
@@ -3156,10 +3059,10 @@ class ConditionalTests(TestCase):
         # ... but you can still order in a non-recursive fashion among linked
         # fields (the previous test failed because the default ordering was
         # recursive).
-        self.assertSequenceEqual(LoopX.objects.order_by("y__x__y__x__id"), [])
+        self.assertQuerysetEqual(LoopX.objects.order_by("y__x__y__x__id"), [])
 
-    # When grouping without specifying ordering, we add an explicit "ORDER BY
-    # NULL" portion in MySQL to prevent unnecessary sorting.
+    # When grouping without specifying ordering, we add an explicit "ORDER BY NULL"
+    # portion in MySQL to prevent unnecessary sorting.
     @skipUnlessDBFeature("requires_explicit_null_ordering_when_grouping")
     def test_null_ordering_added(self):
         query = Tag.objects.values_list("parent_id", flat=True).order_by().query
@@ -3290,7 +3193,7 @@ class ExcludeTests(TestCase):
             [self.r2],
         )
 
-    def test_exclude_m2m_through(self):
+    def test_ticket14511(self):
         alex = Person.objects.get_or_create(name="Alex")[0]
         jane = Person.objects.get_or_create(name="Jane")[0]
 
@@ -3326,16 +3229,7 @@ class ExcludeTests(TestCase):
             .distinct()
             .order_by("name")
         )
-        with self.assertNumQueries(1) as ctx:
-            self.assertSequenceEqual(alex_nontech_employers, [google, intel, microsoft])
-        sql = ctx.captured_queries[0]["sql"]
-        # Company's ID should appear in SELECT and INNER JOIN, not in EXISTS as
-        # the outer query reference is not necessary when an alias is reused.
-        company_id = "%s.%s" % (
-            connection.ops.quote_name(Company._meta.db_table),
-            connection.ops.quote_name(Company._meta.get_field("id").column),
-        )
-        self.assertEqual(sql.count(company_id), 2)
+        self.assertSequenceEqual(alex_nontech_employers, [google, intel, microsoft])
 
     def test_exclude_reverse_fk_field_ref(self):
         tag = Tag.objects.create()
@@ -3386,19 +3280,35 @@ class ExcludeTests(TestCase):
         )
         self.assertCountEqual(
             Job.objects.annotate(
-                responsibility=subquery.filter(job=OuterRef("name")).values("id")[:1]
+                responsibility=subquery.filter(job=OuterRef("name"),).values(
+                    "id"
+                )[:1]
             ),
             [self.j1, self.j2],
         )
 
+    @ignore_warnings(category=RemovedInDjango50Warning)
+    def test_exclude_unsaved_o2o_object(self):
+        jack = Staff.objects.create(name="jack")
+        jack_staff = StaffUser.objects.create(staff=jack)
+        unsaved_object = Staff(name="jane")
+
+        self.assertIsNone(unsaved_object.pk)
+        self.assertSequenceEqual(
+            StaffUser.objects.exclude(staff=unsaved_object), [jack_staff]
+        )
+
     def test_exclude_unsaved_object(self):
+        # These tests will catch ValueError in Django 5.0 when passing unsaved
+        # model instances to related filters becomes forbidden.
+        # msg = "Model instances passed to related filters must be saved."
         company = Company.objects.create(name="Django")
-        msg = "Model instances passed to related filters must be saved."
-        with self.assertRaisesMessage(ValueError, msg):
+        msg = "Passing unsaved model instances to related filters is deprecated."
+        with self.assertWarnsMessage(RemovedInDjango50Warning, msg):
             Employment.objects.exclude(employer=Company(name="unsaved"))
-        with self.assertRaisesMessage(ValueError, msg):
+        with self.assertWarnsMessage(RemovedInDjango50Warning, msg):
             Employment.objects.exclude(employer__in=[company, Company(name="unsaved")])
-        with self.assertRaisesMessage(ValueError, msg):
+        with self.assertWarnsMessage(RemovedInDjango50Warning, msg):
             StaffUser.objects.exclude(staff=Staff(name="unsaved"))
 
 
@@ -3410,7 +3320,7 @@ class ExcludeTest17600(TestCase):
 
     @classmethod
     def setUpTestData(cls):
-        # Create a few Orders. Explicit pks needed for IntegerField pk.
+        # Create a few Orders.
         cls.o1 = Order.objects.create(pk=1)
         cls.o2 = Order.objects.create(pk=2)
         cls.o3 = Order.objects.create(pk=3)
@@ -3496,7 +3406,7 @@ class ExcludeTest17600(TestCase):
         those items not having any orders at all. The correct way to write
         this query in SQL seems to be using two nested subqueries.
         """
-        self.assertSequenceEqual(
+        self.assertQuerysetEqual(
             Order.objects.exclude(~Q(items__status=1)).distinct(),
             [self.o1],
         )
@@ -3527,23 +3437,23 @@ class NullInExcludeTest(TestCase):
 
     def test_null_in_exclude_qs(self):
         none_val = "" if connection.features.interprets_empty_strings_as_nulls else None
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             NullableName.objects.exclude(name__in=[]),
             ["i1", none_val],
             attrgetter("name"),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             NullableName.objects.exclude(name__in=["i1"]),
             [none_val],
             attrgetter("name"),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             NullableName.objects.exclude(name__in=["i3"]),
             ["i1", none_val],
             attrgetter("name"),
         )
         inner_qs = NullableName.objects.filter(name="i1").values_list("name")
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             NullableName.objects.exclude(name__in=inner_qs),
             [none_val],
             attrgetter("name"),
@@ -3552,8 +3462,14 @@ class NullInExcludeTest(TestCase):
         # into subquery above
         self.assertIs(inner_qs._result_cache, None)
 
+    @unittest.expectedFailure
     def test_col_not_in_list_containing_null(self):
-        self.assertQuerySetEqual(
+        """
+        The following case is not handled properly because
+        SQL's COL NOT IN (list containing null) handling is too weird to
+        abstract away.
+        """
+        self.assertQuerysetEqual(
             NullableName.objects.exclude(name__in=[None]), ["i1"], attrgetter("name")
         )
 
@@ -3579,14 +3495,14 @@ class EmptyStringsAsNullTest(TestCase):
         cls.nc = NamedCategory.objects.create(name="")
 
     def test_direct_exclude(self):
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             NamedCategory.objects.exclude(name__in=["nonexistent"]),
             [self.nc.pk],
             attrgetter("pk"),
         )
 
     def test_joined_exclude(self):
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             DumbCategory.objects.exclude(namedcategory__name__in=["nonexistent"]),
             [self.nc.pk],
             attrgetter("pk"),
@@ -3594,7 +3510,7 @@ class EmptyStringsAsNullTest(TestCase):
 
     def test_21001(self):
         foo = NamedCategory.objects.create(name="foo")
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             NamedCategory.objects.exclude(name=""), [foo.pk], attrgetter("pk")
         )
 
@@ -3630,8 +3546,7 @@ class WhereNodeTest(SimpleTestCase):
         with self.assertRaises(EmptyResultSet):
             w.as_sql(compiler, connection)
         w.negate()
-        with self.assertRaises(FullResultSet):
-            w.as_sql(compiler, connection)
+        self.assertEqual(w.as_sql(compiler, connection), ("", []))
         w = WhereNode(children=[self.DummyNode(), self.DummyNode()])
         self.assertEqual(w.as_sql(compiler, connection), ("(dummy AND dummy)", []))
         w.negate()
@@ -3640,22 +3555,20 @@ class WhereNodeTest(SimpleTestCase):
         with self.assertRaises(EmptyResultSet):
             w.as_sql(compiler, connection)
         w.negate()
-        with self.assertRaises(FullResultSet):
-            w.as_sql(compiler, connection)
+        self.assertEqual(w.as_sql(compiler, connection), ("", []))
 
     def test_empty_full_handling_disjunction(self):
         compiler = WhereNodeTest.MockCompiler()
-        w = WhereNode(children=[NothingNode()], connector=OR)
+        w = WhereNode(children=[NothingNode()], connector="OR")
         with self.assertRaises(EmptyResultSet):
             w.as_sql(compiler, connection)
         w.negate()
-        with self.assertRaises(FullResultSet):
-            w.as_sql(compiler, connection)
-        w = WhereNode(children=[self.DummyNode(), self.DummyNode()], connector=OR)
+        self.assertEqual(w.as_sql(compiler, connection), ("", []))
+        w = WhereNode(children=[self.DummyNode(), self.DummyNode()], connector="OR")
         self.assertEqual(w.as_sql(compiler, connection), ("(dummy OR dummy)", []))
         w.negate()
         self.assertEqual(w.as_sql(compiler, connection), ("NOT (dummy OR dummy)", []))
-        w = WhereNode(children=[NothingNode(), self.DummyNode()], connector=OR)
+        w = WhereNode(children=[NothingNode(), self.DummyNode()], connector="OR")
         self.assertEqual(w.as_sql(compiler, connection), ("dummy", []))
         w.negate()
         self.assertEqual(w.as_sql(compiler, connection), ("NOT (dummy)", []))
@@ -3664,26 +3577,29 @@ class WhereNodeTest(SimpleTestCase):
         compiler = WhereNodeTest.MockCompiler()
         empty_w = WhereNode()
         w = WhereNode(children=[empty_w, empty_w])
-        with self.assertRaises(FullResultSet):
-            w.as_sql(compiler, connection)
+        self.assertEqual(w.as_sql(compiler, connection), ("", []))
         w.negate()
         with self.assertRaises(EmptyResultSet):
             w.as_sql(compiler, connection)
-        w.connector = OR
+        w.connector = "OR"
         with self.assertRaises(EmptyResultSet):
             w.as_sql(compiler, connection)
         w.negate()
-        with self.assertRaises(FullResultSet):
-            w.as_sql(compiler, connection)
-        w = WhereNode(children=[empty_w, NothingNode()], connector=OR)
-        with self.assertRaises(FullResultSet):
-            w.as_sql(compiler, connection)
-        w = WhereNode(children=[empty_w, NothingNode()], connector=AND)
+        self.assertEqual(w.as_sql(compiler, connection), ("", []))
+        w = WhereNode(children=[empty_w, NothingNode()], connector="OR")
+        self.assertEqual(w.as_sql(compiler, connection), ("", []))
+        w = WhereNode(children=[empty_w, NothingNode()], connector="AND")
         with self.assertRaises(EmptyResultSet):
             w.as_sql(compiler, connection)
 
 
 class QuerySetExceptionTests(SimpleTestCase):
+    def test_iter_exceptions(self):
+        qs = ExtraInfo.objects.only("author")
+        msg = "'ManyToOneRel' object has no attribute 'attname'"
+        with self.assertRaisesMessage(AttributeError, msg):
+            list(qs)
+
     def test_invalid_order_by(self):
         msg = "Cannot resolve keyword '*' into field. Choices are: created, id, name"
         with self.assertRaisesMessage(FieldError, msg):
@@ -3753,40 +3669,6 @@ class NullJoinPromotionOrTest(TestCase):
         self.assertEqual(str(qs.query).count("INNER JOIN"), 1)
         self.assertEqual(list(qs), [self.a2])
 
-    def test_xor_promotion(self):
-        fk1 = FK1.objects.create(f1="match", f2="value")
-        with_relation = BaseA.objects.create(a=fk1)
-        without_relation = BaseA.objects.create()
-
-        queryset = BaseA.objects.filter(
-            Q(a__f1__isnull=False) ^ Q(pk=without_relation.pk)
-        ).order_by("pk")
-        self.assertEqual(str(queryset.query).count(" LEFT OUTER JOIN "), 1)
-        self.assertSequenceEqual(queryset, [with_relation, without_relation])
-
-        queryset = BaseA.objects.filter(Q(a__f1="match") ^ Q(a__f2="other")).order_by(
-            "pk"
-        )
-        self.assertEqual(str(queryset.query).count(" INNER JOIN "), 1)
-        self.assertSequenceEqual(queryset, [with_relation])
-
-    def test_negated_xor_promotion(self):
-        fk1 = FK1.objects.create(f1="match", f2="value")
-        with_relation = BaseA.objects.create(a=fk1)
-        without_relation = BaseA.objects.create()
-
-        queryset = BaseA.objects.filter(
-            ~(Q(a__f1__isnull=True) ^ Q(pk=without_relation.pk))
-        ).order_by("pk")
-        self.assertEqual(str(queryset.query).count(" LEFT OUTER JOIN "), 1)
-        self.assertSequenceEqual(queryset, [with_relation, without_relation])
-
-        queryset = BaseA.objects.filter(
-            ~(~Q(a__f1__isnull=False) ^ Q(pk=without_relation.pk))
-        ).order_by("pk")
-        self.assertEqual(str(queryset.query).count(" LEFT OUTER JOIN "), 1)
-        self.assertSequenceEqual(queryset, [with_relation, without_relation])
-
     def test_null_join_demotion(self):
         qs = ModelA.objects.filter(Q(b__name__isnull=False) & Q(b__name__isnull=True))
         self.assertIn(" INNER JOIN ", str(qs.query))
@@ -3842,7 +3724,7 @@ class NullJoinPromotionOrTest(TestCase):
         qs1_filter = Identifier.objects.filter(
             program__id=p1.id, channel__id=c1.id
         ).order_by("pk")
-        self.assertQuerySetEqual(qs1_doubleneg, qs1_filter, lambda x: x)
+        self.assertQuerysetEqual(qs1_doubleneg, qs1_filter, lambda x: x)
         self.assertEqual(
             str(qs1_filter.query).count("JOIN"), str(qs1_doubleneg.query).count("JOIN")
         )
@@ -3867,7 +3749,7 @@ class NullJoinPromotionOrTest(TestCase):
         qs1_doubleneg = Identifier.objects.exclude(
             ~Q(Q(program__id=p2.id, channel__id=c1.id) | Q(program__id=p1.id))
         ).order_by("pk")
-        self.assertQuerySetEqual(qs1_doubleneg, qs1_filter, lambda x: x)
+        self.assertQuerysetEqual(qs1_doubleneg, qs1_filter, lambda x: x)
         self.assertEqual(
             str(qs1_filter.query).count("JOIN"), str(qs1_doubleneg.query).count("JOIN")
         )
@@ -3893,7 +3775,7 @@ class NullJoinPromotionOrTest(TestCase):
         qs2 = Identifier.objects.filter(
             Q(Q(program__id=p2.id, channel__id=c1.id) | ~Q(program__id=p1.id))
         ).order_by("pk")
-        self.assertQuerySetEqual(qs1, qs2, lambda x: x)
+        self.assertQuerysetEqual(qs1, qs2, lambda x: x)
         self.assertEqual(str(qs1.query).count("JOIN"), str(qs2.query).count("JOIN"))
         self.assertEqual(0, str(qs1.query).count("INNER JOIN"))
         self.assertEqual(
@@ -4556,7 +4438,7 @@ class TestTicket24279(TestCase):
     def test_ticket_24278(self):
         School.objects.create()
         qs = School.objects.filter(Q(pk__in=()) | Q())
-        self.assertSequenceEqual(qs, [])
+        self.assertQuerysetEqual(qs, [])
 
 
 class TestInvalidValuesRelation(SimpleTestCase):
@@ -4566,14 +4448,6 @@ class TestInvalidValuesRelation(SimpleTestCase):
             Annotation.objects.filter(tag="abc")
         with self.assertRaisesMessage(ValueError, msg):
             Annotation.objects.filter(tag__in=[123, "abc"])
-
-
-class TestInvalidFilterArguments(TestCase):
-    def test_filter_rejects_invalid_arguments(self):
-        school = School.objects.create()
-        msg = "The following kwargs are invalid: '_connector', '_negated'"
-        with self.assertRaisesMessage(TypeError, msg):
-            School.objects.filter(pk=school.pk, _negated=True, _connector="evil")
 
 
 class TestTicket24605(TestCase):
@@ -4675,49 +4549,3 @@ class Ticket23622Tests(TestCase):
             set(Ticket23605A.objects.filter(qy).values_list("pk", flat=True)),
         )
         self.assertSequenceEqual(Ticket23605A.objects.filter(qx), [a2])
-
-
-class QuerySetCloningTests(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        SimpleCategory.objects.bulk_create(
-            [
-                SimpleCategory(name="first"),
-                SimpleCategory(name="second"),
-                SimpleCategory(name="third"),
-                SimpleCategory(name="fourth"),
-            ]
-        )
-
-    def test_context_manager(self):
-        """
-        _avoid_cloning() makes modifications apply to the original QuerySet.
-        """
-        qs = SimpleCategory.objects.all()
-        with qs._avoid_cloning():
-            qs2 = qs.filter(name__in={"first", "second"}).exclude(name="second")
-        self.assertIs(qs2, qs)
-        qs3 = qs2.exclude(name__in={"third", "fourth"})
-        # qs3 is not a mutation of qs2 (which is actually also qs) but a new
-        # instance entirely.
-        self.assertIsNot(qs3, qs)
-        self.assertIsNot(qs3, qs2)
-
-    def test_explicit_toggling(self):
-        qs = SimpleCategory.objects.filter(name__in={"first", "second"})
-        qs2 = qs._disable_cloning()
-        # The _disable_cloning() method doesn't return a new QuerySet, but
-        # toggles the value on the current instance. qs2 can be ignored.
-        self.assertIs(qs2, qs)
-        qs3 = qs.filter(name__in={"first", "second"})
-        qs3 = qs3.exclude(name="second")
-        qs3._enable_cloning()
-        # These are still both references to the same QuerySet, despite
-        # re-binding as if they were normal chained operations providing new
-        # QuerySet instances.
-        self.assertIs(qs3, qs)
-        qs3 = qs3.filter(name="second")
-        # Cloning has been re-enabled so subsequent operations yield a new
-        # QuerySet. qs3 is now all of the filters applied to qs + an additional
-        # filter.
-        self.assertIsNot(qs3, qs)

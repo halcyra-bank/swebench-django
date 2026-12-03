@@ -21,11 +21,15 @@ TEST_SETTINGS = {
 
 
 class LiveServerBase(StaticLiveServerTestCase):
+
     available_apps = []
 
     @classmethod
     def setUpClass(cls):
-        cls.enterClassContext(override_settings(**TEST_SETTINGS))
+        # Override settings
+        cls.settings_override = override_settings(**TEST_SETTINGS)
+        cls.settings_override.enable()
+        cls.addClassCleanup(cls.settings_override.disable)
         super().setUpClass()
 
 

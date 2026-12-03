@@ -1,8 +1,7 @@
 import copy
-import typing
 from collections import defaultdict
 from contextlib import contextmanager
-from functools import cached_property, partial
+from functools import partial
 
 from django.apps import AppConfig
 from django.apps.registry import Apps
@@ -15,6 +14,7 @@ from django.db.models import NOT_PROVIDED
 from django.db.models.fields.related import RECURSIVE_RELATIONSHIP_CONSTANT
 from django.db.models.options import DEFAULT_NAMES, normalize_together
 from django.db.models.utils import make_model_tuple
+from django.utils.functional import cached_property
 from django.utils.module_loading import import_string
 from django.utils.version import get_docs_version
 
@@ -72,10 +72,9 @@ def get_related_models_recursive(model):
 
     Relationships are either defined by explicit relational fields, like
     ForeignKey, ManyToManyField or OneToOneField, or by inheriting from another
-    model (a superclass is related to its subclasses, but not vice versa).
-    Note, however, that a model inheriting from a concrete model is also
-    related to its superclass through the implicit *_ptr OneToOneField on the
-    subclass.
+    model (a superclass is related to its subclasses, but not vice versa). Note,
+    however, that a model inheriting from a concrete model is also related to
+    its superclass through the implicit *_ptr OneToOneField on the subclass.
     """
     seen = set()
     queue = _get_related_models(model)
@@ -191,10 +190,9 @@ class ProjectState:
     def remove_model_options(self, app_label, model_name, option_name, value_to_remove):
         model_state = self.models[app_label, model_name]
         if objs := model_state.options.get(option_name):
-            new_value = [obj for obj in objs if tuple(obj) != tuple(value_to_remove)]
-            if option_name in {"index_together", "unique_together"}:
-                new_value = set(normalize_together(new_value))
-            model_state.options[option_name] = new_value
+            model_state.options[option_name] = [
+                obj for obj in objs if tuple(obj) != tuple(value_to_remove)
+            ]
         self.reload_model(app_label, model_name, delay=True)
 
     def alter_model_managers(self, app_label, model_name, managers):
@@ -211,14 +209,6 @@ class ProjectState:
         model_state = self.models[app_label, model_name]
         objs = model_state.options[option_name]
         model_state.options[option_name] = [obj for obj in objs if obj.name != obj_name]
-        self.reload_model(app_label, model_name, delay=True)
-
-    def _alter_option(self, app_label, model_name, option_name, obj_name, alt_obj):
-        model_state = self.models[app_label, model_name]
-        objs = model_state.options[option_name]
-        model_state.options[option_name] = [
-            obj if obj.name != obj_name else alt_obj for obj in objs
-        ]
         self.reload_model(app_label, model_name, delay=True)
 
     def add_index(self, app_label, model_name, index):
@@ -246,11 +236,6 @@ class ProjectState:
 
     def remove_constraint(self, app_label, model_name, constraint_name):
         self._remove_option(app_label, model_name, "constraints", constraint_name)
-
-    def alter_constraint(self, app_label, model_name, constraint_name, constraint):
-        self._alter_option(
-            app_label, model_name, "constraints", constraint_name, constraint
-        )
 
     def add_field(self, app_label, model_name, name, field, preserve_default):
         # If preserve default is off, don't use the default for future state.
@@ -325,24 +310,14 @@ class ProjectState:
                         for from_field_name in from_fields
                     ]
                 )
-            # Fix field names (e.g. for CompositePrimaryKey) to refer to the
-            # new field.
-            if field_names := getattr(field, "field_names", None):
-                if old_name in field_names:
-                    field.field_names = tuple(
-                        [
-                            new_name if field_name == old_name else field_name
-                            for field_name in field.field_names
-                        ]
-                    )
         # Fix index/unique_together to refer to the new field.
         options = model_state.options
         for option in ("index_together", "unique_together"):
             if option in options:
-                options[option] = {
-                    tuple(new_name if n == old_name else n for n in together)
+                options[option] = [
+                    [new_name if n == old_name else n for n in together]
                     for together in options[option]
-                }
+                ]
         # Fix to_fields to refer to the new field.
         delay = True
         references = get_references(self, model_key, (old_name, found))
@@ -550,11 +525,11 @@ class ProjectState:
             if model_state.options.get("proxy"):
                 proxy_models[model_key] = model_state
                 # Find a concrete model for the proxy.
-                concrete_models_mapping[model_key] = (
-                    self._find_concrete_model_from_proxy(
-                        proxy_models,
-                        model_state,
-                    )
+                concrete_models_mapping[
+                    model_key
+                ] = self._find_concrete_model_from_proxy(
+                    proxy_models,
+                    model_state,
                 )
             else:
                 concrete_models_mapping[model_key] = model_key
@@ -705,13 +680,10 @@ class StateApps(Apps):
         """Return a clone of this registry."""
         clone = StateApps([], {})
         clone.all_models = copy.deepcopy(self.all_models)
-
-        for app_label in self.app_configs:
-            app_config = AppConfigStub(app_label)
+        clone.app_configs = copy.deepcopy(self.app_configs)
+        # Set the pointer to the correct app registry.
+        for app_config in clone.app_configs.values():
             app_config.apps = clone
-            app_config.import_models()
-            clone.app_configs[app_label] = app_config
-
         # No need to actually clone them, they'll never change
         clone.real_models = self.real_models
         return clone
@@ -761,18 +733,16 @@ class ModelState:
                 raise ValueError(
                     'ModelState.fields cannot be bound to a model - "%s" is.' % name
                 )
-            # Ensure that relation fields are NOT referring to a model class.
+            # Sanity-check that relation fields are NOT referring to a model class.
             if field.is_relation and hasattr(field.related_model, "_meta"):
                 raise ValueError(
-                    'Model fields in "ModelState.fields" cannot refer to a model class '
-                    f'- "{self.app_label}.{self.name}.{name}.to" does. Use a string '
-                    "reference instead."
+                    'ModelState.fields cannot refer to a model class - "%s.to" does. '
+                    "Use a string reference instead." % name
                 )
             if field.many_to_many and hasattr(field.remote_field.through, "_meta"):
                 raise ValueError(
-                    'Model fields in "ModelState.fields" cannot refer to a model class '
-                    f'- "{self.app_label}.{self.name}.{name}.through" does. Use a '
-                    "string reference instead."
+                    'ModelState.fields cannot refer to a model class - "%s.through" '
+                    "does. Use a string reference instead." % name
                 )
         # Sanity-check that indexes have their name set.
         for index in self.options["indexes"]:
@@ -787,11 +757,8 @@ class ModelState:
         return self.name.lower()
 
     def get_field(self, field_name):
-        if (
-            field_name == "_order"
-            and self.options.get("order_with_respect_to") is not None
-        ):
-            field_name = self.options["order_with_respect_to"]
+        if field_name == "_order":
+            field_name = self.options.get("order_with_respect_to", field_name)
         return self.fields[field_name]
 
     @classmethod
@@ -840,6 +807,9 @@ class ModelState:
                 if name == "unique_together":
                     ut = model._meta.original_attrs["unique_together"]
                     options[name] = set(normalize_together(ut))
+                elif name == "index_together":
+                    it = model._meta.original_attrs["index_together"]
+                    options[name] = set(normalize_together(it))
                 elif name == "indexes":
                     indexes = [idx.clone() for idx in model._meta.indexes]
                     for index in indexes:
@@ -855,7 +825,7 @@ class ModelState:
         # If we're ignoring relationships, remove all field-listing model
         # options (that option basically just means "make a stub model")
         if exclude_rels:
-            for key in ["unique_together", "order_with_respect_to"]:
+            for key in ["unique_together", "index_together", "order_with_respect_to"]:
                 if key in options:
                     del options[key]
         # Private fields are ignored, so remove options that refer to them.
@@ -960,18 +930,13 @@ class ModelState:
     def render(self, apps):
         """Create a Model object from our current state into the given apps."""
         # First, make a Meta object
-        meta_options = {**self.options}
-        # Prune index_together from options as it's no longer an allowed meta
-        # attribute.
-        meta_options.pop("index_together", None)
-        meta_contents = {"app_label": self.app_label, "apps": apps, **meta_options}
+        meta_contents = {"app_label": self.app_label, "apps": apps, **self.options}
         meta = type("Meta", (), meta_contents)
         # Then, work out our bases
         try:
             bases = tuple(
                 (apps.get_model(base) if isinstance(base, str) else base)
                 for base in self.bases
-                if base != typing.Generic
             )
         except LookupError:
             raise InvalidBasesError(

@@ -16,15 +16,15 @@ The Commands
 There are several commands which you will use to interact with migrations
 and Django's handling of database schema:
 
-* :cli:`migrate`, which is responsible for applying and unapplying
+* :djadmin:`migrate`, which is responsible for applying and unapplying
   migrations.
 
-* :cli:`makemigrations`, which is responsible for creating new migrations
+* :djadmin:`makemigrations`, which is responsible for creating new migrations
   based on the changes you have made to your models.
 
-* :cli:`sqlmigrate`, which displays the SQL statements for a migration.
+* :djadmin:`sqlmigrate`, which displays the SQL statements for a migration.
 
-* :cli:`showmigrations`, which lists a project's migrations and their
+* :djadmin:`showmigrations`, which lists a project's migrations and their
   status.
 
 You should think of migrations as a version control system for your database
@@ -77,17 +77,16 @@ meaning that if a migration fails to apply you will have to manually unpick
 the changes in order to try again (it's impossible to roll back to an
 earlier point).
 
-MySQL 8.0 introduced significant performance enhancements for
-`DDL operations`_, making them more efficient and reducing the need for full
-table rebuilds. However, it cannot guarantee a complete absence of locks or
-interruptions. In situations where locks are still necessary, the duration of
-these operations will be proportionate to the number of rows involved.
+In addition, MySQL will fully rewrite tables for almost every schema operation
+and generally takes a time proportional to the number of rows in the table to
+add or remove columns. On slower hardware this can be worse than a minute per
+million rows - adding a few columns to a table with just a few million rows
+could lock your site up for over ten minutes.
 
-Finally, MySQL has a relatively small limit on the combined size of all columns
-an index covers. This means that indexes that are possible on other backends
-will fail to be created under MySQL.
-
-.. _DDL operations: https://dev.mysql.com/doc/refman/en/innodb-online-ddl-operations.html
+Finally, MySQL has relatively small limits on name lengths for columns, tables
+and indexes, as well as a limit on the combined size of all columns an index
+covers. This means that indexes that are possible on other backends will
+fail to be created under MySQL.
 
 SQLite
 ------
@@ -110,28 +109,13 @@ Django projects without the need for a full database.
 Workflow
 ========
 
-The examples in this section use a ``books`` app with the following models::
-
-    from django.db import models
-
-
-    class Author(models.Model):
-        name = models.CharField(max_length=100)
-
-
-    class Book(models.Model):
-        title = models.CharField(max_length=100)
-        author = models.ForeignKey(Author, on_delete=models.CASCADE)
-
 Django can create migrations for you. Make changes to your models - say, add a
-field and remove a model - and then run :cli:`makemigrations`:
-
-.. code-block:: shell
+field and remove a model - and then run :djadmin:`makemigrations`::
 
     $ python manage.py makemigrations
     Migrations for 'books':
       books/migrations/0003_auto.py:
-        ~ Alter field author on book
+        - Alter field author on book
 
 Your models will be scanned and compared to the versions currently
 contained in your migration files, and then a new set of migrations
@@ -140,14 +124,13 @@ will be written out. Make sure to read the output to see what
 complex changes it might not be detecting what you expect.
 
 Once you have your new migration files, you should apply them to your
-database to make sure they work as expected:
-
-.. code-block:: shell
+database to make sure they work as expected::
 
     $ python manage.py migrate
     Operations to perform:
       Apply all migrations: books
     Running migrations:
+      Rendering model states... DONE
       Applying books.0003_auto... OK
 
 Once the migration is applied, commit the migration and the models change
@@ -157,79 +140,9 @@ get both the changes to your models and the accompanying migration at the
 same time.
 
 If you want to give the migration(s) a meaningful name instead of a generated
-one, you can use the :option:`makemigrations --name` option:
-
-.. code-block:: shell
+one, you can use the :option:`makemigrations --name` option::
 
     $ python manage.py makemigrations --name changed_my_model your_app_label
-
-.. _executing-sqlmigrate:
-
-Executing ``sqlmigrate``
-------------------------
-
-The :cli:`sqlmigrate` command takes migration names and returns the SQL
-they would run. It doesn't actually run the migration on your database -
-instead, it prints it to the screen so that you can see what SQL Django thinks
-is required. It's useful for checking what Django is going to do or if you have
-database administrators who require SQL scripts for changes.
-
-To inspect the SQL of the initial migration that created the tables for the
-``books`` models above, run:
-
-.. code-block:: shell
-
-    $ python manage.py sqlmigrate books 0001
-
-You should see something similar to the following (we've reformatted it for
-readability):
-
-.. code-block:: sql
-
-    BEGIN;
-    --
-    -- Create model Author
-    --
-    CREATE TABLE "books_author" (
-        "id" bigint NOT NULL PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY,
-        "name" varchar(100) NOT NULL
-    );
-    --
-    -- Create model Book
-    --
-    CREATE TABLE "books_book" (
-        "id" bigint NOT NULL PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY,
-        "title" varchar(100) NOT NULL,
-        "author_id" bigint NOT NULL
-    );
-    ALTER TABLE "books_book"
-      ADD CONSTRAINT "books_book_author_id_8b91747b_fk_books_author_id"
-        FOREIGN KEY ("author_id")
-        REFERENCES "books_author" ("id")
-        DEFERRABLE INITIALLY DEFERRED;
-    CREATE INDEX "books_book_author_id_8b91747b" ON "books_book" ("author_id");
-
-    COMMIT;
-
-Note the following:
-
-* The exact output will vary depending on the database you are using, since
-  Django tailors the SQL to it. Database-specific field types and the quoting
-  of names are handled for you automatically. The example above is generated
-  for PostgreSQL.
-
-* Table names are automatically generated by combining the name of the app
-  (``books``) with the lowercase name of each model, giving ``books_author``
-  and ``books_book``. (You can override this behavior.)
-
-* Primary keys (IDs) are added automatically. (You can override this, too.)
-
-* By convention, Django appends ``"_id"`` to the foreign key field name.
-  (Yes, you can override this, as well.)
-
-* The foreign key relationship is made explicit by a ``FOREIGN KEY``
-  constraint. Don't worry about the ``DEFERRABLE`` parts; it's telling
-  PostgreSQL to not enforce the foreign key until the end of the transaction.
 
 Version control
 ---------------
@@ -264,12 +177,11 @@ You can prevent a migration from running in a transaction by setting the
 
     from django.db import migrations
 
-
     class Migration(migrations.Migration):
         atomic = False
 
 It's also possible to execute parts of the migration inside a transaction using
-:func:`~django.db.transaction.atomic` or by passing ``atomic=True`` to
+:func:`~django.db.transaction.atomic()` or by passing ``atomic=True`` to
 :class:`~django.db.migrations.operations.RunPython`. See
 :ref:`non-atomic-migrations` for more details.
 
@@ -283,11 +195,11 @@ a migration that requires something else to run - for example, you add a
 migration will contain a dependency on a migration in ``authors``.
 
 This means that when you run the migrations, the ``authors`` migration runs
-first and creates the table the ``ForeignKey`` references, and then the
-migration that makes the ``ForeignKey`` column runs afterward and creates the
-constraint. If this didn't happen, the migration would try to create the
-``ForeignKey`` column without the table it's referencing existing and your
-database would throw an error.
+first and creates the table the ``ForeignKey`` references, and then the migration
+that makes the ``ForeignKey`` column runs afterward and creates the constraint.
+If this didn't happen, the migration would try to create the ``ForeignKey``
+column without the table it's referencing existing and your database would
+throw an error.
 
 This dependency behavior affects most migration operations where you
 restrict to a single app. Restricting to a single app (either in
@@ -298,26 +210,6 @@ will be.
 Apps without migrations must not have relations (``ForeignKey``,
 ``ManyToManyField``, etc.) to apps with migrations. Sometimes it may work, but
 it's not supported.
-
-Swappable dependencies
-----------------------
-
-.. function:: django.db.migrations.swappable_dependency(value)
-
-The ``swappable_dependency()`` function is used in migrations to declare
-"swappable" dependencies on migrations in the app of the swapped-in model,
-currently, on the first migration of this app. As a consequence, the swapped-in
-model should be created in the initial migration. The argument ``value`` is a
-string ``"<app label>.<model>"`` describing an app label and a model name, e.g.
-``"myapp.MyModel"``.
-
-By using ``swappable_dependency()``, you inform the migration framework that
-the migration relies on another migration which sets up a swappable model,
-allowing for the possibility of substituting the model with a different
-implementation in the future. This is typically used for referencing models
-that are subject to customization or replacement, such as the custom user
-model (``settings.AUTH_USER_MODEL``, which defaults to ``"auth.User"``) in
-Django's authentication system.
 
 .. _migration-files:
 
@@ -332,13 +224,13 @@ A basic migration file looks like this::
 
     from django.db import migrations, models
 
-
     class Migration(migrations.Migration):
-        dependencies = [("migrations", "0001_initial")]
+
+        dependencies = [('migrations', '0001_initial')]
 
         operations = [
-            migrations.DeleteModel("Tribble"),
-            migrations.AddField("Author", "rating", models.IntegerField(default=0)),
+            migrations.DeleteModel('Tribble'),
+            migrations.AddField('Author', 'rating', models.IntegerField(default=0)),
         ]
 
 What Django looks for when it loads a migration file (as a Python module) is
@@ -388,7 +280,6 @@ by defining a ``use_in_migrations`` attribute on the manager class::
     class MyManager(models.Manager):
         use_in_migrations = True
 
-
     class MyModel(models.Model):
         objects = MyManager()
 
@@ -398,7 +289,6 @@ class to make it importable::
 
     class MyManager(MyBaseManager.from_queryset(CustomQuerySet)):
         use_in_migrations = True
-
 
     class MyModel(models.Model):
         objects = MyManager()
@@ -442,19 +332,17 @@ the dependencies are incorrect, so Django will refuse to run migrations or make
 new migrations until it's fixed. When using multiple databases, you can use the
 :meth:`allow_migrate` method of :ref:`database routers
 <topics-db-multi-db-routing>` to control which databases
-:cli:`makemigrations` checks for consistent history.
+:djadmin:`makemigrations` checks for consistent history.
 
 Adding migrations to apps
 =========================
 
 New apps come preconfigured to accept migrations, and so you can add migrations
-by running :cli:`makemigrations` once you've made some changes.
+by running :djadmin:`makemigrations` once you've made some changes.
 
 If your app already has models and database tables, and doesn't have migrations
 yet (for example, you created it against a previous Django version), you'll
-need to convert it to use migrations by running:
-
-.. code-block:: shell
+need to convert it to use migrations by running::
 
     $ python manage.py makemigrations your_app_label
 
@@ -480,7 +368,7 @@ Note that this only works given two things:
 Reversing migrations
 ====================
 
-Migrations can be reversed with :cli:`migrate` by passing the number of the
+Migrations can be reversed with :djadmin:`migrate` by passing the number of the
 previous migration. For example, to reverse migration ``books.0003``:
 
 .. console::
@@ -565,9 +453,8 @@ that contains a reference to them. On the plus side, methods and managers from
 these base classes inherit normally, so if you absolutely need access to these
 you can opt to move them into a superclass.
 
-To remove old references, you can :ref:`squash migrations
-<migration-squashing>` or, if there aren't many references, copy them into the
-migration files.
+To remove old references, you can :ref:`squash migrations <migration-squashing>`
+or, if there aren't many references, copy them into the migration files.
 
 .. _migrations-removing-model-fields:
 
@@ -587,12 +474,12 @@ similar to the following::
 
     class IPAddressField(Field):
         system_check_deprecated_details = {
-            "msg": (
-                "IPAddressField has been deprecated. Support for it (except "
-                "in historical migrations) will be removed in Django 1.9."
+            'msg': (
+                'IPAddressField has been deprecated. Support for it (except '
+                'in historical migrations) will be removed in Django 1.9.'
             ),
-            "hint": "Use GenericIPAddressField instead.",  # optional
-            "id": "fields.W900",  # pick a unique ID for your field.
+            'hint': 'Use GenericIPAddressField instead.',  # optional
+            'id': 'fields.W900',  # pick a unique ID for your field.
         }
 
 After a deprecation period of your choosing (two or three feature releases for
@@ -602,12 +489,12 @@ to::
 
     class IPAddressField(Field):
         system_check_removed_details = {
-            "msg": (
-                "IPAddressField has been removed except for support in "
-                "historical migrations."
+            'msg': (
+                'IPAddressField has been removed except for support in '
+                'historical migrations.'
             ),
-            "hint": "Use GenericIPAddressField instead.",
-            "id": "fields.E900",  # pick a unique ID for your field.
+            'hint': 'Use GenericIPAddressField instead.',
+            'id': 'fields.E900',  # pick a unique ID for your field.
         }
 
 You should keep the field's methods that are required for it to operate in
@@ -634,9 +521,7 @@ the main operation you use for data migrations is
 :class:`~django.db.migrations.operations.RunPython`.
 
 To start, make an empty migration file you can work from (Django will put
-the file in the right place, suggest a name, and add dependencies for you):
-
-.. code-block:: shell
+the file in the right place, suggest a name, and add dependencies for you)::
 
     python manage.py makemigrations --empty yourappname
 
@@ -645,23 +530,24 @@ Then, open up the file; it should look something like this::
     # Generated by Django A.B on YYYY-MM-DD HH:MM
     from django.db import migrations
 
-
     class Migration(migrations.Migration):
+
         dependencies = [
-            ("yourappname", "0001_initial"),
+            ('yourappname', '0001_initial'),
         ]
 
-        operations = []
+        operations = [
+        ]
 
 Now, all you need to do is create a new function and have
 :class:`~django.db.migrations.operations.RunPython` use it.
-:class:`~django.db.migrations.operations.RunPython` expects a callable as its
-argument which takes two arguments - the first is an :doc:`app registry
+:class:`~django.db.migrations.operations.RunPython` expects a callable as its argument
+which takes two arguments - the first is an :doc:`app registry
 </ref/applications/>` that has the historical versions of all your models
 loaded into it to match where in your history the migration sits, and the
 second is a :doc:`SchemaEditor </ref/schema-editor>`, which you can use to
 manually effect database schema changes (but beware, doing this can confuse
-the migration autodetector).
+the migration autodetector!)
 
 Let's write a migration that populates our new ``name`` field with the combined
 values of ``first_name`` and ``last_name`` (we've come to our senses and
@@ -670,19 +556,18 @@ the historical model and iterate over the rows::
 
     from django.db import migrations
 
-
     def combine_names(apps, schema_editor):
         # We can't import the Person model directly as it may be a newer
         # version than this migration expects. We use the historical version.
-        Person = apps.get_model("yourappname", "Person")
+        Person = apps.get_model('yourappname', 'Person')
         for person in Person.objects.all():
-            person.name = f"{person.first_name} {person.last_name}"
+            person.name = '%s %s' % (person.first_name, person.last_name)
             person.save()
 
-
     class Migration(migrations.Migration):
+
         dependencies = [
-            ("yourappname", "0001_initial"),
+            ('yourappname', '0001_initial'),
         ]
 
         operations = [
@@ -703,8 +588,8 @@ Accessing models from other apps
 When writing a ``RunPython`` function that uses models from apps other than the
 one in which the migration is located, the migration's ``dependencies``
 attribute should include the latest migration of each app that is involved,
-otherwise you may get an error similar to: ``LookupError: No installed app with
-label 'myappname'`` when you try to retrieve the model in the ``RunPython``
+otherwise you may get an error similar to: ``LookupError: No installed app
+with label 'myappname'`` when you try to retrieve the model in the ``RunPython``
 function using ``apps.get_model()``.
 
 In the following example, we have a migration in ``app1`` which needs to use
@@ -713,10 +598,11 @@ than the fact it will need to access models from both apps. Therefore we've
 added a dependency that specifies the last migration of ``app2``::
 
     class Migration(migrations.Migration):
+
         dependencies = [
-            ("app1", "0001_initial"),
+            ('app1', '0001_initial'),
             # added dependency to enable using models from app2 in move_m1
-            ("app2", "0004_foobar"),
+            ('app2', '0004_foobar'),
         ]
 
         operations = [
@@ -761,7 +647,7 @@ write it back out into a new set of migration files.
 
 These files are marked to say they replace the previously-squashed migrations,
 so they can coexist with the old migration files, and Django will intelligently
-switch between them depending on where you are in the history. If you're still
+switch between them depending where you are in the history. If you're still
 part-way through the set of migrations that you squashed, it will keep using
 them until it hits the end and then switch to the squashed history, while new
 installs will use the new squashed migration and skip all the old ones.
@@ -773,10 +659,8 @@ the new release (or if you're a third-party project, ensure your users upgrade
 releases in order without skipping any), and then remove the old files, commit
 and do a second release.
 
-The command that backs all this is :cli:`squashmigrations` - pass it the
-app label and migration name you want to squash up to, and it'll get to work:
-
-.. code-block:: shell
+The command that backs all this is :djadmin:`squashmigrations` - pass it the
+app label and migration name you want to squash up to, and it'll get to work::
 
   $ ./manage.py squashmigrations myapp 0004
   Will squash the following migrations:
@@ -784,7 +668,7 @@ app label and migration name you want to squash up to, and it'll get to work:
    - 0002_some_change
    - 0003_another_change
    - 0004_undo_something
-  Do you wish to proceed? [y/N] y
+  Do you wish to proceed? [yN] y
   Optimizing...
     Optimized from 12 operations to 7 operations.
   Created new squashed migration /home/andrew/Programs/DjangoTest/test/migrations/0001_squashed_0004_undo_something.py
@@ -798,16 +682,15 @@ the name of the squashed migration rather than use an autogenerated one.
 
 Note that model interdependencies in Django can get very complex, and squashing
 may result in migrations that do not run; either mis-optimized (in which case
-you can try again with ``--no-optimize``, though you should also report an
-issue), or with a ``CircularDependencyError``, in which case you can manually
-resolve it.
+you can try again with ``--no-optimize``, though you should also report an issue),
+or with a ``CircularDependencyError``, in which case you can manually resolve it.
 
 To manually resolve a ``CircularDependencyError``, break out one of
 the ForeignKeys in the circular dependency loop into a separate
 migration, and move the dependency on the other app with it. If you're unsure,
-see how :cli:`makemigrations` deals with the problem when asked to create
+see how :djadmin:`makemigrations` deals with the problem when asked to create
 brand new migrations from your models. In a future release of Django,
-:cli:`squashmigrations` will be updated to attempt to resolve these errors
+:djadmin:`squashmigrations` will be updated to attempt to resolve these errors
 itself.
 
 Once you've squashed your migration, you should then commit it alongside the
@@ -815,23 +698,21 @@ migrations it replaces and distribute this change to all running instances
 of your application, making sure that they run ``migrate`` to store the change
 in their database.
 
-You can then transition the squashed migration to a normal migration by:
+You must then transition the squashed migration to a normal migration by:
 
 - Deleting all the migration files it replaces.
 - Updating all migrations that depend on the deleted migrations to depend on
   the squashed migration instead.
 - Removing the ``replaces`` attribute in the ``Migration`` class of the
-  squashed migration (this is how Django tells that it is a squashed
-  migration).
+  squashed migration (this is how Django tells that it is a squashed migration).
 
 .. note::
-    You can squash squashed migrations themselves without transitioning to
-    normal migrations, which might be useful for situations where every
-    environment has not yet run the original squashed migration set. But in
-    general it is better to transition squashed migrations to normal migrations
-    to be able to clean up older migration files.
+    Once you've squashed a migration, you should not then re-squash that squashed
+    migration until you have fully transitioned it to a normal migration.
 
 .. admonition:: Pruning references to deleted migrations
+
+    .. versionadded:: 4.1
 
     If it is likely that you may reuse the name of a deleted migration in the
     future, you should remove references to it from Django’s migrations table
@@ -854,35 +735,26 @@ for basic values, and doesn't specify import paths).
 Django can serialize the following:
 
 - ``int``, ``float``, ``bool``, ``str``, ``bytes``, ``None``, ``NoneType``
-- ``list``, ``set``, ``tuple``, ``dict``, ``frozendict``, ``range``
+- ``list``, ``set``, ``tuple``, ``dict``, ``range``.
 - ``datetime.date``, ``datetime.time``, and ``datetime.datetime`` instances
   (include those that are timezone-aware)
-- :class:`zoneinfo.ZoneInfo` instances
 - ``decimal.Decimal`` instances
-- ``enum.Enum``  and ``enum.Flag`` instances
+- ``enum.Enum`` instances
 - ``uuid.UUID`` instances
 - :func:`functools.partial` and :class:`functools.partialmethod` instances
-  which have serializable ``func``, ``args``, and ``keywords`` values
+  which have serializable ``func``, ``args``, and ``keywords`` values.
 - Pure and concrete path objects from :mod:`pathlib`. Concrete paths are
   converted to their pure path equivalent, e.g. :class:`pathlib.PosixPath` to
-  :class:`pathlib.PurePosixPath`
+  :class:`pathlib.PurePosixPath`.
 - :class:`os.PathLike` instances, e.g. :class:`os.DirEntry`, which are
-  converted to ``str`` or ``bytes`` using :func:`os.fspath`
-- ``LazyObject`` instances which wrap a serializable value
-- Enumeration types (e.g. ``TextChoices`` or ``IntegerChoices``) instances
+  converted to ``str`` or ``bytes`` using :func:`os.fspath`.
+- ``LazyObject`` instances which wrap a serializable value.
+- Enumeration types (e.g. ``TextChoices`` or ``IntegerChoices``) instances.
 - Any Django field
-- Any function or method reference (e.g. ``datetime.datetime.today``) (must be
-  in module's top-level scope)
-
-  - Functions may be decorated if wrapped properly, i.e. using
-    :func:`functools.wraps`
-  - The :func:`functools.cache` and :func:`functools.lru_cache` decorators are
-    explicitly supported
-
+- Any function or method reference (e.g. ``datetime.datetime.today``) (must be in module's top-level scope)
 - Unbound methods used from within the class body
 - Any class reference (must be in module's top-level scope)
-- Anything with a custom ``deconstruct()`` method
-  (:ref:`see below <custom-deconstruct-method>`)
+- Anything with a custom ``deconstruct()`` method (:ref:`see below <custom-deconstruct-method>`)
 
 Django cannot serialize:
 
@@ -904,11 +776,9 @@ this::
     from django.db.migrations.serializer import BaseSerializer
     from django.db.migrations.writer import MigrationWriter
 
-
     class DecimalSerializer(BaseSerializer):
         def serialize(self):
-            return repr(self.value), {"from decimal import Decimal"}
-
+            return repr(self.value), {'from decimal import Decimal'}
 
     MigrationWriter.register_serializer(Decimal, DecimalSerializer)
 
@@ -924,9 +794,9 @@ the migration.
 Adding a ``deconstruct()`` method
 ---------------------------------
 
-You can let Django serialize your own custom class instances by giving the
-class a ``deconstruct()`` method. It takes no arguments, and should return a
-tuple of three things ``(path, args, kwargs)``:
+You can let Django serialize your own custom class instances by giving the class
+a ``deconstruct()`` method. It takes no arguments, and should return a tuple
+of three things ``(path, args, kwargs)``:
 
 * ``path`` should be the Python path to the class, with the class name included
   as the last part (for example, ``myapp.custom_things.MyClass``). If your
@@ -948,7 +818,7 @@ Django will write out the value as an instantiation of your class with the
 given arguments, similar to the way it writes out references to Django fields.
 
 To prevent a new migration from being created each time
-:cli:`makemigrations` is run, you should also add a ``__eq__()`` method to
+:djadmin:`makemigrations` is run, you should also add a ``__eq__()`` method to
 the decorated class. This function will be called by Django's migration
 framework to detect changes between states.
 
@@ -958,9 +828,9 @@ serializable, you can use the ``@deconstructible`` class decorator from
 
     from django.utils.deconstruct import deconstructible
 
-
     @deconstructible
     class MyCustomClass:
+
         def __init__(self, foo=1):
             self.foo = foo
             ...
@@ -978,7 +848,7 @@ Supporting multiple Django versions
 
 If you are the maintainer of a third-party app with models, you may need to
 ship migrations that support multiple Django versions. In this case, you should
-always run :cli:`makemigrations` **with the lowest Django version you wish
+always run :djadmin:`makemigrations` **with the lowest Django version you wish
 to support**.
 
 The migrations system will maintain backwards-compatibility according to the

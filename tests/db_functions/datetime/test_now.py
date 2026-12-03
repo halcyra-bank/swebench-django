@@ -1,8 +1,6 @@
 from datetime import datetime, timedelta
 
-from django.db import connection
-from django.db.models import TextField
-from django.db.models.functions import Cast, Now
+from django.db.models.functions import Now
 from django.test import TestCase
 from django.utils import timezone
 
@@ -39,27 +37,13 @@ class NowTests(TestCase):
         a2.save()
         a2.refresh_from_db()
         self.assertIsInstance(a2.published, datetime)
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Article.objects.filter(published__lte=Now()),
             ["How to Django"],
             lambda a: a.title,
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Article.objects.filter(published__gt=Now()),
             ["How to Time Travel"],
             lambda a: a.title,
         )
-
-    def test_microseconds(self):
-        Article.objects.create(
-            title="How to Django",
-            text=lorem_ipsum,
-            written=timezone.now(),
-        )
-        now_string = (
-            Article.objects.annotate(now_string=Cast(Now(), TextField()))
-            .get()
-            .now_string
-        )
-        precision = connection.features.time_cast_precision
-        self.assertRegex(now_string, rf"^.*\.\d{{1,{precision}}}")

@@ -1,15 +1,14 @@
 import asyncio
 import os
-from inspect import iscoroutinefunction
 from unittest import mock
 
 from asgiref.sync import async_to_sync
 
 from django.core.cache import DEFAULT_CACHE_ALIAS, caches
 from django.core.exceptions import ImproperlyConfigured, SynchronousOnlyOperation
-from django.http import HttpResponse, HttpResponseNotAllowed
-from django.test import RequestFactory, SimpleTestCase
-from django.utils.asyncio import async_unsafe, maybe_aclosing
+from django.http import HttpResponse
+from django.test import SimpleTestCase
+from django.utils.asyncio import async_unsafe
 from django.views.generic.base import View
 
 from .models import SimpleModel
@@ -65,44 +64,6 @@ class AsyncUnsafeTest(SimpleTestCase):
             self.fail("SynchronousOnlyOperation should not be raised.")
 
 
-class MaybeAClosingTest(SimpleTestCase):
-    async def test_calls_aclose_on_iterator_with_aclose(self):
-        finally_ran = False
-
-        async def gen():
-            nonlocal finally_ran
-            try:
-                yield 1
-                yield 2
-            finally:
-                finally_ran = True
-
-        iterator = gen()
-        async with maybe_aclosing(iterator) as it:
-            self.assertIs(it, iterator)
-            self.assertEqual(await anext(it), 1)
-        self.assertTrue(finally_ran)
-
-    async def test_no_aclose_on_iterator_without_aclose(self):
-        class PlainAsyncIterator:
-            def __init__(self):
-                self.values = iter([1, 2])
-
-            def __aiter__(self):
-                return self
-
-            async def __anext__(self):
-                try:
-                    return next(self.values)
-                except StopIteration:
-                    raise StopAsyncIteration
-
-        iterator = PlainAsyncIterator()
-        async with maybe_aclosing(iterator) as it:
-            self.assertIs(it, iterator)
-            self.assertEqual(await anext(it), 1)
-
-
 class SyncView(View):
     def get(self, request, *args, **kwargs):
         return HttpResponse("Hello (sync) world!")
@@ -123,7 +84,7 @@ class ViewTests(SimpleTestCase):
             with self.subTest(view_cls=view_cls, is_async=is_async):
                 self.assertIs(view_cls.view_is_async, is_async)
                 callback = view_cls.as_view()
-                self.assertIs(iscoroutinefunction(callback), is_async)
+                self.assertIs(asyncio.iscoroutinefunction(callback), is_async)
 
     def test_mixed_views_raise_error(self):
         class MixedView(View):
@@ -156,26 +117,7 @@ class ViewTests(SimpleTestCase):
                 if is_coroutine:
                     response = asyncio.run(response)
 
-                self.assertIs(type(response), HttpResponse)
-
-    def test_http_method_not_allowed_responds_correctly(self):
-        request_factory = RequestFactory()
-        tests = [
-            (SyncView, False),
-            (AsyncView, True),
-        ]
-        for view_cls, is_coroutine in tests:
-            with self.subTest(view_cls=view_cls, is_coroutine=is_coroutine):
-                instance = view_cls()
-                response = instance.http_method_not_allowed(request_factory.post("/"))
-                self.assertIs(
-                    asyncio.iscoroutine(response),
-                    is_coroutine,
-                )
-                if is_coroutine:
-                    response = asyncio.run(response)
-
-                self.assertIs(type(response), HttpResponseNotAllowed)
+                self.assertIsInstance(response, HttpResponse)
 
     def test_base_view_class_is_sync(self):
         """

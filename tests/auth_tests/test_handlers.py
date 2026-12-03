@@ -1,7 +1,4 @@
-from unittest import mock
-
 from django.contrib.auth.handlers.modwsgi import check_password, groups_for_user
-from django.contrib.auth.hashers import get_hasher
 from django.contrib.auth.models import Group, User
 from django.test import TransactionTestCase, override_settings
 
@@ -32,14 +29,14 @@ class ModWsgiHandlerTestCase(TransactionTestCase):
         self.assertIsNone(check_password({}, "unknown", ""))
 
         # Valid user with correct password
-        self.assertIs(check_password({}, "test", "test"), True)
-
-        # Valid user with incorrect password
-        self.assertIs(check_password({}, "test", "incorrect"), False)
+        self.assertTrue(check_password({}, "test", "test"))
 
         # correct password, but user is inactive
         User.objects.filter(username="test").update(is_active=False)
-        self.assertIsNone(check_password({}, "test", "test"))
+        self.assertFalse(check_password({}, "test", "test"))
+
+        # Valid user with incorrect password
+        self.assertFalse(check_password({}, "test", "incorrect"))
 
     @override_settings(AUTH_USER_MODEL="auth_tests.CustomUser")
     def test_check_password_custom_user(self):
@@ -56,10 +53,10 @@ class ModWsgiHandlerTestCase(TransactionTestCase):
         self.assertIsNone(check_password({}, "unknown", ""))
 
         # Valid user with correct password'
-        self.assertIs(check_password({}, "test@example.com", "test"), True)
+        self.assertTrue(check_password({}, "test@example.com", "test"))
 
         # Valid user with incorrect password
-        self.assertIs(check_password({}, "test@example.com", "incorrect"), False)
+        self.assertFalse(check_password({}, "test@example.com", "incorrect"))
 
     def test_groups_for_user(self):
         """
@@ -76,28 +73,3 @@ class ModWsgiHandlerTestCase(TransactionTestCase):
 
         self.assertEqual(groups_for_user({}, "test"), [b"test_group"])
         self.assertEqual(groups_for_user({}, "test1"), [])
-
-    def test_check_password_fake_runtime(self):
-        """
-        Hasher is run once regardless of whether the user exists. Refs #20760.
-        """
-        User.objects.create_user("test", "test@example.com", "test")
-        User.objects.create_user("inactive", "test@nono.com", "test", is_active=False)
-        User.objects.create_user("unusable", "test@nono.com")
-
-        hasher = get_hasher()
-
-        for username, password in [
-            ("test", "test"),
-            ("test", "wrong"),
-            ("inactive", "test"),
-            ("inactive", "wrong"),
-            ("unusable", "test"),
-            ("doesnotexist", "test"),
-        ]:
-            with (
-                self.subTest(username=username, password=password),
-                mock.patch.object(hasher, "encode") as mock_make_password,
-            ):
-                check_password({}, username, password)
-                mock_make_password.assert_called_once()

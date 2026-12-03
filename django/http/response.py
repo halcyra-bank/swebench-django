@@ -6,14 +6,9 @@ import os
 import re
 import sys
 import time
-import warnings
-from contextlib import aclosing
 from email.header import Header
-from functools import cached_property
 from http.client import responses
-from urllib.parse import urlsplit
-
-from asgiref.sync import async_to_sync, sync_to_async
+from urllib.parse import quote, urlparse
 
 from django.conf import settings
 from django.core import signals, signing
@@ -21,22 +16,14 @@ from django.core.exceptions import DisallowedRedirect
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http.cookie import SimpleCookie
 from django.utils import timezone
-from django.utils.asyncio import maybe_aclosing
 from django.utils.datastructures import CaseInsensitiveMapping
-from django.utils.deprecation import RemovedInDjango2029Warning
 from django.utils.encoding import iri_to_uri
-from django.utils.http import (
-    MAX_URL_REDIRECT_LENGTH,
-    content_disposition_header,
-    http_date,
-)
+from django.utils.http import http_date
 from django.utils.regex_helper import _lazy_re_compile
-from django.utils.warnings import django_file_prefixes
 
 _charset_from_content_type_re = _lazy_re_compile(
     r";\s*charset=(?P<charset>[^\s;]+)", re.I
 )
-_control_chars_re = _lazy_re_compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class ResponseHeaders(CaseInsensitiveMapping):
@@ -147,7 +134,7 @@ class HttpResponseBase:
 
             if not 100 <= self.status_code <= 599:
                 raise ValueError("HTTP status code must be an integer from 100 to 599.")
-        self.reason_phrase = reason
+        self._reason_phrase = reason
 
     @property
     def reason_phrase(self):
@@ -159,8 +146,6 @@ class HttpResponseBase:
 
     @reason_phrase.setter
     def reason_phrase(self, value):
-        if value and _control_chars_re.search(value):
-            raise BadHeaderError("reason_phrase can't contain control characters.")
         self._reason_phrase = value
 
     @property
@@ -251,12 +236,12 @@ class HttpResponseBase:
         if expires is not None:
             if isinstance(expires, datetime.datetime):
                 if timezone.is_naive(expires):
-                    expires = timezone.make_aware(expires, datetime.UTC)
-                delta = expires - datetime.datetime.now(tz=datetime.UTC)
+                    expires = timezone.make_aware(expires, datetime.timezone.utc)
+                delta = expires - datetime.datetime.now(tz=datetime.timezone.utc)
                 # Add one second so the date matches exactly (a fraction of
                 # time gets lost between converting to a timedelta and
                 # then the date string).
-                delta += datetime.timedelta(seconds=1)
+                delta = delta + datetime.timedelta(seconds=1)
                 # Just set max_age - the max_age logic will set expires.
                 expires = None
                 if max_age is not None:
@@ -291,27 +276,23 @@ class HttpResponseBase:
         self.headers.setdefault(key, value)
 
     def set_signed_cookie(self, key, value, salt="", **kwargs):
-        value = signing.get_cookie_signer(
-            salt=signing._cookie_signer_salt(key, salt)
-        ).sign(value)
+        value = signing.get_cookie_signer(salt=key + salt).sign(value)
         return self.set_cookie(key, value, **kwargs)
 
     def delete_cookie(self, key, path="/", domain=None, samesite=None):
         # Browsers can ignore the Set-Cookie header if the cookie doesn't use
-        # the secure flag and either:
-        # - the cookie name starts with "__Host-", "__Secure-", or "__Http-"
+        # the secure flag and:
+        # - the cookie name starts with "__Host-" or "__Secure-", or
         # - the samesite is "none".
-        secure = key.startswith(("__Secure-", "__Host-", "__Http-")) or (
+        secure = key.startswith(("__Secure-", "__Host-")) or (
             samesite and samesite.lower() == "none"
         )
-        httponly = key.startswith(("__Http-", "__Host-Http-"))
         self.set_cookie(
             key,
             max_age=0,
             path=path,
             domain=domain,
             secure=secure,
-            httponly=httponly,
             expires="Thu, 01 Jan 1970 00:00:00 GMT",
             samesite=samesite,
         )
@@ -338,8 +319,7 @@ class HttpResponseBase:
     # See https://docs.python.org/library/io.html#io.IOBase
 
     # The WSGI server must call this method upon completion of the request.
-    # See
-    # http://blog.dscpl.com.au/2012/10/obligations-for-calling-close-on.html
+    # See http://blog.dscpl.com.au/2012/10/obligations-for-calling-close-on.html
     def close(self):
         for closer in self._resource_closers:
             try:
@@ -425,11 +405,6 @@ class HttpResponse(HttpResponseBase):
             content = self.make_bytes(value)
         # Create a list of properly encoded bytestrings to support write().
         self._container = [content]
-        self.__dict__.pop("text", None)
-
-    @cached_property
-    def text(self):
-        return self.content.decode(self.charset or "utf-8")
 
     def __iter__(self):
         return iter(self._container)
@@ -483,26 +458,8 @@ class StreamingHttpResponse(HttpResponseBase):
         )
 
     @property
-    def text(self):
-        raise AttributeError(
-            "This %s instance has no `text` attribute." % self.__class__.__name__
-        )
-
-    @property
     def streaming_content(self):
-        if self.is_async:
-            # pull to lexical scope to capture fixed reference in case
-            # streaming_content is set again later.
-            _iterator = self._iterator
-
-            async def awrapper():
-                async with maybe_aclosing(_iterator) as it:
-                    async for part in it:
-                        yield self.make_bytes(part)
-
-            return awrapper()
-        else:
-            return map(self.make_bytes, self._iterator)
+        return map(self.make_bytes, self._iterator)
 
     @streaming_content.setter
     def streaming_content(self, value):
@@ -510,52 +467,12 @@ class StreamingHttpResponse(HttpResponseBase):
 
     def _set_streaming_content(self, value):
         # Ensure we can never iterate on "value" more than once.
-        try:
-            self._iterator = iter(value)
-            self.is_async = False
-        except TypeError:
-            self._iterator = aiter(value)
-            self.is_async = True
+        self._iterator = iter(value)
         if hasattr(value, "close"):
             self._resource_closers.append(value.close)
 
     def __iter__(self):
-        try:
-            return iter(self.streaming_content)
-        except TypeError:
-            warnings.warn(
-                "StreamingHttpResponse must consume asynchronous iterators in order to "
-                "serve them synchronously. Use a synchronous iterator instead.",
-                Warning,
-                stacklevel=2,
-            )
-
-            # async iterator. Consume in async_to_sync and map back.
-            async def to_list(_iterator):
-                as_list = []
-                async with maybe_aclosing(_iterator) as it:
-                    async for chunk in it:
-                        as_list.append(chunk)
-                return as_list
-
-            return map(self.make_bytes, iter(async_to_sync(to_list)(self._iterator)))
-
-    async def __aiter__(self):
-        try:
-            async with aclosing(aiter(self.streaming_content)) as content:
-                async for part in content:
-                    yield part
-        except TypeError:
-            warnings.warn(
-                "StreamingHttpResponse must consume synchronous iterators in order to "
-                "serve them asynchronously. Use an asynchronous iterator instead.",
-                Warning,
-                stacklevel=2,
-            )
-            # sync iterator. Consume via sync_to_async and yield via async
-            # generator.
-            for part in await sync_to_async(list)(self.streaming_content):
-                yield part
+        return self.streaming_content
 
     def getvalue(self):
         return b"".join(self.streaming_content)
@@ -625,9 +542,7 @@ class FileResponse(StreamingHttpResponse):
                 # Encoding isn't set to prevent browsers from automatically
                 # uncompressing files.
                 content_type = {
-                    "br": "application/x-brotli",
                     "bzip2": "application/x-bzip",
-                    "compress": "application/x-compress",
                     "gzip": "application/gzip",
                     "xz": "application/x-xz",
                 }.get(encoding, content_type)
@@ -637,32 +552,27 @@ class FileResponse(StreamingHttpResponse):
             else:
                 self.headers["Content-Type"] = "application/octet-stream"
 
-        if content_disposition := content_disposition_header(
-            self.as_attachment, filename
-        ):
-            self.headers["Content-Disposition"] = content_disposition
+        if filename:
+            disposition = "attachment" if self.as_attachment else "inline"
+            try:
+                filename.encode("ascii")
+                file_expr = 'filename="{}"'.format(filename)
+            except UnicodeEncodeError:
+                file_expr = "filename*=utf-8''{}".format(quote(filename))
+            self.headers["Content-Disposition"] = "{}; {}".format(
+                disposition, file_expr
+            )
+        elif self.as_attachment:
+            self.headers["Content-Disposition"] = "attachment"
 
 
 class HttpResponseRedirectBase(HttpResponse):
     allowed_schemes = ["http", "https", "ftp"]
 
-    def __init__(
-        self,
-        redirect_to,
-        preserve_request=False,
-        *args,
-        max_length=MAX_URL_REDIRECT_LENGTH,
-        **kwargs,
-    ):
+    def __init__(self, redirect_to, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self["Location"] = iri_to_uri(redirect_to)
-        if max_length is not None and len(self["Location"]) > max_length:
-            raise DisallowedRedirect(
-                f"Unsafe redirect exceeding {max_length} characters"
-            )
-        parsed = urlsplit(str(redirect_to))
-        if preserve_request:
-            self.status_code = self.status_code_preserve_request
+        parsed = urlparse(str(redirect_to))
         if parsed.scheme and parsed.scheme not in self.allowed_schemes:
             raise DisallowedRedirect(
                 "Unsafe redirect to URL with protocol '%s'" % parsed.scheme
@@ -684,12 +594,10 @@ class HttpResponseRedirectBase(HttpResponse):
 
 class HttpResponseRedirect(HttpResponseRedirectBase):
     status_code = 302
-    status_code_preserve_request = 307
 
 
 class HttpResponsePermanentRedirect(HttpResponseRedirectBase):
     status_code = 301
-    status_code_preserve_request = 308
 
 
 class HttpResponseNotModified(HttpResponse):
@@ -752,11 +660,13 @@ class JsonResponse(HttpResponse):
     """
     An HTTP response class that consumes data to be serialized to JSON.
 
-    :param data: Data to be dumped into json.
+    :param data: Data to be dumped into json. By default only ``dict`` objects
+      are allowed to be passed due to a security flaw before ECMAScript 5. See
+      the ``safe`` parameter for more information.
     :param encoder: Should be a json encoder class. Defaults to
       ``django.core.serializers.json.DjangoJSONEncoder``.
     :param safe: Controls if only ``dict`` objects may be serialized. Defaults
-      to ``False``.
+      to ``True``.
     :param json_dumps_params: A dictionary of kwargs passed to json.dumps().
     """
 
@@ -764,22 +674,10 @@ class JsonResponse(HttpResponse):
         self,
         data,
         encoder=DjangoJSONEncoder,
-        # RemovedInDjango2029Warning: Remove the safe parameter from here and
-        # the docstring.
-        safe=None,
+        safe=True,
         json_dumps_params=None,
         **kwargs,
     ):
-        # RemovedInDjango2029Warning.
-        if safe is None:
-            safe = False
-        else:
-            warnings.warn(
-                "The safe parameter is deprecated.",
-                category=RemovedInDjango2029Warning,
-                skip_file_prefixes=django_file_prefixes(),
-            )
-        # RemovedInDjango2029Warning.
         if safe and not isinstance(data, dict):
             raise TypeError(
                 "In order to allow non-dict objects to be serialized set the "

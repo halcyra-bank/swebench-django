@@ -18,7 +18,6 @@ from django.shortcuts import render
 from django.template import Context, Template
 from django.test import Client
 from django.utils.decorators import method_decorator
-from django.views.generic import TemplateView
 
 
 def get_view(request):
@@ -75,21 +74,6 @@ def put_view(request):
     return HttpResponse(t.render(c))
 
 
-def query_view(request):
-    if request.method == "QUERY":
-        t = Template("Query received: {{ data }} is the body.", name="QUERY Template")
-        c = Context(
-            {
-                "Content-Type": request.META["CONTENT_TYPE"],
-                "data": request.body.decode(),
-            }
-        )
-    else:
-        t = Template("Viewing GET page.", name="Empty GET Template")
-        c = Context()
-    return HttpResponse(t.render(c))
-
-
 def post_view(request):
     """A view that expects a POST, and returns a different template depending
     on whether any POST data is available
@@ -105,8 +89,6 @@ def post_view(request):
             c = Context()
     else:
         t = Template("Viewing GET page.", name="Empty GET Template")
-        # Used by test_body_read_on_get_data.
-        request.read(200)
         c = Context()
     return HttpResponse(t.render(c))
 
@@ -192,14 +174,6 @@ def method_saving_307_redirect_view(request):
 
 def method_saving_308_redirect_view(request):
     return _post_view_redirect(request, 308)
-
-
-def redirect_to_different_hostname(request):
-    return HttpResponseRedirect("https://hostname2/get_host_view/")
-
-
-def get_host_view(request):
-    return HttpResponse(request.get_host())
 
 
 def view_with_secure(request):
@@ -319,11 +293,11 @@ def _permission_protected_view(request):
     return HttpResponse(t.render(c))
 
 
-permission_protected_view = permission_required("auth.add_user")(
+permission_protected_view = permission_required("permission_not_granted")(
     _permission_protected_view
 )
 permission_protected_view_exception = permission_required(
-    "auth.add_user", raise_exception=True
+    "permission_not_granted", raise_exception=True
 )(_permission_protected_view)
 
 
@@ -338,7 +312,7 @@ class _ViewManager:
         c = Context({"user": request.user})
         return HttpResponse(t.render(c))
 
-    @method_decorator(permission_required("auth.add_user"))
+    @method_decorator(permission_required("permission_not_granted"))
     def permission_protected_view(self, request):
         t = Template(
             "This is a permission protected test using a method. "
@@ -396,7 +370,7 @@ def mass_mail_sending_view(request):
         ["second@example.com", "third@example.com"],
     )
 
-    c = mail.mailers.default
+    c = mail.get_connection()
     c.send_messages([m1, m2])
 
     return HttpResponse("Mail sent")
@@ -418,7 +392,8 @@ def django_project_redirect(request):
 
 def no_trailing_slash_external_redirect(request):
     """
-    RFC 3986 Section 6.2.3: Empty path should be normalized to "/".
+    RFC 2616 3.2.2: A bare domain without any abs_path element should be
+    treated as having the trailing `/`.
 
     Use https://testserver, rather than an external domain, in order to allow
     use of follow=True, triggering Client._handle_redirects().
@@ -443,7 +418,3 @@ class TwoArgException(Exception):
 
 def two_arg_exception(request):
     raise TwoArgException("one", "two")
-
-
-class CBView(TemplateView):
-    template_name = "base.html"

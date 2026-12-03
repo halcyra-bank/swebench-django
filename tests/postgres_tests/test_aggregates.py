@@ -1,34 +1,30 @@
-from django.db import transaction
+from django.db import connection
 from django.db.models import (
     CharField,
     F,
     Func,
     IntegerField,
-    JSONField,
     OuterRef,
     Q,
     Subquery,
     Value,
-    Window,
 )
-from django.db.models.fields.json import KeyTransform
-from django.db.models.functions import Cast, Concat, LPad, Substr
-from django.test.utils import Approximate
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
+from django.db.models.functions import Cast, Concat, Substr
+from django.test import skipUnlessDBFeature
+from django.test.utils import Approximate, ignore_warnings
 from django.utils import timezone
-from django.utils.deprecation import RemovedInDjango2028Warning
+from django.utils.deprecation import RemovedInDjango50Warning
 
 from . import PostgreSQLTestCase
 from .models import AggregateTestModel, HotelReservation, Room, StatTestModel
 
 try:
-    from django.contrib.postgres.aggregates import BitAnd  # RemovedInDjango2028Warning
-    from django.contrib.postgres.aggregates import BitOr  # RemovedInDjango2028Warning
-    from django.contrib.postgres.aggregates import BitXor  # RemovedInDjango2028Warning
-    from django.contrib.postgres.aggregates import (
-        StringAgg,  # RemovedInDjango2028Warning.
-    )
     from django.contrib.postgres.aggregates import (
         ArrayAgg,
+        BitAnd,
+        BitOr,
+        BitXor,
         BoolAnd,
         BoolOr,
         Corr,
@@ -44,6 +40,7 @@ try:
         RegrSXY,
         RegrSYY,
         StatAggregate,
+        StringAgg,
     )
     from django.contrib.postgres.fields import ArrayField
 except ImportError:
@@ -85,45 +82,22 @@ class TestGeneralAggregate(PostgreSQLTestCase):
             ]
         )
 
+    @ignore_warnings(category=RemovedInDjango50Warning)
     def test_empty_result_set(self):
         AggregateTestModel.objects.all().delete()
         tests = [
-            ArrayAgg("char_field"),
-            ArrayAgg("integer_field"),
-            ArrayAgg("boolean_field"),
-            BoolAnd("boolean_field"),
-            BoolOr("boolean_field"),
-            JSONBAgg("integer_field"),
+            (ArrayAgg("char_field"), []),
+            (ArrayAgg("integer_field"), []),
+            (ArrayAgg("boolean_field"), []),
+            (BitAnd("integer_field"), None),
+            (BitOr("integer_field"), None),
+            (BoolAnd("boolean_field"), None),
+            (BoolOr("boolean_field"), None),
+            (JSONBAgg("integer_field"), []),
+            (StringAgg("char_field", delimiter=";"), ""),
         ]
-        for aggregation in tests:
-            with self.subTest(aggregation=aggregation):
-                # Empty result with non-execution optimization.
-                with self.assertNumQueries(0):
-                    values = AggregateTestModel.objects.none().aggregate(
-                        aggregation=aggregation,
-                    )
-                    self.assertEqual(values, {"aggregation": None})
-                # Empty result when query must be executed.
-                with self.assertNumQueries(1):
-                    values = AggregateTestModel.objects.aggregate(
-                        aggregation=aggregation,
-                    )
-                    self.assertEqual(values, {"aggregation": None})
-
-    def test_default_argument(self):
-        AggregateTestModel.objects.all().delete()
-        tests = [
-            (ArrayAgg("char_field", default=["<empty>"]), ["<empty>"]),
-            (ArrayAgg("integer_field", default=[0]), [0]),
-            (ArrayAgg("boolean_field", default=[False]), [False]),
-            (BoolAnd("boolean_field", default=False), False),
-            (BoolOr("boolean_field", default=False), False),
-            (JSONBAgg("integer_field", default=["<empty>"]), ["<empty>"]),
-            (
-                JSONBAgg("integer_field", default=Value(["<empty>"], JSONField())),
-                ["<empty>"],
-            ),
-        ]
+        if connection.features.has_bit_xor:
+            tests.append((BitXor("integer_field"), None))
         for aggregation, expected_result in tests:
             with self.subTest(aggregation=aggregation):
                 # Empty result with non-execution optimization.
@@ -133,18 +107,104 @@ class TestGeneralAggregate(PostgreSQLTestCase):
                     )
                     self.assertEqual(values, {"aggregation": expected_result})
                 # Empty result when query must be executed.
-                with transaction.atomic(), self.assertNumQueries(1):
+                with self.assertNumQueries(1):
                     values = AggregateTestModel.objects.aggregate(
                         aggregation=aggregation,
                     )
                     self.assertEqual(values, {"aggregation": expected_result})
 
+    def test_default_argument(self):
+        AggregateTestModel.objects.all().delete()
+        tests = [
+            (ArrayAgg("char_field", default=["<empty>"]), ["<empty>"]),
+            (ArrayAgg("integer_field", default=[0]), [0]),
+            (ArrayAgg("boolean_field", default=[False]), [False]),
+            (BitAnd("integer_field", default=0), 0),
+            (BitOr("integer_field", default=0), 0),
+            (BoolAnd("boolean_field", default=False), False),
+            (BoolOr("boolean_field", default=False), False),
+            (JSONBAgg("integer_field", default=Value('["<empty>"]')), ["<empty>"]),
+            (
+                StringAgg("char_field", delimiter=";", default=Value("<empty>")),
+                "<empty>",
+            ),
+        ]
+        if connection.features.has_bit_xor:
+            tests.append((BitXor("integer_field", default=0), 0))
+        for aggregation, expected_result in tests:
+            with self.subTest(aggregation=aggregation):
+                # Empty result with non-execution optimization.
+                with self.assertNumQueries(0):
+                    values = AggregateTestModel.objects.none().aggregate(
+                        aggregation=aggregation,
+                    )
+                    self.assertEqual(values, {"aggregation": expected_result})
+                # Empty result when query must be executed.
+                with self.assertNumQueries(1):
+                    values = AggregateTestModel.objects.aggregate(
+                        aggregation=aggregation,
+                    )
+                    self.assertEqual(values, {"aggregation": expected_result})
+
+    def test_convert_value_deprecation(self):
+        AggregateTestModel.objects.all().delete()
+        queryset = AggregateTestModel.objects.all()
+
+        with self.assertWarnsMessage(
+            RemovedInDjango50Warning, ArrayAgg.deprecation_msg
+        ):
+            queryset.aggregate(aggregation=ArrayAgg("boolean_field"))
+
+        with self.assertWarnsMessage(
+            RemovedInDjango50Warning, JSONBAgg.deprecation_msg
+        ):
+            queryset.aggregate(aggregation=JSONBAgg("integer_field"))
+
+        with self.assertWarnsMessage(
+            RemovedInDjango50Warning, StringAgg.deprecation_msg
+        ):
+            queryset.aggregate(aggregation=StringAgg("char_field", delimiter=";"))
+
+        # No warnings raised if default argument provided.
+        self.assertEqual(
+            queryset.aggregate(aggregation=ArrayAgg("boolean_field", default=None)),
+            {"aggregation": None},
+        )
+        self.assertEqual(
+            queryset.aggregate(aggregation=JSONBAgg("integer_field", default=None)),
+            {"aggregation": None},
+        )
+        self.assertEqual(
+            queryset.aggregate(
+                aggregation=StringAgg("char_field", delimiter=";", default=None),
+            ),
+            {"aggregation": None},
+        )
+        self.assertEqual(
+            queryset.aggregate(
+                aggregation=ArrayAgg("boolean_field", default=Value([]))
+            ),
+            {"aggregation": []},
+        )
+        self.assertEqual(
+            queryset.aggregate(
+                aggregation=JSONBAgg("integer_field", default=Value("[]"))
+            ),
+            {"aggregation": []},
+        )
+        self.assertEqual(
+            queryset.aggregate(
+                aggregation=StringAgg("char_field", delimiter=";", default=Value("")),
+            ),
+            {"aggregation": ""},
+        )
+
     def test_array_agg_charfield(self):
         values = AggregateTestModel.objects.aggregate(arrayagg=ArrayAgg("char_field"))
         self.assertEqual(values, {"arrayagg": ["Foo1", "Foo2", "Foo4", "Foo3"]})
 
-    def test_array_agg_charfield_order_by(self):
-        order_by_test_cases = (
+    def test_array_agg_charfield_ordering(self):
+        ordering_test_cases = (
             (F("char_field").desc(), ["Foo4", "Foo3", "Foo2", "Foo1"]),
             (F("char_field").asc(), ["Foo1", "Foo2", "Foo3", "Foo4"]),
             (F("char_field"), ["Foo1", "Foo2", "Foo3", "Foo4"]),
@@ -169,10 +229,10 @@ class TestGeneralAggregate(PostgreSQLTestCase):
                 ["Foo3", "Foo1", "Foo2", "Foo4"],
             ),
         )
-        for order_by, expected_output in order_by_test_cases:
-            with self.subTest(order_by=order_by, expected_output=expected_output):
+        for ordering, expected_output in ordering_test_cases:
+            with self.subTest(ordering=ordering, expected_output=expected_output):
                 values = AggregateTestModel.objects.aggregate(
-                    arrayagg=ArrayAgg("char_field", order_by=order_by)
+                    arrayagg=ArrayAgg("char_field", ordering=ordering)
                 )
                 self.assertEqual(values, {"arrayagg": expected_output})
 
@@ -182,9 +242,9 @@ class TestGeneralAggregate(PostgreSQLTestCase):
         )
         self.assertEqual(values, {"arrayagg": [0, 1, 2, 0]})
 
-    def test_array_agg_integerfield_order_by(self):
+    def test_array_agg_integerfield_ordering(self):
         values = AggregateTestModel.objects.aggregate(
-            arrayagg=ArrayAgg("integer_field", order_by=F("integer_field").desc())
+            arrayagg=ArrayAgg("integer_field", ordering=F("integer_field").desc())
         )
         self.assertEqual(values, {"arrayagg": [2, 1, 0, 0]})
 
@@ -194,16 +254,16 @@ class TestGeneralAggregate(PostgreSQLTestCase):
         )
         self.assertEqual(values, {"arrayagg": [True, False, False, True]})
 
-    def test_array_agg_booleanfield_order_by(self):
-        order_by_test_cases = (
+    def test_array_agg_booleanfield_ordering(self):
+        ordering_test_cases = (
             (F("boolean_field").asc(), [False, False, True, True]),
             (F("boolean_field").desc(), [True, True, False, False]),
             (F("boolean_field"), [False, False, True, True]),
         )
-        for order_by, expected_output in order_by_test_cases:
-            with self.subTest(order_by=order_by, expected_output=expected_output):
+        for ordering, expected_output in ordering_test_cases:
+            with self.subTest(ordering=ordering, expected_output=expected_output):
                 values = AggregateTestModel.objects.aggregate(
-                    arrayagg=ArrayAgg("boolean_field", order_by=order_by)
+                    arrayagg=ArrayAgg("boolean_field", ordering=ordering)
                 )
                 self.assertEqual(values, {"arrayagg": expected_output})
 
@@ -216,25 +276,15 @@ class TestGeneralAggregate(PostgreSQLTestCase):
         )
         self.assertEqual(values, {"arrayagg": ["pl", "en"]})
 
-    def test_array_agg_jsonfield_order_by(self):
+    def test_array_agg_jsonfield_ordering(self):
         values = AggregateTestModel.objects.aggregate(
             arrayagg=ArrayAgg(
                 KeyTransform("lang", "json_field"),
                 filter=Q(json_field__lang__isnull=False),
-                order_by=KeyTransform("lang", "json_field"),
+                ordering=KeyTransform("lang", "json_field"),
             ),
         )
         self.assertEqual(values, {"arrayagg": ["en", "pl"]})
-
-    def test_array_agg_filter_and_order_by_params(self):
-        values = AggregateTestModel.objects.aggregate(
-            arrayagg=ArrayAgg(
-                "char_field",
-                filter=Q(json_field__has_key="lang"),
-                order_by=LPad(Cast("integer_field", CharField()), 2, Value("0")),
-            )
-        )
-        self.assertEqual(values, {"arrayagg": ["Foo2", "Foo4"]})
 
     def test_array_agg_filter(self):
         values = AggregateTestModel.objects.aggregate(
@@ -257,76 +307,63 @@ class TestGeneralAggregate(PostgreSQLTestCase):
         )
         self.assertCountEqual(qs.get(), [1, 2])
 
-    def test_array_agg_filter_index(self):
-        aggr1 = AggregateTestModel.objects.create(integer_field=1)
-        aggr2 = AggregateTestModel.objects.create(integer_field=2)
-        StatTestModel.objects.bulk_create(
-            [
-                StatTestModel(related_field=aggr1, int1=1, int2=0),
-                StatTestModel(related_field=aggr1, int1=2, int2=1),
-                StatTestModel(related_field=aggr2, int1=3, int2=0),
-                StatTestModel(related_field=aggr2, int1=4, int2=1),
-            ]
+    def test_bit_and_general(self):
+        values = AggregateTestModel.objects.filter(integer_field__in=[0, 1]).aggregate(
+            bitand=BitAnd("integer_field")
         )
-        qs = (
-            AggregateTestModel.objects.filter(pk__in=[aggr1.pk, aggr2.pk])
-            .annotate(
-                array=ArrayAgg("stattestmodel__int1", filter=Q(stattestmodel__int2=0))
-            )
-            .annotate(array_value=F("array__0"))
-            .values_list("array_value", flat=True)
-        )
-        self.assertCountEqual(qs, [1, 3])
+        self.assertEqual(values, {"bitand": 0})
 
-    def test_array_agg_filter_slice(self):
-        aggr1 = AggregateTestModel.objects.create(integer_field=1)
-        aggr2 = AggregateTestModel.objects.create(integer_field=2)
-        StatTestModel.objects.bulk_create(
-            [
-                StatTestModel(related_field=aggr1, int1=1, int2=0),
-                StatTestModel(related_field=aggr1, int1=2, int2=1),
-                StatTestModel(related_field=aggr2, int1=3, int2=0),
-                StatTestModel(related_field=aggr2, int1=4, int2=1),
-                StatTestModel(related_field=aggr2, int1=5, int2=0),
-            ]
+    def test_bit_and_on_only_true_values(self):
+        values = AggregateTestModel.objects.filter(integer_field=1).aggregate(
+            bitand=BitAnd("integer_field")
         )
-        qs = (
-            AggregateTestModel.objects.filter(pk__in=[aggr1.pk, aggr2.pk])
-            .annotate(
-                array=ArrayAgg("stattestmodel__int1", filter=Q(stattestmodel__int2=0))
-            )
-            .annotate(array_value=F("array__1_2"))
-            .values_list("array_value", flat=True)
-        )
-        self.assertCountEqual(qs, [[], [5]])
+        self.assertEqual(values, {"bitand": 1})
 
-    def test_array_agg_with_empty_filter_and_default_values(self):
-        for filter_value in ([-1], []):
-            for default_value in ([], Value([])):
-                with self.subTest(filter=filter_value, default=default_value):
-                    queryset = AggregateTestModel.objects.annotate(
-                        test_array_agg=ArrayAgg(
-                            "stattestmodel__int1",
-                            filter=Q(pk__in=filter_value),
-                            default=default_value,
-                        )
-                    )
-                    self.assertSequenceEqual(
-                        queryset.values_list("test_array_agg", flat=True),
-                        [[], [], [], []],
-                    )
-
-    def test_array_agg_with_order_by_outer_ref(self):
-        StatTestModel.objects.annotate(
-            atm_ids=Subquery(
-                AggregateTestModel.objects.annotate(
-                    ids=ArrayAgg(
-                        "id",
-                        order_by=[OuterRef("int1")],
-                    )
-                ).values("ids")[:1]
-            )
+    def test_bit_and_on_only_false_values(self):
+        values = AggregateTestModel.objects.filter(integer_field=0).aggregate(
+            bitand=BitAnd("integer_field")
         )
+        self.assertEqual(values, {"bitand": 0})
+
+    def test_bit_or_general(self):
+        values = AggregateTestModel.objects.filter(integer_field__in=[0, 1]).aggregate(
+            bitor=BitOr("integer_field")
+        )
+        self.assertEqual(values, {"bitor": 1})
+
+    def test_bit_or_on_only_true_values(self):
+        values = AggregateTestModel.objects.filter(integer_field=1).aggregate(
+            bitor=BitOr("integer_field")
+        )
+        self.assertEqual(values, {"bitor": 1})
+
+    def test_bit_or_on_only_false_values(self):
+        values = AggregateTestModel.objects.filter(integer_field=0).aggregate(
+            bitor=BitOr("integer_field")
+        )
+        self.assertEqual(values, {"bitor": 0})
+
+    @skipUnlessDBFeature("has_bit_xor")
+    def test_bit_xor_general(self):
+        AggregateTestModel.objects.create(integer_field=3)
+        values = AggregateTestModel.objects.filter(
+            integer_field__in=[1, 3],
+        ).aggregate(bitxor=BitXor("integer_field"))
+        self.assertEqual(values, {"bitxor": 2})
+
+    @skipUnlessDBFeature("has_bit_xor")
+    def test_bit_xor_on_only_true_values(self):
+        values = AggregateTestModel.objects.filter(
+            integer_field=1,
+        ).aggregate(bitxor=BitXor("integer_field"))
+        self.assertEqual(values, {"bitxor": 1})
+
+    @skipUnlessDBFeature("has_bit_xor")
+    def test_bit_xor_on_only_false_values(self):
+        values = AggregateTestModel.objects.filter(
+            integer_field=0,
+        ).aggregate(bitxor=BitXor("integer_field"))
+        self.assertEqual(values, {"bitxor": 0})
 
     def test_bool_and_general(self):
         values = AggregateTestModel.objects.aggregate(booland=BoolAnd("boolean_field"))
@@ -348,9 +385,69 @@ class TestGeneralAggregate(PostgreSQLTestCase):
         )
         self.assertEqual(values, {"boolor": False})
 
+    def test_string_agg_requires_delimiter(self):
+        with self.assertRaises(TypeError):
+            AggregateTestModel.objects.aggregate(stringagg=StringAgg("char_field"))
+
+    def test_string_agg_delimiter_escaping(self):
+        values = AggregateTestModel.objects.aggregate(
+            stringagg=StringAgg("char_field", delimiter="'")
+        )
+        self.assertEqual(values, {"stringagg": "Foo1'Foo2'Foo4'Foo3"})
+
+    def test_string_agg_charfield(self):
+        values = AggregateTestModel.objects.aggregate(
+            stringagg=StringAgg("char_field", delimiter=";")
+        )
+        self.assertEqual(values, {"stringagg": "Foo1;Foo2;Foo4;Foo3"})
+
+    def test_string_agg_default_output_field(self):
+        values = AggregateTestModel.objects.aggregate(
+            stringagg=StringAgg("text_field", delimiter=";"),
+        )
+        self.assertEqual(values, {"stringagg": "Text1;Text2;Text4;Text3"})
+
+    def test_string_agg_charfield_ordering(self):
+        ordering_test_cases = (
+            (F("char_field").desc(), "Foo4;Foo3;Foo2;Foo1"),
+            (F("char_field").asc(), "Foo1;Foo2;Foo3;Foo4"),
+            (F("char_field"), "Foo1;Foo2;Foo3;Foo4"),
+            ("char_field", "Foo1;Foo2;Foo3;Foo4"),
+            ("-char_field", "Foo4;Foo3;Foo2;Foo1"),
+            (Concat("char_field", Value("@")), "Foo1;Foo2;Foo3;Foo4"),
+            (Concat("char_field", Value("@")).desc(), "Foo4;Foo3;Foo2;Foo1"),
+        )
+        for ordering, expected_output in ordering_test_cases:
+            with self.subTest(ordering=ordering, expected_output=expected_output):
+                values = AggregateTestModel.objects.aggregate(
+                    stringagg=StringAgg("char_field", delimiter=";", ordering=ordering)
+                )
+                self.assertEqual(values, {"stringagg": expected_output})
+
+    def test_string_agg_jsonfield_ordering(self):
+        values = AggregateTestModel.objects.aggregate(
+            stringagg=StringAgg(
+                KeyTextTransform("lang", "json_field"),
+                delimiter=";",
+                ordering=KeyTextTransform("lang", "json_field"),
+                output_field=CharField(),
+            ),
+        )
+        self.assertEqual(values, {"stringagg": "en;pl"})
+
+    def test_string_agg_filter(self):
+        values = AggregateTestModel.objects.aggregate(
+            stringagg=StringAgg(
+                "char_field",
+                delimiter=";",
+                filter=Q(char_field__endswith="3") | Q(char_field__endswith="1"),
+            )
+        )
+        self.assertEqual(values, {"stringagg": "Foo1;Foo3"})
+
     def test_orderable_agg_alternative_fields(self):
         values = AggregateTestModel.objects.aggregate(
-            arrayagg=ArrayAgg("integer_field", order_by=F("char_field").asc())
+            arrayagg=ArrayAgg("integer_field", ordering=F("char_field").asc())
         )
         self.assertEqual(values, {"arrayagg": [0, 1, 0, 2]})
 
@@ -358,8 +455,8 @@ class TestGeneralAggregate(PostgreSQLTestCase):
         values = AggregateTestModel.objects.aggregate(jsonbagg=JSONBAgg("char_field"))
         self.assertEqual(values, {"jsonbagg": ["Foo1", "Foo2", "Foo4", "Foo3"]})
 
-    def test_jsonb_agg_charfield_order_by(self):
-        order_by_test_cases = (
+    def test_jsonb_agg_charfield_ordering(self):
+        ordering_test_cases = (
             (F("char_field").desc(), ["Foo4", "Foo3", "Foo2", "Foo1"]),
             (F("char_field").asc(), ["Foo1", "Foo2", "Foo3", "Foo4"]),
             (F("char_field"), ["Foo1", "Foo2", "Foo3", "Foo4"]),
@@ -368,38 +465,38 @@ class TestGeneralAggregate(PostgreSQLTestCase):
             (Concat("char_field", Value("@")), ["Foo1", "Foo2", "Foo3", "Foo4"]),
             (Concat("char_field", Value("@")).desc(), ["Foo4", "Foo3", "Foo2", "Foo1"]),
         )
-        for order_by, expected_output in order_by_test_cases:
-            with self.subTest(order_by=order_by, expected_output=expected_output):
+        for ordering, expected_output in ordering_test_cases:
+            with self.subTest(ordering=ordering, expected_output=expected_output):
                 values = AggregateTestModel.objects.aggregate(
-                    jsonbagg=JSONBAgg("char_field", order_by=order_by),
+                    jsonbagg=JSONBAgg("char_field", ordering=ordering),
                 )
                 self.assertEqual(values, {"jsonbagg": expected_output})
 
-    def test_jsonb_agg_integerfield_order_by(self):
+    def test_jsonb_agg_integerfield_ordering(self):
         values = AggregateTestModel.objects.aggregate(
-            jsonbagg=JSONBAgg("integer_field", order_by=F("integer_field").desc()),
+            jsonbagg=JSONBAgg("integer_field", ordering=F("integer_field").desc()),
         )
         self.assertEqual(values, {"jsonbagg": [2, 1, 0, 0]})
 
-    def test_jsonb_agg_booleanfield_order_by(self):
-        order_by_test_cases = (
+    def test_jsonb_agg_booleanfield_ordering(self):
+        ordering_test_cases = (
             (F("boolean_field").asc(), [False, False, True, True]),
             (F("boolean_field").desc(), [True, True, False, False]),
             (F("boolean_field"), [False, False, True, True]),
         )
-        for order_by, expected_output in order_by_test_cases:
-            with self.subTest(order_by=order_by, expected_output=expected_output):
+        for ordering, expected_output in ordering_test_cases:
+            with self.subTest(ordering=ordering, expected_output=expected_output):
                 values = AggregateTestModel.objects.aggregate(
-                    jsonbagg=JSONBAgg("boolean_field", order_by=order_by),
+                    jsonbagg=JSONBAgg("boolean_field", ordering=ordering),
                 )
                 self.assertEqual(values, {"jsonbagg": expected_output})
 
-    def test_jsonb_agg_jsonfield_order_by(self):
+    def test_jsonb_agg_jsonfield_ordering(self):
         values = AggregateTestModel.objects.aggregate(
             jsonbagg=JSONBAgg(
                 KeyTransform("lang", "json_field"),
                 filter=Q(json_field__lang__isnull=False),
-                order_by=KeyTransform("lang", "json_field"),
+                ordering=KeyTransform("lang", "json_field"),
             ),
         )
         self.assertEqual(values, {"jsonbagg": ["en", "pl"]})
@@ -437,7 +534,7 @@ class TestGeneralAggregate(PostgreSQLTestCase):
             Room.objects.annotate(
                 requirements=JSONBAgg(
                     "hotelreservation__requirements",
-                    order_by="-hotelreservation__start",
+                    ordering="-hotelreservation__start",
                 )
             )
             .filter(requirements__0__sea_view=True)
@@ -456,36 +553,48 @@ class TestGeneralAggregate(PostgreSQLTestCase):
             ],
         )
 
-    def test_array_agg_order_by_in_subquery(self):
+    def test_string_agg_array_agg_ordering_in_subquery(self):
         stats = []
         for i, agg in enumerate(AggregateTestModel.objects.order_by("char_field")):
             stats.append(StatTestModel(related_field=agg, int1=i, int2=i + 1))
             stats.append(StatTestModel(related_field=agg, int1=i + 1, int2=i))
         StatTestModel.objects.bulk_create(stats)
 
-        aggregate = ArrayAgg("stattestmodel__int1", order_by="-stattestmodel__int2")
-        expected_result = [
-            ("Foo1", [0, 1]),
-            ("Foo2", [1, 2]),
-            ("Foo3", [2, 3]),
-            ("Foo4", [3, 4]),
-        ]
-
-        subquery = (
-            AggregateTestModel.objects.filter(
-                pk=OuterRef("pk"),
-            )
-            .annotate(agg=aggregate)
-            .values("agg")
-        )
-        values = (
-            AggregateTestModel.objects.annotate(
-                agg=Subquery(subquery),
-            )
-            .order_by("char_field")
-            .values_list("char_field", "agg")
-        )
-        self.assertEqual(list(values), expected_result)
+        for aggregate, expected_result in (
+            (
+                ArrayAgg("stattestmodel__int1", ordering="-stattestmodel__int2"),
+                [
+                    ("Foo1", [0, 1]),
+                    ("Foo2", [1, 2]),
+                    ("Foo3", [2, 3]),
+                    ("Foo4", [3, 4]),
+                ],
+            ),
+            (
+                StringAgg(
+                    Cast("stattestmodel__int1", CharField()),
+                    delimiter=";",
+                    ordering="-stattestmodel__int2",
+                ),
+                [("Foo1", "0;1"), ("Foo2", "1;2"), ("Foo3", "2;3"), ("Foo4", "3;4")],
+            ),
+        ):
+            with self.subTest(aggregate=aggregate.__class__.__name__):
+                subquery = (
+                    AggregateTestModel.objects.filter(
+                        pk=OuterRef("pk"),
+                    )
+                    .annotate(agg=aggregate)
+                    .values("agg")
+                )
+                values = (
+                    AggregateTestModel.objects.annotate(
+                        agg=Subquery(subquery),
+                    )
+                    .order_by("char_field")
+                    .values_list("char_field", "agg")
+                )
+                self.assertEqual(list(values), expected_result)
 
     def test_string_agg_array_agg_filter_in_subquery(self):
         StatTestModel.objects.bulk_create(
@@ -495,31 +604,56 @@ class TestGeneralAggregate(PostgreSQLTestCase):
                 StatTestModel(related_field=self.aggs[0], int1=2, int2=3),
             ]
         )
+        for aggregate, expected_result in (
+            (
+                ArrayAgg("stattestmodel__int1", filter=Q(stattestmodel__int2__gt=3)),
+                [("Foo1", [0, 1]), ("Foo2", None)],
+            ),
+            (
+                StringAgg(
+                    Cast("stattestmodel__int2", CharField()),
+                    delimiter=";",
+                    filter=Q(stattestmodel__int1__lt=2),
+                ),
+                [("Foo1", "5;4"), ("Foo2", None)],
+            ),
+        ):
+            with self.subTest(aggregate=aggregate.__class__.__name__):
+                subquery = (
+                    AggregateTestModel.objects.filter(
+                        pk=OuterRef("pk"),
+                    )
+                    .annotate(agg=aggregate)
+                    .values("agg")
+                )
+                values = (
+                    AggregateTestModel.objects.annotate(
+                        agg=Subquery(subquery),
+                    )
+                    .filter(
+                        char_field__in=["Foo1", "Foo2"],
+                    )
+                    .order_by("char_field")
+                    .values_list("char_field", "agg")
+                )
+                self.assertEqual(list(values), expected_result)
 
-        aggregate = ArrayAgg(
-            "stattestmodel__int1",
-            filter=Q(stattestmodel__int2__gt=3),
-        )
-        expected_result = [("Foo1", [0, 1]), ("Foo2", None)]
-
+    def test_string_agg_filter_in_subquery_with_exclude(self):
         subquery = (
-            AggregateTestModel.objects.filter(
-                pk=OuterRef("pk"),
-            )
-            .annotate(agg=aggregate)
-            .values("agg")
-        )
-        values = (
             AggregateTestModel.objects.annotate(
-                agg=Subquery(subquery),
+                stringagg=StringAgg(
+                    "char_field",
+                    delimiter=";",
+                    filter=Q(char_field__endswith="1"),
+                )
             )
-            .filter(
-                char_field__in=["Foo1", "Foo2"],
-            )
-            .order_by("char_field")
-            .values_list("char_field", "agg")
+            .exclude(stringagg="")
+            .values("id")
         )
-        self.assertEqual(list(values), expected_result)
+        self.assertSequenceEqual(
+            AggregateTestModel.objects.filter(id__in=Subquery(subquery)),
+            [self.aggs[0]],
+        )
 
     def test_ordering_isnt_cleared_for_array_subquery(self):
         inner_qs = AggregateTestModel.objects.order_by("-integer_field")
@@ -535,77 +669,6 @@ class TestGeneralAggregate(PostgreSQLTestCase):
             inner_qs.values_list("integer_field", flat=True),
         )
 
-    def test_window(self):
-        self.assertCountEqual(
-            AggregateTestModel.objects.annotate(
-                integers=Window(
-                    expression=ArrayAgg("char_field"),
-                    partition_by=F("integer_field"),
-                )
-            ).values("integers", "char_field"),
-            [
-                {"integers": ["Foo1", "Foo3"], "char_field": "Foo1"},
-                {"integers": ["Foo1", "Foo3"], "char_field": "Foo3"},
-                {"integers": ["Foo2"], "char_field": "Foo2"},
-                {"integers": ["Foo4"], "char_field": "Foo4"},
-            ],
-        )
-
-    def test_values_list(self):
-        tests = [ArrayAgg("integer_field"), JSONBAgg("integer_field")]
-        for aggregation in tests:
-            with self.subTest(aggregation=aggregation):
-                results = AggregateTestModel.objects.annotate(
-                    agg=aggregation
-                ).values_list("agg")
-                self.assertCountEqual(
-                    results,
-                    [([0],), ([1],), ([2],), ([0],)],
-                )
-
-    def test_string_agg_delimiter_deprecation(self):
-        msg = (
-            "delimiter: str will be resolved as a field reference instead "
-            'of a string literal on Django 2028. Pass `delimiter=Value("\'")` '
-            "to preserve the previous behavior."
-        )
-
-        with self.assertWarnsMessage(RemovedInDjango2028Warning, msg) as ctx:
-            values = AggregateTestModel.objects.aggregate(
-                stringagg=StringAgg("char_field", delimiter="'")
-            )
-            self.assertEqual(values, {"stringagg": "Foo1'Foo2'Foo4'Foo3"})
-        self.assertEqual(ctx.filename, __file__)
-
-    def test_string_agg_deprecation(self):
-        msg = (
-            "The PostgreSQL specific StringAgg function is deprecated. Use "
-            "django.db.models.aggregates.StringAgg instead."
-        )
-
-        with self.assertWarnsMessage(RemovedInDjango2028Warning, msg) as ctx:
-            values = AggregateTestModel.objects.aggregate(
-                stringagg=StringAgg("char_field", delimiter=Value("'"))
-            )
-            self.assertEqual(values, {"stringagg": "Foo1'Foo2'Foo4'Foo3"})
-        self.assertEqual(ctx.filename, __file__)
-
-    def test_bit_agg_deprecation(self):
-        for BitAggregate in [BitAnd, BitOr, BitXor]:
-            msg = (
-                f"The PostgreSQL-specific {BitAggregate.__name__} function is "
-                f"deprecated. Use django.db.models.aggregates.{BitAggregate.__name__} "
-                "instead."
-            )
-            with (
-                self.subTest(BitAggregate.__name__),
-                self.assertWarnsMessage(RemovedInDjango2028Warning, msg) as ctx,
-            ):
-                AggregateTestModel.objects.aggregate(
-                    bitagg=BitAggregate("integer_field")
-                )
-        self.assertEqual(ctx.filename, __file__)
-
 
 class TestAggregateDistinct(PostgreSQLTestCase):
     @classmethod
@@ -613,6 +676,20 @@ class TestAggregateDistinct(PostgreSQLTestCase):
         AggregateTestModel.objects.create(char_field="Foo")
         AggregateTestModel.objects.create(char_field="Foo")
         AggregateTestModel.objects.create(char_field="Bar")
+
+    def test_string_agg_distinct_false(self):
+        values = AggregateTestModel.objects.aggregate(
+            stringagg=StringAgg("char_field", delimiter=" ", distinct=False)
+        )
+        self.assertEqual(values["stringagg"].count("Foo"), 2)
+        self.assertEqual(values["stringagg"].count("Bar"), 1)
+
+    def test_string_agg_distinct_true(self):
+        values = AggregateTestModel.objects.aggregate(
+            stringagg=StringAgg("char_field", delimiter=" ", distinct=True)
+        )
+        self.assertEqual(values["stringagg"].count("Foo"), 1)
+        self.assertEqual(values["stringagg"].count("Bar"), 1)
 
     def test_array_agg_distinct_false(self):
         values = AggregateTestModel.objects.aggregate(

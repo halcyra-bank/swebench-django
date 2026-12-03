@@ -2,12 +2,10 @@ import re
 
 from django.conf import settings
 from django.http import HttpResponsePermanentRedirect
-from django.middleware import MiddlewareMixin
+from django.utils.deprecation import MiddlewareMixin
 
 
 class SecurityMiddleware(MiddlewareMixin):
-    async_capable = False
-
     def __init__(self, get_response):
         super().__init__(get_response)
         self.sts_seconds = settings.SECURE_HSTS_SECONDS
@@ -40,9 +38,9 @@ class SecurityMiddleware(MiddlewareMixin):
         ):
             sts_header = "max-age=%s" % self.sts_seconds
             if self.sts_include_subdomains:
-                sts_header += "; includeSubDomains"
+                sts_header = sts_header + "; includeSubDomains"
             if self.sts_preload:
-                sts_header += "; preload"
+                sts_header = sts_header + "; preload"
             response.headers["Strict-Transport-Security"] = sts_header
 
         if self.content_type_nosniff:

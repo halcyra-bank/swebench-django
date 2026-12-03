@@ -7,11 +7,18 @@ import os
 import pathlib
 import re
 import sys
-import time
 import uuid
-import zoneinfo
-from types import NoneType
-from unittest import mock, skipUnless
+from unittest import mock
+
+try:
+    import zoneinfo
+except ImportError:
+    from backports import zoneinfo
+
+try:
+    import pytz
+except ImportError:
+    pytz = None
 
 import custom_migration_operations.more_operations
 import custom_migration_operations.operations
@@ -22,31 +29,19 @@ from django.core.validators import EmailValidator, RegexValidator
 from django.db import migrations, models
 from django.db.migrations.serializer import BaseSerializer
 from django.db.migrations.writer import MigrationWriter, OperationWriter
-from django.test import SimpleTestCase, override_settings
-from django.test.utils import extend_sys_path
+from django.test import SimpleTestCase, ignore_warnings
 from django.utils.deconstruct import deconstructible
+from django.utils.deprecation import RemovedInDjango50Warning
 from django.utils.functional import SimpleLazyObject
 from django.utils.timezone import get_default_timezone, get_fixed_timezone
 from django.utils.translation import gettext_lazy as _
-from django.utils.version import PY315
 
 from .models import FoodManager, FoodQuerySet
-
-
-def get_choices():
-    return [(i, str(i)) for i in range(3)]
 
 
 class DeconstructibleInstances:
     def deconstruct(self):
         return ("DeconstructibleInstances", [], {})
-
-
-@deconstructible
-class DeconstructibleArbitrary:
-    def __init__(self, *args, **kwargs):
-        self.args = args
-        self.kwargs = kwargs
 
 
 class Money(decimal.Decimal):
@@ -83,34 +78,6 @@ class BinaryEnum(enum.Enum):
 class IntEnum(enum.IntEnum):
     A = 1
     B = 2
-
-
-class IntFlagEnum(enum.IntFlag):
-    A = 1
-    B = 2
-
-
-def decorator(f):
-    @functools.wraps(f)
-    def wrapper(*args, **kwargs):
-        return f(*args, **kwargs)
-
-    return wrapper
-
-
-@decorator
-def function_with_decorator():
-    pass
-
-
-@functools.cache
-def function_with_cache():
-    pass
-
-
-@functools.lru_cache(maxsize=10)
-def function_with_lru_cache():
-    pass
 
 
 class OperationWriterTests(SimpleTestCase):
@@ -157,24 +124,6 @@ class OperationWriterTests(SimpleTestCase):
             "custom_migration_operations.operations.ArgsKwargsOperation(\n"
             "    arg1=1,\n"
             "    arg2=2,\n"
-            "    kwarg2=4,\n"
-            "),",
-        )
-
-    def test_keyword_only_args_signature(self):
-        operation = (
-            custom_migration_operations.operations.ArgsAndKeywordOnlyArgsOperation(
-                1, 2, kwarg1=3, kwarg2=4
-            )
-        )
-        buff, imports = OperationWriter(operation, indentation=0).serialize()
-        self.assertEqual(imports, {"import custom_migration_operations.operations"})
-        self.assertEqual(
-            buff,
-            "custom_migration_operations.operations.ArgsAndKeywordOnlyArgsOperation(\n"
-            "    arg1=1,\n"
-            "    arg2=2,\n"
-            "    kwarg1=3,\n"
             "    kwarg2=4,\n"
             "),",
         )
@@ -265,10 +214,6 @@ class WriterTests(SimpleTestCase):
         X = "X", "X value"
         Y = "Y", "Y value"
 
-        @classmethod
-        def method(cls):
-            return cls.X
-
     def safe_exec(self, string, value=None):
         d = {}
         try:
@@ -300,18 +245,6 @@ class WriterTests(SimpleTestCase):
         self.assertEqual(value.max_length, new_value.max_length)
         self.assertEqual(value.null, new_value.null)
         self.assertEqual(value.unique, new_value.unique)
-
-    def assertSerializedFunctoolsPartialEqual(
-        self, value, expected_string, expected_imports
-    ):
-        string, imports = MigrationWriter.serialize(value)
-        self.assertEqual(string, expected_string)
-        self.assertEqual(imports, expected_imports)
-        result = self.serialize_round_trip(value)
-        self.assertEqual(result.func, value.func)
-        self.assertEqual(result.args, value.args)
-        self.assertEqual(result.keywords, value.keywords)
-        return result
 
     def test_serialize_numbers(self):
         self.assertSerializedEqual(1)
@@ -360,14 +293,11 @@ class WriterTests(SimpleTestCase):
         self.assertSerializedEqual(_("Hello"))
 
     def test_serialize_builtin_types(self):
-        builtin_types = [list, tuple, dict, set, frozenset]
-        expected = "[list, tuple, dict, set, frozenset]"
-        if PY315:
-            # When dropping support for 3.14, just inline below.
-            builtin_types = [list, tuple, dict, set, frozenset, frozendict]
-            expected = "[list, tuple, dict, set, frozenset, frozendict]"
-        self.assertSerializedEqual(builtin_types)
-        self.assertSerializedResultEqual(builtin_types, (expected, set()))
+        self.assertSerializedEqual([list, tuple, dict, set, frozenset])
+        self.assertSerializedResultEqual(
+            [list, tuple, dict, set, frozenset],
+            ("[list, tuple, dict, set, frozenset]", set()),
+        )
 
     def test_serialize_lazy_objects(self):
         pattern = re.compile(r"^foo$")
@@ -452,41 +382,6 @@ class WriterTests(SimpleTestCase):
             "default=migrations.test_writer.IntEnum['A'])",
         )
 
-    def test_serialize_enum_flags(self):
-        self.assertSerializedResultEqual(
-            IntFlagEnum.A,
-            (
-                "migrations.test_writer.IntFlagEnum['A']",
-                {"import migrations.test_writer"},
-            ),
-        )
-        self.assertSerializedResultEqual(
-            IntFlagEnum.B,
-            (
-                "migrations.test_writer.IntFlagEnum['B']",
-                {"import migrations.test_writer"},
-            ),
-        )
-        field = models.IntegerField(
-            default=IntFlagEnum.A, choices=[(m.value, m) for m in IntFlagEnum]
-        )
-        string = MigrationWriter.serialize(field)[0]
-        self.assertEqual(
-            string,
-            "models.IntegerField(choices=["
-            "(1, migrations.test_writer.IntFlagEnum['A']), "
-            "(2, migrations.test_writer.IntFlagEnum['B'])], "
-            "default=migrations.test_writer.IntFlagEnum['A'])",
-        )
-        self.assertSerializedResultEqual(
-            IntFlagEnum.A | IntFlagEnum.B,
-            (
-                "migrations.test_writer.IntFlagEnum['A'] | "
-                "migrations.test_writer.IntFlagEnum['B']",
-                {"import migrations.test_writer"},
-            ),
-        )
-
     def test_serialize_choices(self):
         class TextChoices(models.TextChoices):
             A = "A", "A value"
@@ -506,20 +401,24 @@ class WriterTests(SimpleTestCase):
             DateChoices.DATE_1,
             ("datetime.date(1969, 7, 20)", {"import datetime"}),
         )
-        field = models.CharField(default=TextChoices.B, choices=TextChoices)
+        field = models.CharField(default=TextChoices.B, choices=TextChoices.choices)
         string = MigrationWriter.serialize(field)[0]
         self.assertEqual(
             string,
             "models.CharField(choices=[('A', 'A value'), ('B', 'B value')], "
             "default='B')",
         )
-        field = models.IntegerField(default=IntegerChoices.B, choices=IntegerChoices)
+        field = models.IntegerField(
+            default=IntegerChoices.B, choices=IntegerChoices.choices
+        )
         string = MigrationWriter.serialize(field)[0]
         self.assertEqual(
             string,
             "models.IntegerField(choices=[(1, 'One'), (2, 'Two')], default=2)",
         )
-        field = models.DateField(default=DateChoices.DATE_2, choices=DateChoices)
+        field = models.DateField(
+            default=DateChoices.DATE_2, choices=DateChoices.choices
+        )
         string = MigrationWriter.serialize(field)[0]
         self.assertEqual(
             string,
@@ -527,24 +426,6 @@ class WriterTests(SimpleTestCase):
             "(datetime.date(1969, 7, 20), 'First date'), "
             "(datetime.date(1969, 11, 19), 'Second date')], "
             "default=datetime.date(1969, 11, 19))",
-        )
-
-    def test_serialize_dictionary_choices(self):
-        for choices in ({"Group": [(2, "2"), (1, "1")]}, {"Group": {2: "2", 1: "1"}}):
-            with self.subTest(choices):
-                field = models.IntegerField(choices=choices)
-                string = MigrationWriter.serialize(field)[0]
-                self.assertEqual(
-                    string,
-                    "models.IntegerField(choices=[('Group', [(2, '2'), (1, '1')])])",
-                )
-
-    def test_serialize_callable_choices(self):
-        field = models.IntegerField(choices=get_choices)
-        string = MigrationWriter.serialize(field)[0]
-        self.assertEqual(
-            string,
-            "models.IntegerField(choices=migrations.test_writer.get_choices)",
         )
 
     def test_serialize_nested_class(self):
@@ -558,15 +439,6 @@ class WriterTests(SimpleTestCase):
                         {"import migrations.test_writer"},
                     ),
                 )
-
-    def test_serialize_nested_class_method(self):
-        self.assertSerializedResultEqual(
-            self.NestedChoices.method,
-            (
-                "migrations.test_writer.WriterTests.NestedChoices.method",
-                {"import migrations.test_writer"},
-            ),
-        )
 
     def test_serialize_uuid(self):
         self.assertSerializedEqual(uuid.uuid1())
@@ -635,20 +507,6 @@ class WriterTests(SimpleTestCase):
         string = MigrationWriter.serialize(field)[0]
         self.assertEqual(string, "models.FilePathField(path=%r)" % path_like.path)
 
-    def test_serialize_zoneinfo(self):
-        self.assertSerializedEqual(zoneinfo.ZoneInfo("Asia/Kolkata"))
-        self.assertSerializedResultEqual(
-            zoneinfo.ZoneInfo("Asia/Kolkata"),
-            (
-                "zoneinfo.ZoneInfo(key='Asia/Kolkata')",
-                {"import zoneinfo"},
-            ),
-        )
-        self.assertSerializedResultEqual(
-            zoneinfo.ZoneInfo("Europe/Paris"),
-            ("zoneinfo.ZoneInfo(key='Europe/Paris')", {"import zoneinfo"}),
-        )
-
     def test_serialize_functions(self):
         with self.assertRaisesMessage(ValueError, "Cannot serialize function: lambda"):
             self.assertSerializedEqual(lambda x: 42)
@@ -656,11 +514,6 @@ class WriterTests(SimpleTestCase):
         string, imports = MigrationWriter.serialize(models.SET(42))
         self.assertEqual(string, "models.SET(42)")
         self.serialize_round_trip(models.SET(42))
-
-    def test_serialize_decorated_functions(self):
-        self.assertSerializedEqual(function_with_decorator)
-        self.assertSerializedEqual(function_with_cache)
-        self.assertSerializedEqual(function_with_lru_cache)
 
     def test_serialize_datetime(self):
         self.assertSerializedEqual(datetime.datetime.now())
@@ -680,20 +533,19 @@ class WriterTests(SimpleTestCase):
             datetime.datetime(2014, 1, 1, 1, 1),
             ("datetime.datetime(2014, 1, 1, 1, 1)", {"import datetime"}),
         )
-        self.assertSerializedResultEqual(
-            datetime.datetime(2012, 1, 1, 1, 1, tzinfo=datetime.UTC),
-            (
-                "datetime.datetime(2012, 1, 1, 1, 1, tzinfo=datetime.timezone.utc)",
-                {"import datetime"},
-            ),
-        )
-        self.assertSerializedResultEqual(
-            datetime.datetime(2012, 1, 1, 1, 1, tzinfo=datetime.timezone.utc),
-            (
-                "datetime.datetime(2012, 1, 1, 1, 1, tzinfo=datetime.timezone.utc)",
-                {"import datetime"},
-            ),
-        )
+        with ignore_warnings(category=RemovedInDjango50Warning):
+            from django.utils.timezone import utc
+        for tzinfo in (utc, datetime.timezone.utc):
+            with self.subTest(tzinfo=tzinfo):
+                self.assertSerializedResultEqual(
+                    datetime.datetime(2012, 1, 1, 1, 1, tzinfo=tzinfo),
+                    (
+                        "datetime.datetime"
+                        "(2012, 1, 1, 1, 1, tzinfo=datetime.timezone.utc)",
+                        {"import datetime"},
+                    ),
+                )
+
         self.assertSerializedResultEqual(
             datetime.datetime(
                 2012, 1, 1, 2, 1, tzinfo=zoneinfo.ZoneInfo("Europe/Paris")
@@ -703,6 +555,16 @@ class WriterTests(SimpleTestCase):
                 {"import datetime"},
             ),
         )
+        if pytz:
+            self.assertSerializedResultEqual(
+                pytz.timezone("Europe/Paris").localize(
+                    datetime.datetime(2012, 1, 1, 2, 1)
+                ),
+                (
+                    "datetime.datetime(2012, 1, 1, 1, 1, tzinfo=datetime.timezone.utc)",
+                    {"import datetime"},
+                ),
+            )
 
     def test_serialize_fields(self):
         self.assertSerializedFieldEqual(models.CharField(max_length=255))
@@ -894,102 +756,34 @@ class WriterTests(SimpleTestCase):
     def test_serialize_frozensets(self):
         self.assertSerializedEqual(frozenset())
         self.assertSerializedEqual(frozenset("let it go"))
-        self.assertSerializedResultEqual(
-            frozenset("cba"), ("frozenset(['a', 'b', 'c'])", set())
-        )
-
-    @skipUnless(PY315, "frozendict requires Python 3.15+")
-    def test_serialize_frozendict(self):
-        self.assertSerializedEqual(frozendict())
-        self.assertSerializedResultEqual(frozendict(), ("frozendict({})", set()))
-        self.assertSerializedEqual(frozendict(b=2, a=1))
-        self.assertSerializedResultEqual(
-            frozendict(b=2, a=1), ("frozendict({'a': 1, 'b': 2})", set())
-        )
-        self.assertSerializedResultEqual(
-            frozendict(created=datetime.date(2026, 1, 1)),
-            (
-                "frozendict({'created': datetime.date(2026, 1, 1)})",
-                {"import datetime"},
-            ),
-        )
-
-    @skipUnless(PY315, "frozendict requires Python 3.15+")
-    def test_serialize_frozendict_field_default(self):
-        field = models.JSONField(default=frozendict(answer=42))
-        result = self.serialize_round_trip(field)
-        self.assertIs(type(result.default), frozendict)
-        self.assertEqual(result.default, field.default)
 
     def test_serialize_set(self):
         self.assertSerializedEqual(set())
         self.assertSerializedResultEqual(set(), ("set()", set()))
         self.assertSerializedEqual({"a"})
         self.assertSerializedResultEqual({"a"}, ("{'a'}", set()))
-        self.assertSerializedEqual({"c", "b", "a"})
-        self.assertSerializedResultEqual({"c", "b", "a"}, ("{'a', 'b', 'c'}", set()))
 
     def test_serialize_timedelta(self):
         self.assertSerializedEqual(datetime.timedelta())
         self.assertSerializedEqual(datetime.timedelta(minutes=42))
 
     def test_serialize_functools_partial(self):
-        value = functools.partial(datetime.timedelta)
-        string, imports = MigrationWriter.serialize(value)
-        self.assertSerializedFunctoolsPartialEqual(
-            value,
-            "functools.partial(datetime.timedelta)",
-            {"import datetime", "import functools"},
-        )
-
-    def test_serialize_functools_partial_posarg(self):
-        value = functools.partial(datetime.timedelta, 1)
-        string, imports = MigrationWriter.serialize(value)
-        self.assertSerializedFunctoolsPartialEqual(
-            value,
-            "functools.partial(datetime.timedelta, 1)",
-            {"import datetime", "import functools"},
-        )
-
-    def test_serialize_functools_partial_kwarg(self):
-        value = functools.partial(datetime.timedelta, seconds=2)
-        string, imports = MigrationWriter.serialize(value)
-        self.assertSerializedFunctoolsPartialEqual(
-            value,
-            "functools.partial(datetime.timedelta, seconds=2)",
-            {"import datetime", "import functools"},
-        )
-
-    def test_serialize_functools_partial_mixed(self):
         value = functools.partial(datetime.timedelta, 1, seconds=2)
-        string, imports = MigrationWriter.serialize(value)
-        self.assertSerializedFunctoolsPartialEqual(
-            value,
-            "functools.partial(datetime.timedelta, 1, seconds=2)",
-            {"import datetime", "import functools"},
-        )
-
-    def test_serialize_functools_partial_non_identifier_keyword(self):
-        value = functools.partial(datetime.timedelta, **{"kebab-case": 1})
-        string, imports = MigrationWriter.serialize(value)
-        self.assertSerializedFunctoolsPartialEqual(
-            value,
-            "functools.partial(datetime.timedelta, **{'kebab-case': 1})",
-            {"import datetime", "import functools"},
-        )
+        result = self.serialize_round_trip(value)
+        self.assertEqual(result.func, value.func)
+        self.assertEqual(result.args, value.args)
+        self.assertEqual(result.keywords, value.keywords)
 
     def test_serialize_functools_partialmethod(self):
         value = functools.partialmethod(datetime.timedelta, 1, seconds=2)
-        string, imports = MigrationWriter.serialize(value)
-        result = self.assertSerializedFunctoolsPartialEqual(
-            value,
-            "functools.partialmethod(datetime.timedelta, 1, seconds=2)",
-            {"import datetime", "import functools"},
-        )
+        result = self.serialize_round_trip(value)
         self.assertIsInstance(result, functools.partialmethod)
+        self.assertEqual(result.func, value.func)
+        self.assertEqual(result.args, value.args)
+        self.assertEqual(result.keywords, value.keywords)
 
     def test_serialize_type_none(self):
-        self.assertSerializedEqual(NoneType)
+        self.assertSerializedEqual(type(None))
 
     def test_serialize_type_model(self):
         self.assertSerializedEqual(models.Model)
@@ -997,23 +791,6 @@ class WriterTests(SimpleTestCase):
             MigrationWriter.serialize(models.Model),
             ("('models.Model', {'from django.db import models'})", set()),
         )
-
-    def test_database_on_delete_serializer_value(self):
-        db_level_on_delete_options = [
-            models.DB_CASCADE,
-            models.DB_SET_DEFAULT,
-            models.DB_SET_NULL,
-        ]
-        for option in db_level_on_delete_options:
-            self.assertSerializedEqual(option)
-            self.assertSerializedResultEqual(
-                MigrationWriter.serialize(option),
-                (
-                    f"('django.db.models.deletion.{option.__name__}', "
-                    "{'import django.db.models.deletion'})",
-                    set(),
-                ),
-            )
 
     def test_simple_migration(self):
         """
@@ -1079,29 +856,6 @@ class WriterTests(SimpleTestCase):
                 writer = MigrationWriter(migration)
                 self.assertEqual(writer.path, expected_path)
 
-    @override_settings(
-        MIGRATION_MODULES={"namespace_app": "namespace_app.migrations"},
-        INSTALLED_APPS=[
-            "migrations.migrations_test_apps.distributed_app_location_2.namespace_app"
-        ],
-    )
-    def test_migration_path_distributed_namespace(self):
-        base_dir = os.path.dirname(os.path.dirname(__file__))
-        test_apps_dir = os.path.join(base_dir, "migrations", "migrations_test_apps")
-        expected_msg = (
-            "Could not locate an appropriate location to create "
-            "migrations package namespace_app.migrations. Make sure the toplevel "
-            "package exists and can be imported."
-        )
-        with extend_sys_path(
-            os.path.join(test_apps_dir, "distributed_app_location_1"),
-            os.path.join(test_apps_dir, "distributed_app_location_2"),
-        ):
-            migration = migrations.Migration("0001_initial", "namespace_app")
-            writer = MigrationWriter(migration)
-            with self.assertRaisesMessage(ValueError, expected_msg):
-                writer.path
-
     def test_custom_operation(self):
         migration = type(
             "Migration",
@@ -1125,33 +879,6 @@ class WriterTests(SimpleTestCase):
             result["custom_migration_operations"].more_operations.TestOperation,
         )
 
-    def test_sorted_dependencies(self):
-        migration = type(
-            "Migration",
-            (migrations.Migration,),
-            {
-                "operations": [
-                    migrations.AddField("mymodel", "myfield", models.IntegerField()),
-                ],
-                "dependencies": [
-                    ("testapp10", "0005_fifth"),
-                    ("testapp02", "0005_third"),
-                    ("testapp02", "0004_sixth"),
-                    ("testapp01", "0001_initial"),
-                ],
-            },
-        )
-        output = MigrationWriter(migration, include_header=False).as_string()
-        self.assertIn(
-            "    dependencies = [\n"
-            "        ('testapp01', '0001_initial'),\n"
-            "        ('testapp02', '0004_sixth'),\n"
-            "        ('testapp02', '0005_third'),\n"
-            "        ('testapp10', '0005_fifth'),\n"
-            "    ]",
-            output,
-        )
-
     def test_sorted_imports(self):
         """
         #24155 - Tests ordering of imports.
@@ -1166,14 +893,9 @@ class WriterTests(SimpleTestCase):
                         "myfield",
                         models.DateTimeField(
                             default=datetime.datetime(
-                                2012, 1, 1, 1, 1, tzinfo=datetime.UTC
+                                2012, 1, 1, 1, 1, tzinfo=datetime.timezone.utc
                             ),
                         ),
-                    ),
-                    migrations.AddField(
-                        "mymodel",
-                        "myfield2",
-                        models.FloatField(default=time.time),
                     ),
                 ]
             },
@@ -1181,7 +903,7 @@ class WriterTests(SimpleTestCase):
         writer = MigrationWriter(migration)
         output = writer.as_string()
         self.assertIn(
-            "import datetime\nimport time\nfrom django.db import migrations, models\n",
+            "import datetime\nfrom django.db import migrations, models\n",
             output,
         )
 
@@ -1190,7 +912,7 @@ class WriterTests(SimpleTestCase):
         Test comments at top of file.
         """
         migration = type("Migration", (migrations.Migration,), {"operations": []})
-        dt = datetime.datetime(2015, 7, 31, 4, 40, 0, 0, tzinfo=datetime.UTC)
+        dt = datetime.datetime(2015, 7, 31, 4, 40, 0, 0, tzinfo=datetime.timezone.utc)
         with mock.patch("django.db.migrations.writer.now", lambda: dt):
             for include_header in (True, False):
                 with self.subTest(include_header=include_header):
@@ -1246,30 +968,6 @@ class WriterTests(SimpleTestCase):
             "models.CharField(default=migrations.test_writer.DeconstructibleInstances)",
         )
 
-    def test_serialize_non_identifier_keyword_args(self):
-        instance = DeconstructibleArbitrary(
-            **{"kebab-case": 1, "my_list": [1, 2, 3], "123foo": {"456bar": set()}},
-            regular="kebab-case",
-            **{"simple": 1, "complex": 3.1416},
-        )
-        string, imports = MigrationWriter.serialize(instance)
-        self.assertEqual(
-            string,
-            "migrations.test_writer.DeconstructibleArbitrary(complex=3.1416, "
-            "my_list=[1, 2, 3], regular='kebab-case', simple=1, "
-            "**{'123foo': {'456bar': set()}, 'kebab-case': 1})",
-        )
-        self.assertEqual(imports, {"import migrations.test_writer"})
-        result = self.serialize_round_trip(instance)
-        self.assertEqual(result.args, instance.args)
-        self.assertEqual(result.kwargs, instance.kwargs)
-
-    def test_serialize_generic_alias(self):
-        self.assertSerializedEqual(dict[str, float])
-
-    def test_serialize_generic_alias_complex_args(self):
-        self.assertSerializedEqual(dict[str, models.Manager])
-
     def test_register_serializer(self):
         class ComplexSerializer(BaseSerializer):
             def serialize(self):
@@ -1286,61 +984,3 @@ class WriterTests(SimpleTestCase):
             ValueError, "'TestModel1' must inherit from 'BaseSerializer'."
         ):
             MigrationWriter.register_serializer(complex, TestModel1)
-
-    def test_composite_pk_import(self):
-        migration = type(
-            "Migration",
-            (migrations.Migration,),
-            {
-                "operations": [
-                    migrations.AddField(
-                        "foo",
-                        "bar",
-                        models.CompositePrimaryKey("foo_id", "bar_id"),
-                    ),
-                ],
-            },
-        )
-        writer = MigrationWriter(migration)
-        output = writer.as_string()
-        self.assertEqual(output.count("import"), 1)
-        self.assertIn("from django.db import migrations, models", output)
-
-    def test_run_before(self):
-        for run_before, expected_run_before_str in [
-            ([("foo", "0001_bar")], "    run_before = [('foo', '0001_bar')]\n"),
-            (
-                [("foo", "0001_bar"), ("foo", "0002_baz")],
-                "    run_before = [('foo', '0001_bar'), ('foo', '0002_baz')]\n",
-            ),
-        ]:
-            with self.subTest(run_before=run_before):
-                migration = type(
-                    "Migration",
-                    (migrations.Migration,),
-                    {"operations": [], "run_before": run_before},
-                )
-                writer = MigrationWriter(migration)
-                output = writer.as_string()
-                self.assertIn(expected_run_before_str, output)
-
-    def test_atomic_is_false(self):
-        migration = type(
-            "Migration",
-            (migrations.Migration,),
-            {"operations": [], "atomic": False},
-        )
-        writer = MigrationWriter(migration)
-        output = writer.as_string()
-        self.assertIn("    atomic = False\n", output)
-
-    def test_default_attributes(self):
-        migration = type("Migration", (migrations.Migration,), {})
-        writer = MigrationWriter(migration)
-        output = writer.as_string()
-        self.assertIn("    dependencies = [\n    ]\n", output)
-        self.assertIn("    operations = [\n    ]\n", output)
-        self.assertNotIn("atomic", output)
-        self.assertNotIn("initial", output)
-        self.assertNotIn("run_before", output)
-        self.assertNotIn("replaces", output)

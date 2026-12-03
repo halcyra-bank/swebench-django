@@ -4,18 +4,16 @@ import copy
 import io
 import os
 import pickle
+import re
 import shutil
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from functools import wraps
 from pathlib import Path
 from unittest import mock, skipIf
-from urllib.parse import urljoin
 
-import django
 from django.conf import settings
 from django.core import management, signals
 from django.core.cache import (
@@ -26,7 +24,7 @@ from django.core.cache import (
     cache,
     caches,
 )
-from django.core.cache.backends.base import BaseCache, InvalidCacheBackendError
+from django.core.cache.backends.base import InvalidCacheBackendError
 from django.core.cache.backends.redis import RedisCacheClient
 from django.core.cache.utils import make_template_fragment_key
 from django.db import close_old_connections, connection, connections
@@ -54,18 +52,14 @@ from django.test import (
     override_settings,
 )
 from django.test.signals import setting_changed
-from django.test.testcases import SerializeMixin
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone, translation
 from django.utils.cache import (
     get_cache_key,
-    get_max_age,
-    has_vary_header,
     learn_cache_key,
     patch_cache_control,
     patch_vary_headers,
 )
-from django.utils.deprecation import RemovedInDjango2029Warning
 from django.views.decorators.cache import cache_control, cache_page
 
 from .models import Poll, expensive_calculation
@@ -93,25 +87,6 @@ def empty_response(request):
 KEY_ERRORS_WITH_MEMCACHED_MSG = (
     "Cache key contains characters that will cause errors if used with memcached: %r"
 )
-
-
-def retry(retries=3, delay=1):
-    def decorator(func):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            attempts = 0
-            while attempts < retries:
-                try:
-                    return func(*args, **kwargs)
-                except AssertionError:
-                    attempts += 1
-                    if attempts >= retries:
-                        raise
-                    time.sleep(delay)
-
-        return wrapper
-
-    return decorator
 
 
 @override_settings(
@@ -161,9 +136,7 @@ class DummyCacheTests(SimpleTestCase):
         self.assertIsNone(cache.get("key2"))
 
     def test_has_key(self):
-        """
-        The has_key method doesn't ever return True for the dummy cache backend
-        """
+        "The has_key method doesn't ever return True for the dummy cache backend"
         cache.set("hello1", "goodbye1")
         self.assertIs(cache.has_key("hello1"), False)
         self.assertIs(cache.has_key("goodbye1"), False)
@@ -236,7 +209,7 @@ class DummyCacheTests(SimpleTestCase):
             "Iñtërnâtiônàlizætiøn": "Iñtërnâtiônàlizætiøn2",
             "ascii2": {"x": 1},
         }
-        for key, value in stuff.items():
+        for (key, value) in stuff.items():
             with self.subTest(key=key):
                 cache.set(key, value)
                 self.assertIsNone(cache.get(key))
@@ -303,18 +276,17 @@ _caches_setting_base = {
     "v2": {"VERSION": 2},
     "custom_key": {"KEY_FUNCTION": custom_key_func},
     "custom_key2": {"KEY_FUNCTION": "cache.tests.custom_key_func"},
-    "cull": {"OPTIONS": {"MAX_ENTRIES": 30, "CULL_PROBABILITY": 1.0}},
-    "zero_cull": {
-        "OPTIONS": {"CULL_FREQUENCY": 0, "MAX_ENTRIES": 30, "CULL_PROBABILITY": 1.0}
-    },
+    "cull": {"OPTIONS": {"MAX_ENTRIES": 30}},
+    "zero_cull": {"OPTIONS": {"CULL_FREQUENCY": 0, "MAX_ENTRIES": 30}},
 }
 
 
 def caches_setting_for_tests(base=None, exclude=None, **params):
-    # `base` is used to pull in the memcached config from the original
-    # settings, `exclude` is a set of cache names denoting which
-    # `_caches_setting_base` keys should be omitted. `params` are test specific
-    # overrides and `_caches_settings_base` is the base config for the tests.
+    # `base` is used to pull in the memcached config from the original settings,
+    # `exclude` is a set of cache names denoting which `_caches_setting_base` keys
+    # should be omitted.
+    # `params` are test specific overrides and `_caches_settings_base` is the
+    # base config for the tests.
     # This results in the following search order:
     # params -> _caches_setting_base -> base
     base = base or {}
@@ -477,8 +449,7 @@ class BaseCacheTests:
         self.assertEqual(expensive_calculation.num_runs, 1)
 
     def test_cache_write_for_model_instance_with_deferred(self):
-        # Don't want fields with callable as default to be called on cache
-        # write
+        # Don't want fields with callable as default to be called on cache write
         expensive_calculation.num_runs = 0
         Poll.objects.all().delete()
         Poll.objects.create(question="What?")
@@ -502,8 +473,7 @@ class BaseCacheTests:
         self.assertEqual(expensive_calculation.num_runs, 1)
         runs_before_cache_read = expensive_calculation.num_runs
         cache.get("deferred_queryset")
-        # We only want the default expensive calculation run on creation and
-        # set
+        # We only want the default expensive calculation run on creation and set
         self.assertEqual(expensive_calculation.num_runs, runs_before_cache_read)
 
     def test_expiration(self):
@@ -519,7 +489,6 @@ class BaseCacheTests:
         self.assertEqual(cache.get("expire2"), "newvalue")
         self.assertIs(cache.has_key("expire3"), False)
 
-    @retry()
     def test_touch(self):
         # cache.touch() updates the timeout.
         cache.set("expire1", "very quickly", timeout=1)
@@ -545,23 +514,23 @@ class BaseCacheTests:
             "ascii2": {"x": 1},
         }
         # Test `set`
-        for key, value in stuff.items():
+        for (key, value) in stuff.items():
             with self.subTest(key=key):
                 cache.set(key, value)
                 self.assertEqual(cache.get(key), value)
 
         # Test `add`
-        for key, value in stuff.items():
+        for (key, value) in stuff.items():
             with self.subTest(key=key):
                 self.assertIs(cache.delete(key), True)
                 self.assertIs(cache.add(key, value), True)
                 self.assertEqual(cache.get(key), value)
 
         # Test `set_many`
-        for key, value in stuff.items():
+        for (key, value) in stuff.items():
             self.assertIs(cache.delete(key), True)
         cache.set_many(stuff)
-        for key, value in stuff.items():
+        for (key, value) in stuff.items():
             with self.subTest(key=key):
                 self.assertEqual(cache.get(key), value)
 
@@ -608,9 +577,6 @@ class BaseCacheTests:
         self.assertIsNone(cache.get("key1"))
         self.assertIsNone(cache.get("key2"))
 
-    def test_set_many_empty_data(self):
-        self.assertEqual(cache.set_many({}), [])
-
     def test_delete_many(self):
         # Multiple keys can be deleted using delete_many
         cache.set_many({"key1": "spam", "key2": "eggs", "key3": "ham"})
@@ -618,9 +584,6 @@ class BaseCacheTests:
         self.assertIsNone(cache.get("key1"))
         self.assertIsNone(cache.get("key2"))
         self.assertEqual(cache.get("key3"), "ham")
-
-    def test_delete_many_no_keys(self):
-        self.assertIsNone(cache.delete_many([]))
 
     def test_clear(self):
         # The cache can be emptied using clear
@@ -647,7 +610,6 @@ class BaseCacheTests:
         self.assertEqual(cache.get("key3"), "sausage")
         self.assertEqual(cache.get("key4"), "lobster bisque")
 
-    @retry()
     def test_forever_timeout(self):
         """
         Passing in None into timeout results in a value that is cached forever
@@ -673,19 +635,12 @@ class BaseCacheTests:
         """
         Passing in zero into timeout results in a value that is not cached
         """
-        cache.set("key1", "eggs", 5)
         cache.set("key1", "eggs", 0)
         self.assertIsNone(cache.get("key1"))
 
         self.assertIs(cache.add("key2", "ham", 0), True)
         self.assertIsNone(cache.get("key2"))
 
-        # add() with a 0 timeout doesn't delete an existing key.
-        cache.set("key2", "salad", 5)
-        self.assertIs(cache.add("key2", "biscuits", 0), False)
-        self.assertEqual(cache.get("key2"), "salad")
-
-        cache.set_many({"key3": "sausage", "key4": "lobster bisque"}, 5)
         cache.set_many({"key3": "sausage", "key4": "lobster bisque"}, 0)
         self.assertIsNone(cache.get("key3"))
         self.assertIsNone(cache.get("key4"))
@@ -743,7 +698,6 @@ class BaseCacheTests:
         portable caching code without making it too difficult to use production
         backends with more liberal key rules. Refs #6447.
         """
-
         # mimic custom ``make_key`` method being defined since the default will
         # never show the below warnings
         def func(key, *args):
@@ -842,6 +796,7 @@ class BaseCacheTests:
         self.assertIsNone(caches["v2"].get("answer4", version=2))
 
     def test_cache_versioning_add(self):
+
         # add, default version = 1, but manually override version = 2
         self.assertIs(cache.add("answer1", 42, version=2), True)
         self.assertIsNone(cache.get("answer1", version=1))
@@ -1179,107 +1134,27 @@ class BaseCacheTests:
             cache_add.return_value = False
             self.assertEqual(cache.get_or_set("key", "default"), "default")
 
-    async def test_get_many_async_uses_specialized_implementation(self):
-        if (
-            cache.get_many.__func__ is not BaseCache.get_many
-            and cache.aget_many.__func__ is BaseCache.aget_many
-        ):
-            with mock.patch.object(cache, "get_many") as mocked:
-                mocked.__func__ = lambda x: x
-                await cache.aget_many({})
-                mocked.assert_called_once()
-
-    async def test_set_many_async_uses_specialized_implementation(self):
-        if (
-            cache.set_many.__func__ is not BaseCache.set_many
-            and cache.aset_many.__func__ is BaseCache.aset_many
-        ):
-            with mock.patch.object(cache, "set_many") as mocked:
-                mocked.__func__ = lambda x: x
-                await cache.aset_many({})
-                mocked.assert_called_once()
-
-    async def test_delete_many_async_uses_specialized_implementation(self):
-        if (
-            cache.delete_many.__func__ is not BaseCache.delete_many
-            and cache.adelete_many.__func__ is BaseCache.adelete_many
-        ):
-            with mock.patch.object(cache, "delete_many") as mocked:
-                mocked.__func__ = lambda x: x
-                await cache.adelete_many({})
-                mocked.assert_called_once()
-
-    async def test_get_or_set_async_uses_specialized_implementation(self):
-        await cache.aset("key", "value")
-        if (
-            cache.get_or_set.__func__ is not BaseCache.get_or_set
-            and cache.aget_or_set.__func__ is BaseCache.aget_or_set
-        ):
-            with mock.patch.object(cache, "get_or_set") as mocked:
-                mocked.__func__ = lambda x: x
-                await cache.aget_or_set("key")
-                mocked.assert_called_once()
-
-    async def test_has_key_async_uses_specialized_implementation(self):
-        await cache.aset("key", "value")
-        if (
-            cache.has_key.__func__ is not BaseCache.has_key
-            and cache.ahas_key.__func__ is BaseCache.ahas_key
-        ):
-            with mock.patch.object(cache, "has_key") as mocked:
-                mocked.__func__ = lambda x: x
-                await cache.ahas_key("key")
-                mocked.assert_called_once()
-
-    async def test_incr_async_uses_specialized_implementation(self):
-        await cache.aset("key", 1)
-        if (
-            cache.incr.__func__ is not BaseCache.incr
-            and cache.aincr.__func__ is BaseCache.aincr
-        ):
-            with mock.patch.object(cache, "incr") as mocked:
-                mocked.__func__ = lambda x: x
-                await cache.aincr("key")
-                mocked.assert_called_once()
-
-    async def test_incr_version_async_uses_specialized_implementation(self):
-        await cache.aset("key", "value", version=1)
-        if (
-            cache.incr_version.__func__ is not BaseCache.incr_version
-            and cache.aincr_version.__func__ is BaseCache.aincr_version
-        ):
-            with mock.patch.object(cache, "incr_version") as mocked:
-                mocked.__func__ = lambda x: x
-                await cache.aincr_version("key")
-                mocked.assert_called_once()
-
-    async def test_close_async_uses_specialized_implementation(self):
-        if (
-            cache.close.__func__ is not BaseCache.close
-            and cache.aclose.__func__ is BaseCache.aclose
-        ):
-            with mock.patch.object(cache, "close") as mocked:
-                mocked.__func__ = lambda x: x
-                await cache.aclose()
-                mocked.assert_called_once()
-
 
 @override_settings(
     CACHES=caches_setting_for_tests(
         BACKEND="django.core.cache.backends.db.DatabaseCache",
-        # Spaces are used in the table name to ensure quoting/escaping is
-        # working
+        # Spaces are used in the table name to ensure quoting/escaping is working
         LOCATION="test cache table",
     )
 )
 class DBCacheTests(BaseCacheTests, TransactionTestCase):
+
     available_apps = ["cache"]
 
     def setUp(self):
         # The super calls needs to happen first for the settings override.
         super().setUp()
         self.create_table()
-        self.addCleanup(self.drop_table)
+
+    def tearDown(self):
+        # The super call needs to happen first because it uses the database.
+        super().tearDown()
+        self.drop_table()
 
     def create_table(self):
         management.call_command("createcachetable", verbosity=0)
@@ -1305,16 +1180,13 @@ class DBCacheTests(BaseCacheTests, TransactionTestCase):
 
     def test_cull_queries(self):
         old_max_entries = cache._max_entries
-        old_cull_probability = cache._cull_probability
         # Force _cull to delete on first cached record.
         cache._max_entries = -1
-        cache._cull_probability = 1.0
         with CaptureQueriesContext(connection) as captured_queries:
             try:
                 cache.set("force_cull", "value", 1000)
             finally:
                 cache._max_entries = old_max_entries
-                cache._cull_probability = old_cull_probability
         num_count_queries = sum("COUNT" in query["sql"] for query in captured_queries)
         self.assertEqual(num_count_queries, 1)
         # Column names are quoted.
@@ -1324,70 +1196,6 @@ class DBCacheTests(BaseCacheTests, TransactionTestCase):
                 self.assertIn(connection.ops.quote_name("expires"), sql)
             if "cache_key" in sql:
                 self.assertIn(connection.ops.quote_name("cache_key"), sql)
-
-    def test_db_cull_optimized_off(self):
-        # Check for expired entries every request if probability is 1.0.
-        old_max_entries = cache._max_entries
-        old_cull_probability = cache._cull_probability
-        cache._max_entries = -1
-        cache._cull_probability = 1.0
-        with mock.patch.object(cache, "_cull") as mocked:
-            try:
-                cache.set("key_foo", "foo")
-            finally:
-                cache._max_entries = old_max_entries
-                cache._cull_probability = old_cull_probability
-            mocked.assert_called_once()
-
-    def test_db_cull_optimized_on(self):
-        # Do not check for expired entries unless the cull check passes.
-        old_cull_probability = cache._cull_probability
-        old_max_entries = cache._max_entries
-        cache._max_entries = -1
-        cache._cull_probability = 0.1
-        with mock.patch("random.random") as mock_random:
-            mock_random.return_value = 0.01
-            with mock.patch.object(cache, "_cull") as mocked:
-                try:
-                    cache.set("key_foo", "foo")
-                finally:
-                    cache._max_entries = old_max_entries
-                    cache._cull_probability = old_cull_probability
-            mocked.assert_called_once()
-
-    def test_no_query_without_check(self):
-        # No COUNT query should occur if the cull check is False.
-        old_cull_probability = cache._cull_probability
-        cache._cull_probability = 0.1
-        with mock.patch("random.random") as mock_random:
-            mock_random.return_value = 0.9
-            with CaptureQueriesContext(connection) as captured_queries:
-                try:
-                    cache.set("shouldnt_cull", "value")
-                finally:
-                    cache._cull_probability = old_cull_probability
-                num_count_queries = sum(
-                    "COUNT" in query["sql"] for query in captured_queries
-                )
-                self.assertEqual(num_count_queries, 0)
-
-    def test_delete_query_skipped_on_high_cull_frequency(self):
-        cull_delete_cache = caches["cull"]
-        old_cull_freq = cull_delete_cache._cull_frequency
-
-        # CULL_FREQUENCY > MAX_ENTRIES forces
-        # (remaining_num // CULL_FREQUENCY) to evaluate to zero (cull_num)
-        cull_delete_cache._cull_frequency = cull_delete_cache._max_entries * 2
-        self.addCleanup(setattr, cull_delete_cache, "_cull_frequency", old_cull_freq)
-
-        self._perform_cull_test("cull", 50, 49)
-
-        with CaptureQueriesContext(connection) as captured_queries:
-            cull_delete_cache.set("force_cull", "value")
-
-        # Only the expiration DELETE query runs; culling is skipped.
-        num_delete_queries = sum("DELETE" in query["sql"] for query in captured_queries)
-        self.assertEqual(num_delete_queries, 1)
 
     def test_delete_cursor_rowcount(self):
         """
@@ -1425,8 +1233,7 @@ class DBCacheTests(BaseCacheTests, TransactionTestCase):
     @override_settings(
         CACHES=caches_setting_for_tests(
             BACKEND="django.core.cache.backends.db.DatabaseCache",
-            # Use another table name to avoid the 'table already exists'
-            # message.
+            # Use another table name to avoid the 'table already exists' message.
             LOCATION="createcachetable_dry_run_mode",
         )
     )
@@ -1436,7 +1243,6 @@ class DBCacheTests(BaseCacheTests, TransactionTestCase):
         output = out.getvalue()
         self.assertTrue(output.startswith("CREATE TABLE"))
 
-    # RemovedInDjango2029Warning.
     def test_createcachetable_with_table_argument(self):
         """
         Delete and recreate cache table with legacy behavior (explicitly
@@ -1444,15 +1250,12 @@ class DBCacheTests(BaseCacheTests, TransactionTestCase):
         """
         self.drop_table()
         out = io.StringIO()
-        msg = "Passing table names to createcachetable is deprecated."
-        with self.assertWarnsMessage(RemovedInDjango2029Warning, msg) as ctx:
-            management.call_command(
-                "createcachetable",
-                "test cache table",
-                verbosity=2,
-                stdout=out,
-            )
-        self.assertEqual(ctx.filename, __file__)
+        management.call_command(
+            "createcachetable",
+            "test cache table",
+            verbosity=2,
+            stdout=out,
+        )
         self.assertEqual(out.getvalue(), "Cache table 'test cache table' created.\n")
 
     def test_has_key_query_columns_quoted(self):
@@ -1583,9 +1386,7 @@ class LocMemCacheTests(BaseCacheTests, TestCase):
         self.assertFalse(bad_obj.locked, "Cache was locked during pickling")
 
     def test_incr_decr_timeout(self):
-        """
-        incr/decr does not modify expiry time (matches memcached behavior)
-        """
+        """incr/decr does not modify expiry time (matches memcached behavior)"""
         key = "value"
         _key = cache.make_key(key)
         cache.set(key, 1, timeout=cache.default_timeout * 10)
@@ -1595,7 +1396,6 @@ class LocMemCacheTests(BaseCacheTests, TestCase):
         self.assertEqual(cache.decr(key), 1)
         self.assertEqual(expire, cache._expire_info[_key])
 
-    @retry()
     @limit_locmem_entries
     def test_lru_get(self):
         """get() moves cache keys."""
@@ -1623,7 +1423,6 @@ class LocMemCacheTests(BaseCacheTests, TestCase):
         for key in range(3):
             self.assertIsNone(cache.get(key))
 
-    @retry()
     @limit_locmem_entries
     def test_lru_incr(self):
         """incr() moves cache keys."""
@@ -1662,8 +1461,7 @@ RedisCache_params = configured_caches.get("django.core.cache.backends.redis.Redi
 redis_excluded_caches = {"cull", "zero_cull"}
 
 
-class BaseMemcachedTests(SerializeMixin, BaseCacheTests):
-    lockfile = __file__
+class BaseMemcachedTests(BaseCacheTests):
 
     # By default it's assumed that the client doesn't clean up connections
     # properly, in which case the backend must do so after each request.
@@ -1738,9 +1536,9 @@ class BaseMemcachedTests(SerializeMixin, BaseCacheTests):
             self.assertEqual(cache.get("future_foo"), "bar")
 
     def test_memcached_deletes_key_on_failed_set(self):
-        # By default memcached allows objects up to 1MB. For the cache_db
-        # session backend to always use the current session, memcached needs to
-        # delete the old key if it fails to set.
+        # By default memcached allows objects up to 1MB. For the cache_db session
+        # backend to always use the current session, memcached needs to delete
+        # the old key if it fails to set.
         max_value_length = 2**20
 
         cache.set("small_value", "a")
@@ -1755,8 +1553,7 @@ class BaseMemcachedTests(SerializeMixin, BaseCacheTests):
             # deleted, so the return/exception behavior for the set() itself is
             # not important.
             pass
-        # small_value should be deleted, or set if configured to accept larger
-        # values
+        # small_value should be deleted, or set if configured to accept larger values
         value = cache.get("small_value")
         self.assertTrue(value is None or value == large_value)
 
@@ -1959,40 +1756,6 @@ class FileBasedCacheTests(BaseCacheTests, TestCase):
         with open(cache_file, "rb") as fh:
             self.assertIs(cache._is_expired(fh), True)
 
-    def test_has_key_race_handling(self):
-        self.assertIs(cache.add("key", "value"), True)
-        with mock.patch("builtins.open", side_effect=FileNotFoundError) as mocked_open:
-            self.assertIs(cache.has_key("key"), False)
-            mocked_open.assert_called_once()
-
-    def test_touch(self):
-        """Override to manually advance time since file access can be slow."""
-
-        class ManualTickingTime:
-            def __init__(self):
-                # Freeze time, calling `sleep` will manually advance it.
-                self._time = time.time()
-
-            def time(self):
-                return self._time
-
-            def sleep(self, seconds):
-                self._time += seconds
-
-        mocked_time = ManualTickingTime()
-        with (
-            mock.patch("django.core.cache.backends.filebased.time", new=mocked_time),
-            mock.patch("django.core.cache.backends.base.time", new=mocked_time),
-            mock.patch("cache.tests.time", new=mocked_time),
-        ):
-            super().test_touch()
-
-    def test_touch_expired_key_does_not_crash(self):
-        cache.set("expired_touch_key", "value", timeout=0.01)
-        time.sleep(0.05)
-        result = cache.touch("expired_touch_key", 60)
-        self.assertIs(result, False)
-
 
 @unittest.skipUnless(RedisCache_params, "Redis backend not configured")
 @override_settings(
@@ -2011,14 +1774,6 @@ class RedisCacheTests(BaseCacheTests, TestCase):
     @property
     def incr_decr_type_error(self):
         return self.lib.ResponseError
-
-    def test_incr_write_connection(self):
-        cache.set("number", 42)
-        with mock.patch(
-            "django.core.cache.backends.redis.RedisCacheClient.get_client"
-        ) as mocked_get_client:
-            cache.incr("number")
-            self.assertEqual(mocked_get_client.call_args.kwargs, {"write": True})
 
     def test_cache_client_class(self):
         self.assertIs(cache._class, RedisCacheClient)
@@ -2078,24 +1833,6 @@ class RedisCacheTests(BaseCacheTests, TestCase):
         self.assertEqual(pool.connection_kwargs["db"], 5)
         self.assertEqual(pool.connection_kwargs["socket_timeout"], 0.1)
         self.assertIs(pool.connection_kwargs["retry_on_timeout"], True)
-
-    def test_client_driver_info(self):
-        client_info = cache._cache.get_client().client_info()
-        if {"lib-name", "lib-ver"}.issubset(client_info):
-            version = django.get_version()
-            if hasattr(self.lib, "DriverInfo"):
-                info = self.lib.DriverInfo().add_upstream_driver("django", version)
-                correct_lib_name = info.formatted_name
-            else:
-                correct_lib_name = f"redis-py(django_v{version})"
-            # Relax the assertion to allow date variance in editable installs.
-            truncated_lib_name = correct_lib_name.rsplit(".dev", maxsplit=1)[0]
-            self.assertIn(truncated_lib_name, client_info["lib-name"])
-            self.assertEqual(client_info["lib-ver"], self.lib.__version__)
-        else:
-            # Redis versions below 7.2 lack CLIENT SETINFO.
-            self.assertNotIn("lib-ver", client_info)
-            self.assertNotIn("lib-name", client_info)
 
 
 class FileBasedCachePathLibTests(FileBasedCacheTests):
@@ -2247,7 +1984,7 @@ class CacheUtils(SimpleTestCase):
 
     host = "www.example.com"
     path = "/cache/test/"
-    factory = RequestFactory(headers={"host": host})
+    factory = RequestFactory(HTTP_HOST=host)
 
     def tearDown(self):
         cache.clear()
@@ -2298,64 +2035,6 @@ class CacheUtils(SimpleTestCase):
                 patch_vary_headers(response, newheaders)
                 self.assertEqual(response.headers["Vary"], resulting_vary)
 
-    def test_patch_vary_headers_strips_whitespace(self):
-        headers = (
-            # Whitespace-padded tokens in existing Vary must be stripped before
-            # deduplication so that adding a header already present (with
-            # surrounding whitespace) does not produce a duplicate entry.
-            (" Cookie", ("Accept-Encoding",), "Cookie, Accept-Encoding"),
-            ("Cookie ", ("Cookie",), "Cookie"),
-            (" Cookie ", ("Cookie",), "Cookie"),
-            # Tab-padded tokens must also be normalized.
-            (
-                "Cookie, Accept-Encoding",
-                ("Accept-Encoding\t", "\tcookie"),
-                "Cookie, Accept-Encoding",
-            ),
-            # Whitespace-padded wildcard in existing Vary must be recognized so
-            # that patch_vary_headers() still outputs a single "*" rather than
-            # appending new headers alongside the (unrecognized) padded "*".
-            ("* ", ("Accept-Language",), "*"),
-            (" *", ("Cookie",), "*"),
-            (" * ", ("Cookie", "Accept-Language"), "*"),
-            # Whitespace-padded wildcard supplied as a new header must also be
-            # recognized and collapsed to a single "*".
-            (None, (" * ",), "*"),
-            ("Cookie", (" * ",), "*"),
-            ("Cookie, Accept-Encoding", (" * ",), "*"),
-        )
-        for initial_vary, newheaders, resulting_vary in headers:
-            with self.subTest(initial_vary=initial_vary, newheaders=newheaders):
-                response = HttpResponse()
-                if initial_vary is not None:
-                    response.headers["Vary"] = initial_vary
-                patch_vary_headers(response, newheaders)
-                self.assertEqual(response.headers["Vary"], resulting_vary)
-
-    def test_get_max_age_strips_whitespace(self):
-        # A max-age directive with surrounding whitespace must be parsed
-        # correctly; a leading space (e.g. from manual header construction)
-        # previously caused the directive key to be " max-age" which never
-        # matched, returning None instead of the integer value.
-        tests = [
-            # Whitespace before directive (no preceding comma).
-            (" max-age=300", 300),
-            ("\tmax-age=300", 300),
-            # Whitespace around a non-first directive after split(",").
-            ("no-cache, max-age=600", 600),
-            ("no-cache,\tmax-age=600", 600),
-            # Whitespace after the value is handled by int() transparently.
-            ("max-age=300 ", 300),
-            # Whitespace preceding the =.
-            ("max-age =300", 300),
-            ("max-age\t=300", 300),
-        ]
-        for header_value, expected in tests:
-            with self.subTest(header_value=header_value):
-                response = HttpResponse()
-                response.headers["Cache-Control"] = header_value
-                self.assertEqual(get_max_age(response), expected)
-
     def test_get_cache_key(self):
         request = self.factory.get(self.path)
         response = HttpResponse()
@@ -2392,59 +2071,13 @@ class CacheUtils(SimpleTestCase):
             "beaf87a9a99ee81c673ea2d67ccbec2a.d41d8cd98f00b204e9800998ecf8427e",
         )
 
-    def test_get_cache_key_dot_segments(self):
-        tests = [
-            ("/a/../b/", "/b/"),
-            ("/a/./b/", "/a/b/"),
-            ("/a/../b/../c/", "/c/"),
-            ("/a/.", "/a/"),
-            ("/a/..", "/"),
-            (
-                "/a/../b/?a=1&a=2",
-                "/b/?a=1&a=2",
-            ),
-        ]
-        for index, (path, different_path_normalized) in enumerate(tests):
-            with self.subTest(path=path):
-                # URL resolution normalizes these paths, but cache keys must
-                # preserve the original request path.
-                self.assertEqual(
-                    urljoin("https://example.com/", path),
-                    f"https://example.com{different_path_normalized}",
-                )
-                key_prefix = f"dot-segments-{index}"
-                original_request = self.factory.get(path)
-                different_request = self.factory.get(different_path_normalized)
-                original_request_path_key = learn_cache_key(
-                    original_request, HttpResponse(), key_prefix=key_prefix
-                )
-                self.assertEqual(
-                    get_cache_key(original_request, key_prefix=key_prefix),
-                    original_request_path_key,
-                )
-                # Learning one path must not populate the other path's
-                # Vary-header registry.
-                self.assertIsNone(
-                    get_cache_key(different_request, key_prefix=key_prefix)
-                )
-                different_request_path_key = learn_cache_key(
-                    different_request, HttpResponse(), key_prefix=key_prefix
-                )
-                self.assertNotEqual(
-                    original_request_path_key, different_request_path_key
-                )
-                self.assertEqual(
-                    get_cache_key(different_request, key_prefix=key_prefix),
-                    different_request_path_key,
-                )
-
     def test_cache_key_varies_by_url(self):
         """
         get_cache_key keys differ by fully-qualified URL instead of path
         """
-        request1 = self.factory.get(self.path, headers={"host": "sub-1.example.com"})
+        request1 = self.factory.get(self.path, HTTP_HOST="sub-1.example.com")
         learn_cache_key(request1, HttpResponse())
-        request2 = self.factory.get(self.path, headers={"host": "sub-2.example.com"})
+        request2 = self.factory.get(self.path, HTTP_HOST="sub-2.example.com")
         learn_cache_key(request2, HttpResponse())
         self.assertNotEqual(get_cache_key(request1), get_cache_key(request2))
 
@@ -2458,70 +2091,8 @@ class CacheUtils(SimpleTestCase):
         self.assertEqual(
             get_cache_key(request),
             "views.decorators.cache.cache_page.settingsprefix.GET."
-            "18a03f9c9649f7d684af5db3524f5c99.4792b9bac48c3f0441b0d9b0d7af8f2c",
+            "18a03f9c9649f7d684af5db3524f5c99.d41d8cd98f00b204e9800998ecf8427e",
         )
-
-    def test_learn_cache_key_strips_whitespace(self):
-        # Vary header tokens with leading or trailing whitespace must be
-        # stripped before being used as request.META lookup keys, so that the
-        # generated cache key correctly incorporates the header value rather
-        # than silently ignoring it.
-        request_a = self.factory.get(
-            self.path, headers={"cookie": "a=1", "x-pony": "gold"}
-        )
-        request_b = self.factory.get(
-            self.path, headers={"cookie": "a=2", "x-pony": "gold"}
-        )
-
-        response = HttpResponse()
-        # Whitespace-padded token: should be treated identically to "Cookie".
-        response.headers["Vary"] = " Cookie "
-        learn_cache_key(request_a, response)
-
-        # Requests with different Cookie values must get different cache keys.
-        key_a = get_cache_key(request_a)
-        key_b = get_cache_key(request_b)
-        self.assertIsNotNone(key_a)
-        self.assertIsNotNone(key_b)
-        self.assertNotEqual(key_a, key_b)
-
-    def test_cache_key_blank_header(self):
-        """
-        An absent field must be distinguished from a present-but-empty field
-        (RFC 9111, Section 4.1).
-        """
-        request_no_headers = self.factory.head(self.path)
-        request_empty_headers = self.factory.head(self.path, headers={"Pony": ""})
-        response = HttpResponse()
-        response.headers["Vary"] = "Pony"
-        key_no_headers = learn_cache_key(request_no_headers, response)
-        key_empty_headers = learn_cache_key(request_empty_headers, response)
-        self.assertNotEqual(key_no_headers, key_empty_headers)
-        self.assertNotEqual(
-            get_cache_key(request_no_headers),
-            get_cache_key(request_empty_headers),
-        )
-
-    def test_learn_cache_key_no_header_collision(self):
-        tests = [
-            ({"X-Region": "EU", "X-Tenant": ""}, {"X-Region": "", "X-Tenant": "EU"}),
-            ({"X-Region": "EU"}, {"X-Tenant": "EU"}),
-            ({"X-Region": ""}, {}),
-            ({}, {"X-Region": ""}),
-        ]
-        for headers_a, headers_b in tests:
-            with self.subTest(headers=(headers_a, headers_b)):
-                request_a = self.factory.get(self.path, headers=headers_a)
-                request_b = self.factory.get(self.path, headers=headers_b)
-                response = HttpResponse()
-                response.headers["Vary"] = "X-Region, X-Tenant"
-                learn_cache_key(request_a, response)
-                # Potentially colliding values result in different cache keys.
-                key_a = get_cache_key(request_a)
-                key_b = get_cache_key(request_b)
-                self.assertIsNotNone(key_a)
-                self.assertIsNotNone(key_b)
-                self.assertNotEqual(key_a, key_b)
 
     def test_patch_cache_control(self):
         tests = (
@@ -2566,50 +2137,16 @@ class CacheUtils(SimpleTestCase):
             ),
         )
 
+        cc_delim_re = re.compile(r"\s*,\s*")
+
         for initial_cc, newheaders, expected_cc in tests:
             with self.subTest(initial_cc=initial_cc, newheaders=newheaders):
                 response = HttpResponse()
                 if initial_cc is not None:
                     response.headers["Cache-Control"] = initial_cc
                 patch_cache_control(response, **newheaders)
-                parts = {cc for cc in response.headers["Cache-Control"].split(", ")}
+                parts = set(cc_delim_re.split(response.headers["Cache-Control"]))
                 self.assertEqual(parts, expected_cc)
-
-    def test_patch_cache_control_whitespace_around_equals(self):
-        # Whitespace around "=" must not be retained in the directive name;
-        # otherwise no_cache=True fails to collapse the qualified field-list
-        # form (i.e. dictitem() lacks a strip()).
-        for initial_cc in ('no-cache ="Set-Cookie"', 'no-cache = "Set-Cookie"'):
-            with self.subTest(initial_cc=initial_cc):
-                response = HttpResponse(headers={"Cache-Control": initial_cc})
-                patch_cache_control(response, no_cache=True)
-                parts = {cc for cc in response.headers["Cache-Control"].split(", ")}
-                self.assertEqual(parts, {"no-cache"})
-
-    def test_has_vary_header(self):
-        tests = [
-            ("*", "*", True),
-            ("Cookie, *", "*", True),
-            ("Cookie,*", "*", True),
-            ("Cookie , *", "*", True),
-            # Surronding whitespace on values must be stripped independently of
-            # the comma delimiter.
-            ("* ", "*", True),
-            (" *", "*", True),
-            ("Cookie, * ", "*", True),
-            (" Cookie", "Cookie", True),
-            ("Cookie", "*", False),
-            ("*", "Cookie", False),
-            ("cookie", "Cookie", True),
-            ("Cookie", "cookie", True),
-        ]
-
-        for header_value, header_query, has_match in tests:
-            with self.subTest(header_value=header_value, header_query=header_query):
-                response = HttpResponse()
-                response.headers["Vary"] = header_value
-
-                self.assertIs(has_vary_header(response, header_query), has_match)
 
 
 @override_settings(
@@ -2724,7 +2261,7 @@ class CacheI18nTest(SimpleTestCase):
         request = self.factory.get(self.path)
         request.META["HTTP_ACCEPT_ENCODING"] = "gzip;q=1.0, identity; q=0.5, *;q=0"
         response = HttpResponse()
-        response.headers["Vary"] = "cookie, accept-encoding"
+        response.headers["Vary"] = "accept-encoding"
         key = learn_cache_key(request, response)
         self.assertIn(
             lang,
@@ -2908,24 +2445,6 @@ def hello_world_view(request, value):
     return HttpResponse("Hello World %s" % value)
 
 
-def hello_world_view_patch_vary_headers_asterisk(request, value):
-    response = HttpResponse("Hello World %s" % value)
-    patch_vary_headers(response, ("*",))
-    return response
-
-
-def hello_world_view_patch_vary_headers_asterisk_space(request, value):
-    response = HttpResponse("Hello World %s" % value)
-    patch_vary_headers(response, (" * ",))
-    return response
-
-
-def hello_world_view_vary_headers_includes_asterisk(request, value):
-    response = HttpResponse("Hello World %s" % value)
-    response["Vary"] = "Cookie, * , Pony"
-    return response
-
-
 def csrf_view(request):
     return HttpResponse(csrf(request)["csrf_token"])
 
@@ -2950,9 +2469,12 @@ class CacheMiddlewareTest(SimpleTestCase):
 
     def setUp(self):
         self.default_cache = caches["default"]
-        self.addCleanup(self.default_cache.clear)
         self.other_cache = caches["other"]
-        self.addCleanup(self.other_cache.clear)
+
+    def tearDown(self):
+        self.default_cache.clear()
+        self.other_cache.clear()
+        super().tearDown()
 
     def test_constructor(self):
         """
@@ -3063,8 +2585,7 @@ class CacheMiddlewareTest(SimpleTestCase):
         response = default_view(request, "2")
         self.assertEqual(response.content, b"Hello World 1")
 
-        # Requesting the same view with the explicit cache should yield the
-        # same result
+        # Requesting the same view with the explicit cache should yield the same result
         response = explicit_default_view(request, "3")
         self.assertEqual(response.content, b"Hello World 1")
 
@@ -3120,7 +2641,6 @@ class CacheMiddlewareTest(SimpleTestCase):
         response = other_with_prefix_view(request, "16")
         self.assertEqual(response.content, b"Hello World 16")
 
-    @retry()
     def test_cache_page_timeout(self):
         # Page timeout takes precedence over the "max-age" section of the
         # "Cache-Control".
@@ -3144,163 +2664,31 @@ class CacheMiddlewareTest(SimpleTestCase):
                 )
             cache.clear()
 
-    def test_cache_control_not_cached(self):
-        """
-        Responses with 'Cache-Control: private/no-cache/no-store' are
-        not cached.
-        """
-        for cc in ("private", "no-cache", "no-store", "PRIVATE", "NO-store"):
-            with self.subTest(cache_control=cc):
-                # Cannot use @cache_control() as it lowercases directives.
-                @cache_page(3)
-                def view(request, value):
-                    return HttpResponse(
-                        f"Hello World {value}", headers={"Cache-Control": cc}
-                    )
-
-                request = self.factory.get("/view/")
-                response = view(request, "1")
-                self.assertEqual(response.content, b"Hello World 1")
-                response = view(request, "2")
-                self.assertEqual(response.content, b"Hello World 2")
-
-    def test_cache_control_not_cached_superstring(self):
-        """
-        "myprivate", a hypothetical extension directive, is not confused for
-        "private".
-        """
-
-        @cache_page(3)
-        @cache_control(myprivate=True)
-        def view(request, value):
-            return HttpResponse(f"Hello World {value}")
-
-        request = self.factory.get("/view/")
-        response = view(request, "1")
-        self.assertEqual(response.content, b"Hello World 1")
-        response = view(request, "2")
-        self.assertEqual(response.content, b"Hello World 1")
-
-    def test_qualified_cache_control_value_not_cached(self):
-        for cc in (
-            'private="Set-Cookie"',
-            'no-cache="Set-Cookie"',
-            'no-store="Set-Cookie"',
-            # Malformed whitespace around "=" still fails safe.
-            'private ="Set-Cookie"',
-            'no-cache = "Set-Cookie"',
-        ):
-            with self.subTest(cache_control=cc):
-
-                @cache_page(3)
-                def view(request, value):
-                    return HttpResponse(
-                        f"Hello World {value}", headers={"Cache-Control": cc}
-                    )
-
-                request = self.factory.get("/view/")
-                response = view(request, "1")
-                self.assertEqual(response.content, b"Hello World 1")
-                response = view(request, "2")
-                self.assertEqual(response.content, b"Hello World 2")
-
-    def test_authorization_header_exception_qualified_public_directive(self):
-        @cache_page(3)
-        def view(request, value):
-            return HttpResponse(
-                f"Hello World {value}", headers={"Cache-Control": 'public="abc"'}
-            )
-
-        request = self.factory.get("/view/", headers={"Authorization": "token"})
-        response = view(request, "1")
-        self.assertIs(has_vary_header(response, "Authorization"), False)
-
-    def test_vary_asterisk_not_cached(self):
-        views_with_cache = (
-            cache_page(3)(hello_world_view_patch_vary_headers_asterisk),
-            cache_page(3)(hello_world_view_patch_vary_headers_asterisk_space),
-            cache_page(3)(hello_world_view_vary_headers_includes_asterisk),
+    def test_cached_control_private_not_cached(self):
+        """Responses with 'Cache-Control: private' are not cached."""
+        view_with_private_cache = cache_page(3)(
+            cache_control(private=True)(hello_world_view)
         )
-        for view in views_with_cache:
-            with self.subTest(view=view):
-                request = self.factory.get("/view/")
-                response = view(request, "1")
-                self.assertEqual(response.content, b"Hello World 1")
-                response = view(request, "2")
-                self.assertEqual(response.content, b"Hello World 2")
-
-    def test_vary_on_authorization_for_authorization_header(self):
-        view_with_cache = cache_page(3)(hello_world_view)
-        request = self.factory.get("/view/", headers={"Authorization": "token"})
-        response = view_with_cache(request, "1")
-        self.assertIs(has_vary_header(response, "Authorization"), True)
-
-    def test_no_vary_on_authorization_for_empty_authorization_header(self):
-        view_with_cache = cache_page(3)(hello_world_view)
-        request = self.factory.get("/view/", headers={"Authorization": ""})
-        response = view_with_cache(request, "1")
-        self.assertIs(has_vary_header(response, "Authorization"), False)
-
-    def test_authorization_header_exceptions(self):
-        """
-        Responses to requests with an ``Authorization`` header are not made to
-        vary on ``Authorization`` when ``Cache-Control: public`` is present.
-        ``s-maxage`` and ``must-revalidate`` are also exceptions per RFC 9111,
-        Section 3.5, but Django does not implement them.
-        """
-        view_with_cache = cache_page(3)(cache_control(public=True)(hello_world_view))
-        request = self.factory.get("/view/", headers={"Authorization": "token"})
-        response = view_with_cache(request, "1")
-        self.assertIs(has_vary_header(response, "Authorization"), False)
-
-    def test_authorization_header_exception_superstring(self):
-        """
-        "nopublic", a hypothetical extension directive, is not confused for
-        "public".
-        """
-        view_with_cache = cache_page(3)(cache_control(no_public=True)(hello_world_view))
-        request = self.factory.get("/view/", headers={"Authorization": "token"})
-        response = view_with_cache(request, "1")
-        self.assertIs(has_vary_header(response, "Authorization"), True)
+        request = self.factory.get("/view/")
+        response = view_with_private_cache(request, "1")
+        self.assertEqual(response.content, b"Hello World 1")
+        response = view_with_private_cache(request, "2")
+        self.assertEqual(response.content, b"Hello World 2")
 
     def test_sensitive_cookie_not_cached(self):
         """
-        Responses that set a new cookie not present in the request are not
-        cached, regardless of whether the request already had other cookies.
+        Django must prevent caching of responses that set a user-specific (and
+        maybe security sensitive) cookie in response to a cookie-less request.
         """
-        for headers in ({}, {"HTTP_COOKIE": "unrelated=value"}):
-            with self.subTest(headers=headers):
-                request = self.factory.get("/view/", **headers)
-                csrf_middleware = CsrfViewMiddleware(csrf_view)
-                csrf_middleware.process_view(request, csrf_view, (), {})
-                cache_middleware = CacheMiddleware(csrf_middleware)
-
-                self.assertIsNone(cache_middleware.process_request(request))
-                cache_middleware(request)
-
-                # Inserting a CSRF cookie prevented caching.
-                self.assertIsNone(cache_middleware.process_request(request))
-
-    def test_refreshed_cookie_not_cached(self):
-        """
-        A response that updates the value of a cookie already present in the
-        request is not cached. Caching it would allow a stale cookie value to
-        be served to a different client via a Vary: Cookie cache hit.
-        """
-
-        def refreshing_cookie_view(request):
-            response = HttpResponse("content")
-            response.set_cookie("session", "new_value")
-            patch_vary_headers(response, ("Cookie",))
-            return response
-
-        request = self.factory.get("/view/", HTTP_COOKIE="session=old_value")
-        cache_middleware = CacheMiddleware(refreshing_cookie_view)
+        request = self.factory.get("/view/")
+        csrf_middleware = CsrfViewMiddleware(csrf_view)
+        csrf_middleware.process_view(request, csrf_view, (), {})
+        cache_middleware = CacheMiddleware(csrf_middleware)
 
         self.assertIsNone(cache_middleware.process_request(request))
         cache_middleware(request)
 
-        # The response refreshed an existing cookie so it must not be cached.
+        # Inserting a CSRF cookie in a cookie-less request prevented caching.
         self.assertIsNone(cache_middleware.process_request(request))
 
     def test_304_response_has_http_caching_headers_but_not_cached(self):
@@ -3330,37 +2718,6 @@ class CacheMiddlewareTest(SimpleTestCase):
             thread.join()
 
         self.assertIsNot(thread_caches[0], thread_caches[1])
-
-    def test_cache_control_max_age(self):
-        view = cache_page(2)(hello_world_view)
-        request = self.factory.get("/view/")
-
-        # First request. Freshly created response gets returned with no Age
-        # header.
-        with mock.patch.object(
-            time, "time", return_value=1468749600
-        ):  # Sun, 17 Jul 2016 10:00:00 GMT
-            response = view(request, 1)
-            response.close()
-            self.assertIn("Expires", response)
-            self.assertEqual(response["Expires"], "Sun, 17 Jul 2016 10:00:02 GMT")
-            self.assertIn("Cache-Control", response)
-            self.assertEqual(response["Cache-Control"], "max-age=2")
-            self.assertNotIn("Age", response)
-
-        # Second request one second later. Response from the cache gets
-        # returned with an Age header set to 1 (second).
-        with mock.patch.object(
-            time, "time", return_value=1468749601
-        ):  # Sun, 17 Jul 2016 10:00:01 GMT
-            response = view(request, 1)
-            response.close()
-            self.assertIn("Expires", response)
-            self.assertEqual(response["Expires"], "Sun, 17 Jul 2016 10:00:02 GMT")
-            self.assertIn("Cache-Control", response)
-            self.assertEqual(response["Cache-Control"], "max-age=2")
-            self.assertIn("Age", response)
-            self.assertEqual(response["Age"], "1")
 
 
 @override_settings(
@@ -3475,32 +2832,27 @@ class TestMakeTemplateFragmentKey(SimpleTestCase):
 
     def test_with_one_vary_on(self):
         key = make_template_fragment_key("foo", ["abc"])
-        self.assertEqual(key, "template.cache.foo.a6360ec2c58ecc4b23fd5bd00216fccd")
+        self.assertEqual(key, "template.cache.foo.493e283d571a73056196f1a68efd0f66")
 
     def test_with_many_vary_on(self):
         key = make_template_fragment_key("bar", ["abc", "def"])
-        self.assertEqual(key, "template.cache.bar.250310c146db454966b64f5fc265a540")
+        self.assertEqual(key, "template.cache.bar.17c1a507a0cb58384f4c639067a93520")
 
     def test_proper_escaping(self):
         key = make_template_fragment_key("spam", ["abc:def%"])
-        self.assertEqual(key, "template.cache.spam.bf6c24ef2576004284e0522c15314d8c")
+        self.assertEqual(key, "template.cache.spam.06c8ae8e8c430b69fb0a6443504153dc")
 
     def test_with_ints_vary_on(self):
         key = make_template_fragment_key("foo", [1, 2, 3, 4, 5])
-        self.assertEqual(key, "template.cache.foo.087c006c1b99e0d147f624b4921f8a13")
+        self.assertEqual(key, "template.cache.foo.7ae8fd2e0d25d651c683bdeebdb29461")
 
     def test_with_unicode_vary_on(self):
         key = make_template_fragment_key("foo", ["42º", "😀"])
-        self.assertEqual(key, "template.cache.foo.ab66482052ab2084b9d25bdd04bc9b10")
+        self.assertEqual(key, "template.cache.foo.7ced1c94e543668590ba39b3c08b0237")
 
     def test_long_vary_on(self):
         key = make_template_fragment_key("foo", ["x" * 10000])
-        self.assertEqual(key, "template.cache.foo.abff8a6702abde497feae7f61de2ef1e")
-
-    def test_collision_vary_on(self):
-        key1 = make_template_fragment_key("foo", ["a:b", "c"])
-        key2 = make_template_fragment_key("foo", ["a", "b:c"])
-        self.assertNotEqual(key1, key2)
+        self.assertEqual(key, "template.cache.foo.3670b349b5124aa56bdb50678b02b23a")
 
 
 class CacheHandlerTest(SimpleTestCase):

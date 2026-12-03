@@ -1,1 +1,1 @@
-oracledb >= 4.0.2
+cx_oracle >= 7.0

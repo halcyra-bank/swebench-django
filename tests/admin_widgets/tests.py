@@ -1,18 +1,19 @@
 import gettext
 import os
 import re
-import zoneinfo
 from datetime import datetime, timedelta
 from importlib import import_module
-from pathlib import Path
-from unittest import skipUnless
 
-from playwright_tests import AdminPlaywrightTestCase, screenshot_cases
+try:
+    import zoneinfo
+except ImportError:
+    from backports import zoneinfo
 
 from django import forms
 from django.conf import settings
 from django.contrib import admin
 from django.contrib.admin import widgets
+from django.contrib.admin.tests import AdminSeleniumTestCase
 from django.contrib.auth.models import User
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -25,7 +26,6 @@ from django.db.models import (
     UUIDField,
 )
 from django.test import SimpleTestCase, TestCase, override_settings
-from django.test.utils import requires_tz_support
 from django.urls import reverse
 from django.utils import translation
 
@@ -38,7 +38,6 @@ from .models import (
     Company,
     Event,
     Honeycomb,
-    Image,
     Individual,
     Inventory,
     Member,
@@ -74,7 +73,6 @@ class AdminFormfieldForDBFieldTests(SimpleTestCase):
         Helper to call formfield_for_dbfield for a given model and field name
         and verify that the returned formfield is appropriate.
         """
-
         # Override any settings on the model admin
         class MyModelAdmin(admin.ModelAdmin):
             pass
@@ -275,33 +273,12 @@ class AdminFormfieldForDBFieldTests(SimpleTestCase):
             "Hold down “Control”, or “Command” on a Mac, to select more than one.",
         )
 
-    def test_m2m_widgets_no_allow_multiple_selected(self):
-        class NoAllowMultipleSelectedWidget(forms.SelectMultiple):
-            allow_multiple_selected = False
-
-        class AdvisorAdmin(admin.ModelAdmin):
-            filter_vertical = ["companies"]
-            formfield_overrides = {
-                ManyToManyField: {"widget": NoAllowMultipleSelectedWidget},
-            }
-
-        self.assertFormfield(
-            Advisor,
-            "companies",
-            widgets.FilteredSelectMultiple,
-            filter_vertical=["companies"],
-        )
-        ma = AdvisorAdmin(Advisor, admin.site)
-        f = ma.formfield_for_dbfield(Advisor._meta.get_field("companies"), request=None)
-        self.assertEqual(f.help_text, "")
-
 
 @override_settings(ROOT_URLCONF="admin_widgets.urls")
 class AdminFormfieldForDBFieldWithRequestTests(TestDataMixin, TestCase):
     def test_filter_choices_by_request_user(self):
         """
-        Ensure the user can only see their own cars in the foreign key
-        dropdown.
+        Ensure the user can only see their own cars in the foreign key dropdown.
         """
         self.client.force_login(self.superuser)
         response = self.client.get(reverse("admin:admin_widgets_cartire_add"))
@@ -340,6 +317,7 @@ class AdminForeignKeyRawIdWidget(TestDataMixin, TestCase):
         )
 
     def test_invalid_target_id(self):
+
         for test_str in ("Iñtërnâtiônàlizætiøn", "1234'", -1234):
             # This should result in an error message, not a server exception.
             response = self.client.post(
@@ -398,19 +376,15 @@ class AdminDateWidgetTest(SimpleTestCase):
         w = widgets.AdminDateWidget()
         self.assertHTMLEqual(
             w.render("test", datetime(2007, 12, 1, 9, 30)),
-            '<p class="date">'
-            '<input aria-describedby="id_test_timezone_warning_helptext" '
-            'value="2007-12-01" type="text" class="vDateField" name="test" '
-            'size="10"></p>',
+            '<input value="2007-12-01" type="text" class="vDateField" name="test" '
+            'size="10">',
         )
         # pass attrs to widget
         w = widgets.AdminDateWidget(attrs={"size": 20, "class": "myDateField"})
         self.assertHTMLEqual(
             w.render("test", datetime(2007, 12, 1, 9, 30)),
-            '<p class="date">'
-            '<input aria-describedby="id_test_timezone_warning_helptext" '
-            'value="2007-12-01" type="text" class="myDateField" name="test" '
-            'size="20"></p>',
+            '<input value="2007-12-01" type="text" class="myDateField" name="test" '
+            'size="20">',
         )
 
 
@@ -419,19 +393,15 @@ class AdminTimeWidgetTest(SimpleTestCase):
         w = widgets.AdminTimeWidget()
         self.assertHTMLEqual(
             w.render("test", datetime(2007, 12, 1, 9, 30)),
-            '<p class="time">'
-            '<input aria-describedby="id_test_timezone_warning_helptext" '
-            'value="09:30:00" type="text" class="vTimeField" name="test" '
-            'size="8"></p>',
+            '<input value="09:30:00" type="text" class="vTimeField" name="test" '
+            'size="8">',
         )
         # pass attrs to widget
         w = widgets.AdminTimeWidget(attrs={"size": 20, "class": "myTimeField"})
         self.assertHTMLEqual(
             w.render("test", datetime(2007, 12, 1, 9, 30)),
-            '<p class="time">'
-            '<input aria-describedby="id_test_timezone_warning_helptext" '
-            'value="09:30:00" type="text" class="myTimeField" name="test" '
-            'size="20"></p>',
+            '<input value="09:30:00" type="text" class="myTimeField" name="test" '
+            'size="20">',
         )
 
 
@@ -439,16 +409,12 @@ class AdminSplitDateTimeWidgetTest(SimpleTestCase):
     def test_render(self):
         w = widgets.AdminSplitDateTime()
         self.assertHTMLEqual(
-            w.render("test", datetime(2007, 12, 1, 9, 30), attrs={"id": "id_test"}),
+            w.render("test", datetime(2007, 12, 1, 9, 30)),
             '<p class="datetime">'
-            '<label for="id_test_0">Date:</label> '
-            '<input aria-describedby="id_test_timezone_warning_helptext" '
-            'value="2007-12-01" type="text" class="vDateField" '
-            'name="test_0" size="10" id="id_test_0"><br>'
-            '<label for="id_test_1">Time:</label> '
-            '<input aria-describedby="id_test_timezone_warning_helptext" '
-            'value="09:30:00" type="text" class="vTimeField" '
-            'name="test_1" size="8" id="id_test_1"></p>',
+            'Date: <input value="2007-12-01" type="text" class="vDateField" '
+            'name="test_0" size="10"><br>'
+            'Time: <input value="09:30:00" type="text" class="vTimeField" '
+            'name="test_1" size="8"></p>',
         )
 
     def test_localization(self):
@@ -457,28 +423,19 @@ class AdminSplitDateTimeWidgetTest(SimpleTestCase):
         with translation.override("de-at"):
             w.is_localized = True
             self.assertHTMLEqual(
-                w.render("test", datetime(2007, 12, 1, 9, 30), attrs={"id": "id_test"}),
+                w.render("test", datetime(2007, 12, 1, 9, 30)),
                 '<p class="datetime">'
-                '<label for="id_test_0">Datum:</label> '
-                '<input aria-describedby="id_test_timezone_warning_helptext" '
-                'value="01.12.2007" type="text" '
-                'class="vDateField" name="test_0" size="10" id="id_test_0"><br>'
-                '<label for="id_test_1">Zeit:</label> '
-                '<input aria-describedby="id_test_timezone_warning_helptext" '
-                'value="09:30:00" type="text" class="vTimeField" '
-                'name="test_1" size="8" id="id_test_1"></p>',
+                'Datum: <input value="01.12.2007" type="text" '
+                'class="vDateField" name="test_0"size="10"><br>'
+                'Zeit: <input value="09:30:00" type="text" class="vTimeField" '
+                'name="test_1" size="8"></p>',
             )
 
 
 class AdminURLWidgetTest(SimpleTestCase):
     def test_get_context_validates_url(self):
         w = widgets.AdminURLFieldWidget()
-        for invalid in [
-            "",
-            "/not/a/full/url/",
-            'javascript:alert("Danger XSS!")',
-            "http://" + "한.글." * 1_000_000 + "com",
-        ]:
+        for invalid in ["", "/not/a/full/url/", 'javascript:alert("Danger XSS!")']:
             with self.subTest(url=invalid):
                 self.assertFalse(w.get_context("name", invalid, {})["url_valid"])
         self.assertTrue(w.get_context("name", "http://example.com", {})["url_valid"])
@@ -500,13 +457,11 @@ class AdminURLWidgetTest(SimpleTestCase):
         w = widgets.AdminURLFieldWidget()
         self.assertHTMLEqual(
             w.render("test", "http://example-äüö.com"),
-            '<p class="url">Currently: <a href="http://example-%C3%A4%C3%BC%C3%B6.com">'
+            '<p class="url">Currently: <a href="http://xn--example--7za4pnc.com">'
             "http://example-äüö.com</a><br>"
             'Change:<input class="vURLField" name="test" type="url" '
             'value="http://example-äüö.com"></p>',
         )
-        # Does not use obsolete IDNA-2003 encoding (#36013).
-        self.assertNotIn("fass.example.com", w.render("test", "http://faß.example.com"))
 
     def test_render_quoting(self):
         """
@@ -533,8 +488,7 @@ class AdminURLWidgetTest(SimpleTestCase):
         output = w.render("test", "http://example-äüö.com/<sometag>some-text</sometag>")
         self.assertEqual(
             HREF_RE.search(output)[1],
-            "http://example-%C3%A4%C3%BC%C3%B6.com/"
-            "%3Csometag%3Esome-text%3C/sometag%3E",
+            "http://xn--example--7za4pnc.com/%3Csometag%3Esome-text%3C/sometag%3E",
         )
         self.assertEqual(
             TEXT_RE.search(output)[1],
@@ -609,19 +563,6 @@ class AdminFileWidgetTests(TestDataMixin, TestCase):
             '<input type="file" name="test">',
         )
 
-    def test_render_with_attrs_id(self):
-        storage_url = default_storage.url("")
-        w = widgets.AdminFileWidget()
-        self.assertHTMLEqual(
-            w.render("test", self.album.cover_art, attrs={"id": "test_id"}),
-            f'<p class="file-upload">Currently: <a href="{storage_url}albums/'
-            r'hybrid_theory.jpg">albums\hybrid_theory.jpg</a> '
-            '<span class="clearable-file-input">'
-            '<input type="checkbox" name="test-clear" id="test-clear_id"> '
-            '<label for="test-clear_id">Clear</label></span><br>'
-            'Change: <input type="file" name="test" id="test_id"></p>',
-        )
-
     def test_render_required(self):
         widget = widgets.AdminFileWidget()
         widget.is_required = True
@@ -650,20 +591,6 @@ class AdminFileWidgetTests(TestDataMixin, TestCase):
             },
         )
 
-    def test_render_checked(self):
-        storage_url = default_storage.url("")
-        widget = widgets.AdminFileWidget()
-        widget.checked = True
-        self.assertHTMLEqual(
-            widget.render("test", self.album.cover_art),
-            f'<p class="file-upload">Currently: <a href="{storage_url}albums/'
-            r'hybrid_theory.jpg">albums\hybrid_theory.jpg</a> '
-            '<span class="clearable-file-input">'
-            '<input type="checkbox" name="test-clear" id="test-clear_id" checked>'
-            '<label for="test-clear_id">Clear</label></span><br>'
-            'Change: <input type="file" name="test" checked></p>',
-        )
-
     def test_readonly_fields(self):
         """
         File widgets should render as a link when they're marked "read only."
@@ -687,7 +614,7 @@ class AdminFileWidgetTests(TestDataMixin, TestCase):
         response = self.client.get(reverse("admin:admin_widgets_album_add"))
         self.assertContains(
             response,
-            '<div class="readonly">-</div>',
+            '<div class="readonly"></div>',
             html=True,
         )
 
@@ -703,21 +630,21 @@ class ForeignKeyRawIdWidgetTest(TestCase):
         w = widgets.ForeignKeyRawIdWidget(rel_uuid, widget_admin_site)
         self.assertHTMLEqual(
             w.render("test", band.uuid, attrs={}),
-            '<div><input type="text" name="test" value="%(banduuid)s" '
+            '<input type="text" name="test" value="%(banduuid)s" '
             'class="vForeignKeyRawIdAdminField vUUIDField">'
             '<a href="/admin_widgets/band/?_to_field=uuid" class="related-lookup" '
             'id="lookup_id_test" title="Lookup"></a>&nbsp;<strong>'
             '<a href="/admin_widgets/band/%(bandpk)s/change/">Linkin Park</a>'
-            "</strong></div>" % {"banduuid": band.uuid, "bandpk": band.pk},
+            "</strong>" % {"banduuid": band.uuid, "bandpk": band.pk},
         )
 
         rel_id = ReleaseEvent._meta.get_field("album").remote_field
         w = widgets.ForeignKeyRawIdWidget(rel_id, widget_admin_site)
         self.assertHTMLEqual(
             w.render("test", None, attrs={}),
-            '<div><input type="text" name="test" class="vForeignKeyRawIdAdminField">'
+            '<input type="text" name="test" class="vForeignKeyRawIdAdminField">'
             '<a href="/admin_widgets/album/?_to_field=id" class="related-lookup" '
-            'id="lookup_id_test" title="Lookup"></a></div>',
+            'id="lookup_id_test" title="Lookup"></a>',
         )
 
     def test_relations_to_non_primary_key(self):
@@ -730,12 +657,12 @@ class ForeignKeyRawIdWidgetTest(TestCase):
         w = widgets.ForeignKeyRawIdWidget(rel, widget_admin_site)
         self.assertHTMLEqual(
             w.render("test", core.parent_id, attrs={}),
-            '<div><input type="text" name="test" value="86" '
+            '<input type="text" name="test" value="86" '
             'class="vForeignKeyRawIdAdminField">'
             '<a href="/admin_widgets/inventory/?_to_field=barcode" '
             'class="related-lookup" id="lookup_id_test" title="Lookup"></a>'
             '&nbsp;<strong><a href="/admin_widgets/inventory/%(pk)s/change/">'
-            "Apple</a></strong></div>" % {"pk": apple.pk},
+            "Apple</a></strong>" % {"pk": apple.pk},
         )
 
     def test_fk_related_model_not_in_admin(self):
@@ -779,12 +706,12 @@ class ForeignKeyRawIdWidgetTest(TestCase):
         )
         self.assertHTMLEqual(
             w.render("test", child_of_hidden.parent_id, attrs={}),
-            '<div><input type="text" name="test" value="93" '
+            '<input type="text" name="test" value="93" '
             '   class="vForeignKeyRawIdAdminField">'
             '<a href="/admin_widgets/inventory/?_to_field=barcode" '
             'class="related-lookup" id="lookup_id_test" title="Lookup"></a>'
             '&nbsp;<strong><a href="/admin_widgets/inventory/%(pk)s/change/">'
-            "Hidden</a></strong></div>" % {"pk": hidden.pk},
+            "Hidden</a></strong>" % {"pk": hidden.pk},
         )
 
     def test_render_unsafe_limit_choices_to(self):
@@ -792,10 +719,10 @@ class ForeignKeyRawIdWidgetTest(TestCase):
         w = widgets.ForeignKeyRawIdWidget(rel, widget_admin_site)
         self.assertHTMLEqual(
             w.render("test", None),
-            '<div><input type="text" name="test" class="vForeignKeyRawIdAdminField">'
+            '<input type="text" name="test" class="vForeignKeyRawIdAdminField">\n'
             '<a href="/admin_widgets/band/?name=%22%26%3E%3Cescapeme&amp;'
             '_to_field=artist_ptr" class="related-lookup" id="lookup_id_test" '
-            'title="Lookup"></a></div>',
+            'title="Lookup"></a>',
         )
 
     def test_render_fk_as_pk_model(self):
@@ -803,9 +730,9 @@ class ForeignKeyRawIdWidgetTest(TestCase):
         w = widgets.ForeignKeyRawIdWidget(rel, widget_admin_site)
         self.assertHTMLEqual(
             w.render("test", None),
-            '<div><input type="text" name="test" class="vForeignKeyRawIdAdminField">'
+            '<input type="text" name="test" class="vForeignKeyRawIdAdminField">\n'
             '<a href="/admin_widgets/releaseevent/?_to_field=album" '
-            'class="related-lookup" id="lookup_id_test" title="Lookup"></a></div>',
+            'class="related-lookup" id="lookup_id_test" title="Lookup"></a>',
         )
 
 
@@ -823,10 +750,10 @@ class ManyToManyRawIdWidgetTest(TestCase):
         self.assertHTMLEqual(
             w.render("test", [m1.pk, m2.pk], attrs={}),
             (
-                '<div><input type="text" name="test" value="%(m1pk)s,%(m2pk)s" '
+                '<input type="text" name="test" value="%(m1pk)s,%(m2pk)s" '
                 '   class="vManyToManyRawIdAdminField">'
                 '<a href="/admin_widgets/member/" class="related-lookup" '
-                '   id="lookup_id_test" title="Lookup"></a></div>'
+                '   id="lookup_id_test" title="Lookup"></a>'
             )
             % {"m1pk": m1.pk, "m2pk": m2.pk},
         )
@@ -834,10 +761,10 @@ class ManyToManyRawIdWidgetTest(TestCase):
         self.assertHTMLEqual(
             w.render("test", [m1.pk]),
             (
-                '<div><input type="text" name="test" value="%(m1pk)s" '
+                '<input type="text" name="test" value="%(m1pk)s" '
                 '   class="vManyToManyRawIdAdminField">'
                 '<a href="/admin_widgets/member/" class="related-lookup" '
-                '   id="lookup_id_test" title="Lookup"></a></div>'
+                '   id="lookup_id_test" title="Lookup"></a>'
             )
             % {"m1pk": m1.pk},
         )
@@ -956,47 +883,11 @@ class RelatedFieldWidgetWrapperTests(SimpleTestCase):
         # Related item links are present.
         self.assertIn("<a ", output)
 
-    def test_data_model_ref_when_model_name_is_camel_case(self):
-        rel = VideoStream._meta.get_field("release_event").remote_field
-        widget = forms.Select()
-        wrapper = widgets.RelatedFieldWidgetWrapper(widget, rel, widget_admin_site)
-        self.assertIs(wrapper.is_hidden, False)
-        context = wrapper.get_context("release_event", None, {})
-        self.assertEqual(context["model"], "release event")
-        self.assertEqual(context["model_name"], "releaseevent")
-        output = wrapper.render("stream", "value")
-        expected = """
-        <div class="related-widget-wrapper" data-model-ref="releaseevent">
-          <select name="stream" data-context="available-source">
-          </select>
-          <a class="related-widget-wrapper-link add-related" id="add_id_stream"
-             data-popup="yes" title="Add another release event"
-             href="/admin_widgets/releaseevent/add/?_to_field=album&amp;_popup=1&_source_model=admin_widgets.videostream">
-            <img src="/static/admin/img/icon-addlink.svg" alt="" width="24" height="24">
-          </a>
-        </div>
-        """
-        self.assertHTMLEqual(output, expected)
-
-    def test_non_select_widget_cant_change_delete_related(self):
-        main_band = Event._meta.get_field("main_band")
-        widget = widgets.AdminRadioSelect()
-        wrapper = widgets.RelatedFieldWidgetWrapper(
-            widget,
-            main_band,
-            widget_admin_site,
-            can_add_related=True,
-            can_change_related=True,
-            can_delete_related=True,
-        )
-        self.assertTrue(wrapper.can_add_related)
-        self.assertFalse(wrapper.can_change_related)
-        self.assertFalse(wrapper.can_delete_related)
-
 
 @override_settings(ROOT_URLCONF="admin_widgets.urls")
-class AdminWidgetPlaywrightTestCase(AdminPlaywrightTestCase):
-    available_apps = ["admin_widgets"] + AdminPlaywrightTestCase.available_apps
+class AdminWidgetSeleniumTestCase(AdminSeleniumTestCase):
+
+    available_apps = ["admin_widgets"] + AdminSeleniumTestCase.available_apps
 
     def setUp(self):
         self.u1 = User.objects.create_superuser(
@@ -1004,130 +895,169 @@ class AdminWidgetPlaywrightTestCase(AdminPlaywrightTestCase):
         )
 
 
-class DateTimePickerPlaywrightTests(AdminWidgetPlaywrightTestCase):
+class DateTimePickerSeleniumTests(AdminWidgetSeleniumTestCase):
     def test_show_hide_date_time_picker_widgets(self):
         """
         Pressing the ESC key or clicking on a widget value closes the date and
         time picker widgets.
         """
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.common.keys import Keys
+
         self.admin_login(username="super", password="secret", login_url="/")
         # Open a page that has a date and time picker widgets
-        self.page.goto(self.live_server_url + reverse("admin:admin_widgets_member_add"))
+        self.selenium.get(
+            self.live_server_url + reverse("admin:admin_widgets_member_add")
+        )
 
         # First, with the date picker widget ---------------------------------
-        cal_icon = self.page.locator("#calendarlink0")
-        calendarbox = self.page.locator("#calendarbox0")
+        cal_icon = self.selenium.find_element(By.ID, "calendarlink0")
         # The date picker is hidden
-        self.expect(calendarbox).to_be_hidden()
+        self.assertFalse(
+            self.selenium.find_element(By.ID, "calendarbox0").is_displayed()
+        )
         # Click the calendar icon
         cal_icon.click()
         # The date picker is visible
-        self.expect(calendarbox).to_be_visible()
+        self.assertTrue(
+            self.selenium.find_element(By.ID, "calendarbox0").is_displayed()
+        )
         # Press the ESC key
-        self.page.keyboard.press("Escape")
+        self.selenium.find_element(By.TAG_NAME, "body").send_keys([Keys.ESCAPE])
         # The date picker is hidden again
-        self.expect(calendarbox).to_be_hidden()
+        self.assertFalse(
+            self.selenium.find_element(By.ID, "calendarbox0").is_displayed()
+        )
         # Click the calendar icon, then on the 15th of current month
         cal_icon.click()
-        self.page.locator("#calendarbox0").get_by_text("15", exact=True).click()
-        self.expect(calendarbox).to_be_hidden()
-        self.expect(self.page.locator("#id_birthdate_0")).to_have_value(
+        self.selenium.find_element(By.XPATH, "//a[contains(text(), '15')]").click()
+        self.assertFalse(
+            self.selenium.find_element(By.ID, "calendarbox0").is_displayed()
+        )
+        self.assertEqual(
+            self.selenium.find_element(By.ID, "id_birthdate_0").get_attribute("value"),
             datetime.today().strftime("%Y-%m-") + "15",
         )
 
         # Then, with the time picker widget ----------------------------------
-        time_icon = self.page.locator("#clocklink0")
-        clockbox = self.page.locator("#clockbox0")
+        time_icon = self.selenium.find_element(By.ID, "clocklink0")
         # The time picker is hidden
-        self.expect(clockbox).to_be_hidden()
+        self.assertFalse(self.selenium.find_element(By.ID, "clockbox0").is_displayed())
         # Click the time icon
         time_icon.click()
         # The time picker is visible
-        self.expect(clockbox).to_be_visible()
-        self.expect(self.page.locator("ul.timelist li a")).to_have_text(
+        self.assertTrue(self.selenium.find_element(By.ID, "clockbox0").is_displayed())
+        self.assertEqual(
+            [
+                x.text
+                for x in self.selenium.find_elements(
+                    By.XPATH, "//ul[@class='timelist']/li/a"
+                )
+            ],
             ["Now", "Midnight", "6 a.m.", "Noon", "6 p.m."],
         )
         # Press the ESC key
-        self.page.keyboard.press("Escape")
+        self.selenium.find_element(By.TAG_NAME, "body").send_keys([Keys.ESCAPE])
         # The time picker is hidden again
-        self.expect(clockbox).to_be_hidden()
+        self.assertFalse(self.selenium.find_element(By.ID, "clockbox0").is_displayed())
         # Click the time icon, then select the 'Noon' value
         time_icon.click()
-        self.page.locator("#clockbox0").get_by_text("Noon").click()
-        self.expect(clockbox).to_be_hidden()
-        self.expect(self.page.locator("#id_birthdate_1")).to_have_value("12:00:00")
+        self.selenium.find_element(By.XPATH, "//a[contains(text(), 'Noon')]").click()
+        self.assertFalse(self.selenium.find_element(By.ID, "clockbox0").is_displayed())
+        self.assertEqual(
+            self.selenium.find_element(By.ID, "id_birthdate_1").get_attribute("value"),
+            "12:00:00",
+        )
 
     def test_calendar_nonday_class(self):
         """
-        Ensure cells that are not days of the month have the `nonday` CSS
-        class. Refs #4574.
+        Ensure cells that are not days of the month have the `nonday` CSS class.
+        Refs #4574.
         """
+        from selenium.webdriver.common.by import By
+
         self.admin_login(username="super", password="secret", login_url="/")
         # Open a page that has a date and time picker widgets
-        self.page.goto(self.live_server_url + reverse("admin:admin_widgets_member_add"))
+        self.selenium.get(
+            self.live_server_url + reverse("admin:admin_widgets_member_add")
+        )
 
         # fill in the birth date.
-        self.page.locator("#id_birthdate_0").fill("2013-06-01")
+        self.selenium.find_element(By.ID, "id_birthdate_0").send_keys("2013-06-01")
 
         # Click the calendar icon
-        self.page.locator("#calendarlink0").click()
+        self.selenium.find_element(By.ID, "calendarlink0").click()
 
         # get all the tds within the calendar
-        calendar0 = self.page.locator("#calendarin0")
-        tds = calendar0.locator("td").all()
+        calendar0 = self.selenium.find_element(By.ID, "calendarin0")
+        tds = calendar0.find_elements(By.TAG_NAME, "td")
 
         # make sure the first and last 6 cells have class nonday
         for td in tds[:6] + tds[-6:]:
-            self.expect(td).to_have_class("nonday")
+            self.assertEqual(td.get_attribute("class"), "nonday")
 
     def test_calendar_selected_class(self):
         """
         Ensure cell for the day in the input has the `selected` CSS class.
         Refs #4574.
         """
+        from selenium.webdriver.common.by import By
+
         self.admin_login(username="super", password="secret", login_url="/")
         # Open a page that has a date and time picker widgets
-        self.page.goto(self.live_server_url + reverse("admin:admin_widgets_member_add"))
+        self.selenium.get(
+            self.live_server_url + reverse("admin:admin_widgets_member_add")
+        )
 
         # fill in the birth date.
-        self.page.locator("#id_birthdate_0").fill("2013-06-01")
+        self.selenium.find_element(By.ID, "id_birthdate_0").send_keys("2013-06-01")
 
         # Click the calendar icon
-        self.page.locator("#calendarlink0").click()
+        self.selenium.find_element(By.ID, "calendarlink0").click()
 
         # get all the tds within the calendar
-        calendar0 = self.page.locator("#calendarin0")
-        tds = calendar0.locator("td").all()
+        calendar0 = self.selenium.find_element(By.ID, "calendarin0")
+        tds = calendar0.find_elements(By.TAG_NAME, "td")
 
         # verify the selected cell
         selected = tds[6]
-        self.expect(selected).to_have_class("selected")
+        self.assertEqual(selected.get_attribute("class"), "selected")
 
-        self.expect(selected).to_have_text("1")
+        self.assertEqual(selected.text, "1")
 
     def test_calendar_no_selected_class(self):
         """
         Ensure no cells are given the selected class when the field is empty.
         Refs #4574.
         """
+        from selenium.webdriver.common.by import By
+
         self.admin_login(username="super", password="secret", login_url="/")
         # Open a page that has a date and time picker widgets
-        self.page.goto(self.live_server_url + reverse("admin:admin_widgets_member_add"))
+        self.selenium.get(
+            self.live_server_url + reverse("admin:admin_widgets_member_add")
+        )
 
         # Click the calendar icon
-        self.page.locator("#calendarlink0").click()
+        self.selenium.find_element(By.ID, "calendarlink0").click()
 
         # get all the tds within the calendar
-        calendar0 = self.page.locator("#calendarin0")
+        calendar0 = self.selenium.find_element(By.ID, "calendarin0")
+        tds = calendar0.find_elements(By.TAG_NAME, "td")
 
         # verify there are no cells with the selected class
-        self.expect(calendar0.locator("td.selected")).to_have_count(0)
+        selected = [td for td in tds if td.get_attribute("class") == "selected"]
+
+        self.assertEqual(len(selected), 0)
 
     def test_calendar_show_date_from_input(self):
         """
         The calendar shows the date from the input field for every locale
         supported by Django.
         """
+        from selenium.webdriver.common.by import By
+
+        self.selenium.set_window_size(1024, 768)
         self.admin_login(username="super", password="secret", login_url="/")
 
         # Enter test data
@@ -1140,120 +1070,81 @@ class DateTimePickerPlaywrightTests(AdminWidgetPlaywrightTestCase):
         path = os.path.join(
             os.path.dirname(import_module("django.contrib.admin").__file__), "locale"
         )
-        url = reverse("admin:admin_widgets_member_change", args=(member.pk,))
-        with self.small_screen_size():
-            for language_code, language_name in settings.LANGUAGES:
-                try:
-                    catalog = gettext.translation("djangojs", path, [language_code])
-                except OSError:
-                    continue
-                if month_string in catalog._catalog:
-                    month_name = catalog._catalog[month_string]
-                else:
-                    month_name = month_string
+        for language_code, language_name in settings.LANGUAGES:
+            try:
+                catalog = gettext.translation("djangojs", path, [language_code])
+            except OSError:
+                continue
+            if month_string in catalog._catalog:
+                month_name = catalog._catalog[month_string]
+            else:
+                month_name = month_string
 
-                # Get the expected caption.
-                may_translation = month_name
-                expected_caption = "{:s} {:d}".format(may_translation, 1984)
+            # Get the expected caption
+            may_translation = month_name
+            expected_caption = "{:s} {:d}".format(may_translation.upper(), 1984)
 
-                # Every locale.
-                with override_settings(LANGUAGE_CODE=language_code):
-                    # Open a page that has a date picker widget.
-                    self.page.goto(self.live_server_url + url)
-                    # Click on the calendar icon.
-                    self.page.locator("#calendarlink0").click()
-                    # The right month and year are displayed.
-                    caption = self.page.locator("#calendarin0 caption")
-                    self.expect(caption).to_have_text(expected_caption)
-                    self.expect(caption).to_have_css("text-transform", "uppercase")
+            # Test with every locale
+            with override_settings(LANGUAGE_CODE=language_code):
 
-    def test_calendar_press_enter_focus_element(self):
-        self.admin_login(username="super", password="secret", login_url="/")
-        self.page.goto(self.live_server_url + reverse("admin:admin_widgets_member_add"))
-        icon = self.page.locator("#calendarlink0")
-        expected_focus = self.page.locator("div#calendarin0 table td.today a")
-        icon.press("Enter")
-        self.expect(expected_focus).to_be_focused()
-
-    def assertImmediatelyPrecedes(self, first, second):
-        self.assertTrue(
-            first.evaluate(
-                "(first, second) => first.nextElementSibling === second",
-                second.element_handle(),
-            )
-        )
-
-    @override_settings(TIME_ZONE="Asia/Seoul")
-    def test_timezone_warning_message(self):
-        self.admin_login(username="super", password="secret", login_url="/")
-
-        self.page.goto(self.live_server_url + reverse("admin:admin_widgets_member_add"))
-
-        datetime_el = self.page.locator("p.datetime")
-        warnings = self.page.locator("div.field-birthdate div.timezonewarning")
-        self.expect(warnings).to_have_count(1)
-
-        warning = warnings.first
-        self.expect(warning).to_be_visible()
-        # Warning messages are generally located just above the field block.
-        self.assertImmediatelyPrecedes(warning, datetime_el)
-
-        date = datetime_el.locator("input").first
-        date.fill("invalid")
-        self.page.locator("input[name='_save']").click()
-
-        error = self.page.locator("#id_birthdate_error")
-        warning = self.page.locator("div.help.timezonewarning")
-        # warning message appears above the error message.
-        self.assertImmediatelyPrecedes(warning, error)
+                # Open a page that has a date picker widget
+                url = reverse("admin:admin_widgets_member_change", args=(member.pk,))
+                self.selenium.get(self.live_server_url + url)
+                # Click on the calendar icon
+                self.selenium.find_element(By.ID, "calendarlink0").click()
+                # Make sure that the right month and year are displayed
+                self.wait_for_text("#calendarin0 caption", expected_caption)
 
 
-@requires_tz_support
-class DateTimePickerShortcutsPlaywrightTests(AdminWidgetPlaywrightTestCase):
-    @override_settings(TIME_ZONE="Asia/Singapore")
+@override_settings(TIME_ZONE="Asia/Singapore")
+class DateTimePickerShortcutsSeleniumTests(AdminWidgetSeleniumTestCase):
     def test_date_time_picker_shortcuts(self):
         """
         date/time/datetime picker shortcuts work in the current time zone.
         Refs #20663.
 
-        This test case is fairly tricky, it relies on playwright still running
-        the browser in the default time zone "America/Chicago" despite
-        `override_settings` changing the time zone to "Asia/Singapore".
+        This test case is fairly tricky, it relies on selenium still running the browser
+        in the default time zone "America/Chicago" despite `override_settings` changing
+        the time zone to "Asia/Singapore".
         """
+        from selenium.webdriver.common.by import By
+
         self.admin_login(username="super", password="secret", login_url="/")
 
         error_margin = timedelta(seconds=10)
 
         # If we are neighbouring a DST, we add an hour of error margin.
-        tz = zoneinfo.ZoneInfo(self.browser_timezone)
+        tz = zoneinfo.ZoneInfo("America/Chicago")
         utc_now = datetime.now(zoneinfo.ZoneInfo("UTC"))
         tz_yesterday = (utc_now - timedelta(days=1)).astimezone(tz).tzname()
         tz_tomorrow = (utc_now + timedelta(days=1)).astimezone(tz).tzname()
         if tz_yesterday != tz_tomorrow:
             error_margin += timedelta(hours=1)
 
-        self.page.goto(self.live_server_url + reverse("admin:admin_widgets_member_add"))
-        self.page.locator("#id_name").fill("test")
+        self.selenium.get(
+            self.live_server_url + reverse("admin:admin_widgets_member_add")
+        )
+
+        self.selenium.find_element(By.ID, "id_name").send_keys("test")
+
         # Click on the "today" and "now" shortcuts.
-        shortcuts = self.page.locator(".field-birthdate .datetimeshortcuts")
+        shortcuts = self.selenium.find_elements(
+            By.CSS_SELECTOR, ".field-birthdate .datetimeshortcuts"
+        )
 
         now = datetime.now()
-        for shortcut in shortcuts.all():
-            shortcut.locator("a").first.click()
+        for shortcut in shortcuts:
+            shortcut.find_element(By.TAG_NAME, "a").click()
 
         # There is a time zone mismatch warning.
         # Warning: This would effectively fail if the TIME_ZONE defined in the
         # settings has the same UTC offset as "Asia/Singapore" because the
         # mismatch warning would be rightfully missing from the page.
-        self.expect(
-            self.page.locator(".field-birthdate .timezonewarning")
-        ).to_have_count(1)
+        self.assertCountSeleniumElements(".field-birthdate .timezonewarning", 1)
 
         # Submit the form.
-        self.page.locator("input[name='_save']").click()
-        self.expect(self.page.locator(".messagelist .success")).to_have_text(
-            "The member “test” was added successfully."
-        )
+        with self.wait_page_loaded():
+            self.selenium.find_element(By.NAME, "_save").click()
 
         # Make sure that "now" in JavaScript is within 10 seconds
         # from "now" on the server side.
@@ -1262,15 +1153,14 @@ class DateTimePickerShortcutsPlaywrightTests(AdminWidgetPlaywrightTestCase):
         self.assertLess(member.birthdate, now + error_margin)
 
 
-class DateTimePickerAltTimezonePlaywrightTests(DateTimePickerShortcutsPlaywrightTests):
-    # The above tests run with Asia/Singapore which are on the positive side of
-    # UTC. Here we test with a timezone on the negative side.
-    @override_settings(TIME_ZONE="US/Eastern")
-    def test_date_time_picker_shortcuts(self):
-        super().test_date_time_picker_shortcuts()
+# The above tests run with Asia/Singapore which are on the positive side of
+# UTC. Here we test with a timezone on the negative side.
+@override_settings(TIME_ZONE="US/Eastern")
+class DateTimePickerAltTimezoneSeleniumTests(DateTimePickerShortcutsSeleniumTests):
+    pass
 
 
-class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
+class HorizontalVerticalFilterSeleniumTests(AdminWidgetSeleniumTestCase):
     def setUp(self):
         super().setUp()
         self.lisa = Student.objects.create(name="Lisa")
@@ -1283,44 +1173,30 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
         self.arthur = Student.objects.create(name="Arthur")
         self.school = School.objects.create(name="School of Awesome")
 
-    def assertButtonsDisabled(
-        self,
-        field_name,
-        choose_btn_disabled=False,
-        remove_btn_disabled=False,
-        choose_all_btn_disabled=False,
-        remove_all_btn_disabled=False,
+    def assertActiveButtons(
+        self, mode, field_name, choose, remove, choose_all=None, remove_all=None
     ):
-        choose_button = self.page.locator("#id_%s_add" % field_name)
-        choose_all_button = self.page.locator("#id_%s_add_all" % field_name)
-        remove_button = self.page.locator("#id_%s_remove" % field_name)
-        remove_all_button = self.page.locator("#id_%s_remove_all" % field_name)
-        if choose_btn_disabled:
-            self.expect(choose_button).to_be_disabled()
-        else:
-            self.expect(choose_button).to_be_enabled()
-        if remove_btn_disabled:
-            self.expect(remove_button).to_be_disabled()
-        else:
-            self.expect(remove_button).to_be_enabled()
-        if choose_all_btn_disabled:
-            self.expect(choose_all_button).to_be_disabled()
-        else:
-            self.expect(choose_all_button).to_be_enabled()
-        if remove_all_btn_disabled:
-            self.expect(remove_all_button).to_be_disabled()
-        else:
-            self.expect(remove_all_button).to_be_enabled()
+        choose_link = "#id_%s_add_link" % field_name
+        choose_all_link = "#id_%s_add_all_link" % field_name
+        remove_link = "#id_%s_remove_link" % field_name
+        remove_all_link = "#id_%s_remove_all_link" % field_name
+        self.assertEqual(self.has_css_class(choose_link, "active"), choose)
+        self.assertEqual(self.has_css_class(remove_link, "active"), remove)
+        if mode == "horizontal":
+            self.assertEqual(self.has_css_class(choose_all_link, "active"), choose_all)
+            self.assertEqual(self.has_css_class(remove_all_link, "active"), remove_all)
 
-    def execute_basic_operations(self, field_name):
-        original_url = self.page.url
+    def execute_basic_operations(self, mode, field_name):
+        from selenium.webdriver.common.by import By
+
+        original_url = self.selenium.current_url
 
         from_box = "#id_%s_from" % field_name
         to_box = "#id_%s_to" % field_name
-        choose_button = "#id_%s_add" % field_name
-        choose_all_button = "#id_%s_add_all" % field_name
-        remove_button = "#id_%s_remove" % field_name
-        remove_all_button = "#id_%s_remove_all" % field_name
+        choose_link = "id_%s_add_link" % field_name
+        choose_all_link = "id_%s_add_all_link" % field_name
+        remove_link = "id_%s_remove_link" % field_name
+        remove_all_link = "id_%s_remove_all_link" % field_name
 
         # Initial positions ---------------------------------------------------
         self.assertSelectOptions(
@@ -1335,16 +1211,19 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
             ],
         )
         self.assertSelectOptions(to_box, [str(self.lisa.id), str(self.peter.id)])
-        self.assertButtonsDisabled(
-            field_name,
-            choose_btn_disabled=True,
-            remove_btn_disabled=True,
-            choose_all_btn_disabled=False,
-            remove_all_btn_disabled=False,
-        )
+        self.assertActiveButtons(mode, field_name, False, False, True, True)
 
         # Click 'Choose all' --------------------------------------------------
-        self.page.locator(choose_all_button).click()
+        if mode == "horizontal":
+            self.selenium.find_element(By.ID, choose_all_link).click()
+        elif mode == "vertical":
+            # There 's no 'Choose all' button in vertical mode, so individually
+            # select all options and click 'Choose'.
+            for option in self.selenium.find_elements(
+                By.CSS_SELECTOR, from_box + " > option"
+            ):
+                option.click()
+            self.selenium.find_element(By.ID, choose_link).click()
         self.assertSelectOptions(from_box, [])
         self.assertSelectOptions(
             to_box,
@@ -1359,16 +1238,19 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
                 str(self.john.id),
             ],
         )
-        self.assertButtonsDisabled(
-            field_name,
-            choose_btn_disabled=True,
-            remove_btn_disabled=True,
-            choose_all_btn_disabled=True,
-            remove_all_btn_disabled=False,
-        )
+        self.assertActiveButtons(mode, field_name, False, False, False, True)
 
         # Click 'Remove all' --------------------------------------------------
-        self.page.locator(remove_all_button).click()
+        if mode == "horizontal":
+            self.selenium.find_element(By.ID, remove_all_link).click()
+        elif mode == "vertical":
+            # There 's no 'Remove all' button in vertical mode, so individually
+            # select all options and click 'Remove'.
+            for option in self.selenium.find_elements(
+                By.CSS_SELECTOR, to_box + " > option"
+            ):
+                option.click()
+            self.selenium.find_element(By.ID, remove_link).click()
         self.assertSelectOptions(
             from_box,
             [
@@ -1383,47 +1265,26 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
             ],
         )
         self.assertSelectOptions(to_box, [])
-        self.assertButtonsDisabled(
-            field_name,
-            choose_btn_disabled=True,
-            remove_btn_disabled=True,
-            choose_all_btn_disabled=False,
-            remove_all_btn_disabled=True,
-        )
+        self.assertActiveButtons(mode, field_name, False, False, True, False)
 
         # Choose some options ------------------------------------------------
-        from_lisa_option = self.page.locator(
-            '{} > option[value="{}"]'.format(from_box, self.lisa.id)
+        from_lisa_select_option = self.selenium.find_element(
+            By.CSS_SELECTOR, '{} > option[value="{}"]'.format(from_box, self.lisa.id)
         )
 
         # Check the title attribute is there for tool tips: ticket #20821
-        self.expect(from_lisa_option).to_have_attribute(
-            "title", from_lisa_option.inner_text()
+        self.assertEqual(
+            from_lisa_select_option.get_attribute("title"),
+            from_lisa_select_option.get_attribute("text"),
         )
 
-        self.page.locator(from_box).select_option(
-            value=[
-                str(self.lisa.id),
-                str(self.jason.id),
-                str(self.bob.id),
-                str(self.john.id),
-            ]
-        )
-        self.assertButtonsDisabled(
-            field_name,
-            choose_btn_disabled=False,
-            remove_btn_disabled=True,
-            choose_all_btn_disabled=False,
-            remove_all_btn_disabled=True,
-        )
-        self.page.locator(choose_button).click()
-        self.assertButtonsDisabled(
-            field_name,
-            choose_btn_disabled=True,
-            remove_btn_disabled=True,
-            choose_all_btn_disabled=False,
-            remove_all_btn_disabled=False,
-        )
+        self.select_option(from_box, str(self.lisa.id))
+        self.select_option(from_box, str(self.jason.id))
+        self.select_option(from_box, str(self.bob.id))
+        self.select_option(from_box, str(self.john.id))
+        self.assertActiveButtons(mode, field_name, True, False, True, False)
+        self.selenium.find_element(By.ID, choose_link).click()
+        self.assertActiveButtons(mode, field_name, False, False, True, True)
 
         self.assertSelectOptions(
             from_box,
@@ -1445,32 +1306,20 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
         )
 
         # Check the tooltip is still there after moving: ticket #20821
-        to_lisa_option = self.page.locator(
-            '{} > option[value="{}"]'.format(to_box, self.lisa.id)
+        to_lisa_select_option = self.selenium.find_element(
+            By.CSS_SELECTOR, '{} > option[value="{}"]'.format(to_box, self.lisa.id)
         )
-        self.expect(to_lisa_option).to_have_attribute(
-            "title", to_lisa_option.inner_text()
+        self.assertEqual(
+            to_lisa_select_option.get_attribute("title"),
+            to_lisa_select_option.get_attribute("text"),
         )
 
         # Remove some options -------------------------------------------------
-        self.page.locator(to_box).select_option(
-            value=[str(self.lisa.id), str(self.bob.id)]
-        )
-        self.assertButtonsDisabled(
-            field_name,
-            choose_btn_disabled=True,
-            remove_btn_disabled=False,
-            choose_all_btn_disabled=False,
-            remove_all_btn_disabled=False,
-        )
-        self.page.locator(remove_button).click()
-        self.assertButtonsDisabled(
-            field_name,
-            choose_btn_disabled=True,
-            remove_btn_disabled=True,
-            choose_all_btn_disabled=False,
-            remove_all_btn_disabled=False,
-        )
+        self.select_option(to_box, str(self.lisa.id))
+        self.select_option(to_box, str(self.bob.id))
+        self.assertActiveButtons(mode, field_name, False, True, True, True)
+        self.selenium.find_element(By.ID, remove_link).click()
+        self.assertActiveButtons(mode, field_name, False, False, True, True)
 
         self.assertSelectOptions(
             from_box,
@@ -1486,10 +1335,9 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
         self.assertSelectOptions(to_box, [str(self.jason.id), str(self.john.id)])
 
         # Choose some more options --------------------------------------------
-        self.page.locator(from_box).select_option(
-            value=[str(self.arthur.id), str(self.cliff.id)]
-        )
-        self.page.locator(choose_button).click()
+        self.select_option(from_box, str(self.arthur.id))
+        self.select_option(from_box, str(self.cliff.id))
+        self.selenium.find_element(By.ID, choose_link).click()
 
         self.assertSelectOptions(
             from_box,
@@ -1511,56 +1359,54 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
         )
 
         # Choose some more options --------------------------------------------
-        self.page.locator(from_box).select_option(
-            value=[str(self.peter.id), str(self.lisa.id)]
-        )
+        self.select_option(from_box, str(self.peter.id))
+        self.select_option(from_box, str(self.lisa.id))
 
-        # Confirm they're selected after clicking inactive buttons: ticket
-        # #26575
+        # Confirm they're selected after clicking inactive buttons: ticket #26575
         self.assertSelectedOptions(from_box, [str(self.peter.id), str(self.lisa.id)])
-        self.page.locator(remove_button).click(force=True)
+        self.selenium.find_element(By.ID, remove_link).click()
         self.assertSelectedOptions(from_box, [str(self.peter.id), str(self.lisa.id)])
 
         # Unselect the options ------------------------------------------------
-        self.page.locator(from_box).select_option([])
+        self.deselect_option(from_box, str(self.peter.id))
+        self.deselect_option(from_box, str(self.lisa.id))
 
         # Choose some more options --------------------------------------------
-        self.page.locator(to_box).select_option(
-            value=[str(self.jason.id), str(self.john.id)]
-        )
+        self.select_option(to_box, str(self.jason.id))
+        self.select_option(to_box, str(self.john.id))
 
-        # Confirm they're selected after clicking inactive buttons: ticket
-        # #26575
+        # Confirm they're selected after clicking inactive buttons: ticket #26575
         self.assertSelectedOptions(to_box, [str(self.jason.id), str(self.john.id)])
-        self.page.locator(choose_button).click(force=True)
+        self.selenium.find_element(By.ID, choose_link).click()
         self.assertSelectedOptions(to_box, [str(self.jason.id), str(self.john.id)])
 
         # Unselect the options ------------------------------------------------
-        self.page.locator(to_box).select_option([])
+        self.deselect_option(to_box, str(self.jason.id))
+        self.deselect_option(to_box, str(self.john.id))
 
         # Pressing buttons shouldn't change the URL.
-        self.expect(self.page).to_have_url(original_url)
+        self.assertEqual(self.selenium.current_url, original_url)
 
     def test_basic(self):
+        from selenium.webdriver.common.by import By
+
+        self.selenium.set_window_size(1024, 768)
         self.school.students.set([self.lisa, self.peter])
         self.school.alumni.set([self.lisa, self.peter])
 
-        with self.small_screen_size():
-            self.admin_login(username="super", password="secret", login_url="/")
-            self.page.goto(
-                self.live_server_url
-                + reverse("admin:admin_widgets_school_change", args=(self.school.id,))
-            )
+        self.admin_login(username="super", password="secret", login_url="/")
+        self.selenium.get(
+            self.live_server_url
+            + reverse("admin:admin_widgets_school_change", args=(self.school.id,))
+        )
 
-            self.execute_basic_operations("students")
-            self.execute_basic_operations("alumni")
+        self.wait_page_ready()
+        self.execute_basic_operations("vertical", "students")
+        self.execute_basic_operations("horizontal", "alumni")
 
-            # Save, everything should be stored properly stored in the
-            # database.
-            self.page.locator('input[value="Save"]').click()
-            self.expect(self.page.locator(".messagelist .success")).to_have_text(
-                "The school “School of Awesome” was changed successfully."
-            )
+        # Save and check that everything is properly stored in the database ---
+        self.selenium.find_element(By.XPATH, '//input[@value="Save"]').click()
+        self.wait_page_ready()
         self.school = School.objects.get(id=self.school.id)  # Reload from database
         self.assertEqual(
             list(self.school.students.all()),
@@ -1576,118 +1422,116 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
         Typing in the search box filters out options displayed in the 'from'
         box.
         """
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.common.keys import Keys
+
+        self.selenium.set_window_size(1024, 768)
         self.school.students.set([self.lisa, self.peter])
         self.school.alumni.set([self.lisa, self.peter])
 
-        with self.small_screen_size():
-            self.admin_login(username="super", password="secret", login_url="/")
-            self.page.goto(
-                self.live_server_url
-                + reverse("admin:admin_widgets_school_change", args=(self.school.id,))
+        self.admin_login(username="super", password="secret", login_url="/")
+        self.selenium.get(
+            self.live_server_url
+            + reverse("admin:admin_widgets_school_change", args=(self.school.id,))
+        )
+
+        for field_name in ["students", "alumni"]:
+            from_box = "#id_%s_from" % field_name
+            to_box = "#id_%s_to" % field_name
+            choose_link = "id_%s_add_link" % field_name
+            remove_link = "id_%s_remove_link" % field_name
+            input = self.selenium.find_element(By.ID, "id_%s_input" % field_name)
+
+            # Initial values
+            self.assertSelectOptions(
+                from_box,
+                [
+                    str(self.arthur.id),
+                    str(self.bob.id),
+                    str(self.cliff.id),
+                    str(self.jason.id),
+                    str(self.jenny.id),
+                    str(self.john.id),
+                ],
             )
 
-            for field_name in ["students", "alumni"]:
-                from_box = "#id_%s_from" % field_name
-                to_box = "#id_%s_to" % field_name
-                choose_link = "#id_%s_add" % field_name
-                remove_link = "#id_%s_remove" % field_name
-                input = self.page.locator("#id_%s_input" % field_name)
-                # Initial values.
-                self.assertSelectOptions(
-                    from_box,
-                    [
-                        str(self.arthur.id),
-                        str(self.bob.id),
-                        str(self.cliff.id),
-                        str(self.jason.id),
-                        str(self.jenny.id),
-                        str(self.john.id),
-                    ],
-                )
-                # Typing in some characters filters out non-matching options.
-                input.press("a")
-                self.assertSelectOptions(
-                    from_box, [str(self.arthur.id), str(self.jason.id)]
-                )
-                input.press("R")
-                self.assertSelectOptions(from_box, [str(self.arthur.id)])
-                # Clearing the text box makes the other options reappear.
-                input.press("Backspace")
-                self.assertSelectOptions(
-                    from_box, [str(self.arthur.id), str(self.jason.id)]
-                )
-                input.press("Backspace")
-                self.assertSelectOptions(
-                    from_box,
-                    [
-                        str(self.arthur.id),
-                        str(self.bob.id),
-                        str(self.cliff.id),
-                        str(self.jason.id),
-                        str(self.jenny.id),
-                        str(self.john.id),
-                    ],
-                )
-
-                # Choosing a filtered option sends it properly to the 'to' box.
-                input.press("a")
-                self.assertSelectOptions(
-                    from_box, [str(self.arthur.id), str(self.jason.id)]
-                )
-                self.page.locator(from_box).select_option(value=str(self.jason.id))
-                self.page.locator(choose_link).click()
-                self.assertSelectOptions(from_box, [str(self.arthur.id)])
-                self.assertSelectOptions(
-                    to_box,
-                    [
-                        str(self.lisa.id),
-                        str(self.peter.id),
-                        str(self.jason.id),
-                    ],
-                )
-
-                self.page.locator(to_box).select_option(value=str(self.lisa.id))
-                self.page.locator(remove_link).click()
-                self.assertSelectOptions(
-                    from_box, [str(self.arthur.id), str(self.lisa.id)]
-                )
-                self.assertSelectOptions(
-                    to_box, [str(self.peter.id), str(self.jason.id)]
-                )
-
-                input.fill("")  # Clear text box
-                self.assertSelectOptions(
-                    from_box,
-                    [
-                        str(self.arthur.id),
-                        str(self.bob.id),
-                        str(self.cliff.id),
-                        str(self.jenny.id),
-                        str(self.john.id),
-                        str(self.lisa.id),
-                    ],
-                )
-                self.assertSelectOptions(
-                    to_box, [str(self.peter.id), str(self.jason.id)]
-                )
-
-                # Pressing enter on a filtered option sends it properly to
-                # the 'to' box.
-                self.page.locator(to_box).select_option(value=str(self.jason.id))
-                self.page.locator(remove_link).click()
-                input.press_sequentially("ja")
-                self.assertSelectOptions(from_box, [str(self.jason.id)])
-                input.press("Enter")
-                self.assertSelectOptions(
-                    to_box, [str(self.peter.id), str(self.jason.id)]
-                )
-                input.fill("")
-
-            # Save, everything should be stored properly in the database.
-            self.page.locator('input[value="Save"]').click()
-            self.expect(self.page.locator(".messagelist .success")).to_have_text(
-                "The school “School of Awesome” was changed successfully."
+            # Typing in some characters filters out non-matching options
+            input.send_keys("a")
+            self.assertSelectOptions(
+                from_box, [str(self.arthur.id), str(self.jason.id)]
             )
+            input.send_keys("R")
+            self.assertSelectOptions(from_box, [str(self.arthur.id)])
+
+            # Clearing the text box makes the other options reappear
+            input.send_keys([Keys.BACK_SPACE])
+            self.assertSelectOptions(
+                from_box, [str(self.arthur.id), str(self.jason.id)]
+            )
+            input.send_keys([Keys.BACK_SPACE])
+            self.assertSelectOptions(
+                from_box,
+                [
+                    str(self.arthur.id),
+                    str(self.bob.id),
+                    str(self.cliff.id),
+                    str(self.jason.id),
+                    str(self.jenny.id),
+                    str(self.john.id),
+                ],
+            )
+
+            # -----------------------------------------------------------------
+            # Choosing a filtered option sends it properly to the 'to' box.
+            input.send_keys("a")
+            self.assertSelectOptions(
+                from_box, [str(self.arthur.id), str(self.jason.id)]
+            )
+            self.select_option(from_box, str(self.jason.id))
+            self.selenium.find_element(By.ID, choose_link).click()
+            self.assertSelectOptions(from_box, [str(self.arthur.id)])
+            self.assertSelectOptions(
+                to_box,
+                [
+                    str(self.lisa.id),
+                    str(self.peter.id),
+                    str(self.jason.id),
+                ],
+            )
+
+            self.select_option(to_box, str(self.lisa.id))
+            self.selenium.find_element(By.ID, remove_link).click()
+            self.assertSelectOptions(from_box, [str(self.arthur.id), str(self.lisa.id)])
+            self.assertSelectOptions(to_box, [str(self.peter.id), str(self.jason.id)])
+
+            input.send_keys([Keys.BACK_SPACE])  # Clear text box
+            self.assertSelectOptions(
+                from_box,
+                [
+                    str(self.arthur.id),
+                    str(self.bob.id),
+                    str(self.cliff.id),
+                    str(self.jenny.id),
+                    str(self.john.id),
+                    str(self.lisa.id),
+                ],
+            )
+            self.assertSelectOptions(to_box, [str(self.peter.id), str(self.jason.id)])
+
+            # -----------------------------------------------------------------
+            # Pressing enter on a filtered option sends it properly to
+            # the 'to' box.
+            self.select_option(to_box, str(self.jason.id))
+            self.selenium.find_element(By.ID, remove_link).click()
+            input.send_keys("ja")
+            self.assertSelectOptions(from_box, [str(self.jason.id)])
+            input.send_keys([Keys.ENTER])
+            self.assertSelectOptions(to_box, [str(self.peter.id), str(self.jason.id)])
+            input.send_keys([Keys.BACK_SPACE, Keys.BACK_SPACE])
+
+        # Save and check that everything is properly stored in the database ---
+        with self.wait_page_loaded():
+            self.selenium.find_element(By.XPATH, '//input[@value="Save"]').click()
         self.school = School.objects.get(id=self.school.id)  # Reload from database
         self.assertEqual(list(self.school.students.all()), [self.jason, self.peter])
         self.assertEqual(list(self.school.alumni.all()), [self.jason, self.peter])
@@ -1698,16 +1542,18 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
         and then clicking the browser's back button would clear the
         filter_horizontal/filter_vertical widgets (#13614).
         """
+        from selenium.webdriver.common.by import By
+
         self.school.students.set([self.lisa, self.peter])
         self.school.alumni.set([self.lisa, self.peter])
         self.admin_login(username="super", password="secret", login_url="/")
         change_url = reverse(
             "admin:admin_widgets_school_change", args=(self.school.id,)
         )
-        self.page.goto(self.live_server_url + change_url)
+        self.selenium.get(self.live_server_url + change_url)
         # Navigate away and go back to the change form page.
-        self.page.get_by_role("link", name="Home").click()
-        self.page.go_back()
+        self.selenium.find_element(By.LINK_TEXT, "Home").click()
+        self.selenium.back()
         expected_unselected_values = [
             str(self.arthur.id),
             str(self.bob.id),
@@ -1735,287 +1581,169 @@ class HorizontalVerticalFilterPlaywrightTests(AdminWidgetPlaywrightTestCase):
         change_url = reverse(
             "admin:admin_widgets_school_change", args=(self.school.id,)
         )
-        self.page.goto(self.live_server_url + change_url)
+        self.selenium.get(self.live_server_url + change_url)
 
-        self.expect(self.page.locator("#id_students_to > option")).to_have_count(2)
+        self.assertCountSeleniumElements("#id_students_to > option", 2)
 
-        self.page.reload()
+        # self.selenium.refresh() or send_keys(Keys.F5) does hard reload and
+        # doesn't replicate what happens when a user clicks the browser's
+        # 'Refresh' button.
+        with self.wait_page_loaded():
+            self.selenium.execute_script("location.reload()")
 
-        self.expect(self.page.locator("#id_students_to > option")).to_have_count(2)
-
-    def test_form_submission_via_enter_key_with_filter_horizontal(self):
-        """
-        The main form can be submitted correctly by pressing the enter key.
-        There is no shadowing from other buttons inside the form.
-        """
-        self.school.students.set([self.peter])
-        self.school.alumni.set([self.lisa])
-
-        self.admin_login(username="super", password="secret", login_url="/")
-        self.page.goto(
-            self.live_server_url
-            + reverse("admin:admin_widgets_school_change", args=(self.school.id,))
-        )
-
-        self.page.locator("#id_students_from").select_option(value=str(self.lisa.id))
-        self.page.locator("#id_students_add").click()
-        self.page.locator("#id_alumni_from").select_option(value=str(self.peter.id))
-        self.page.locator("#id_alumni_add").click()
-
-        # Trigger form submission via Enter key on a text input field.
-        name_input = self.page.locator("#id_name")
-        name_input.click()
-        name_input.press("Enter")
-
-        # Form was submitted, success message should be shown.
-        self.expect(self.page.locator("li.success")).to_have_text(
-            "The school “School of Awesome” was changed successfully."
-        )
-
-        # Changes should be stored properly in the database.
-        school = School.objects.get(id=self.school.id)
-        self.assertSequenceEqual(
-            school.students.all().order_by("name"), [self.lisa, self.peter]
-        )
-        self.assertSequenceEqual(
-            school.alumni.all().order_by("name"), [self.lisa, self.peter]
-        )
-
-    @screenshot_cases(["desktop_size", "mobile_size", "rtl", "dark", "high_contrast"])
-    def test_horizontal_arrow_buttons_layout(self):
-        self.admin_login(username="super", password="secret", login_url="/")
-        self.page.goto(
-            self.live_server_url
-            + reverse("admin:admin_widgets_school_change", args=(self.school.id,))
-        )
-        self.page.locator(".field-alumni").scroll_into_view_if_needed()
-        buttons = self.page.locator("div.selector:not(.stacked) ul.selector-chooser")
-        self.expect(buttons).to_be_visible()
-        self.take_screenshot("arrow_buttons_horizontal")
-
-    @screenshot_cases(["desktop_size", "mobile_size", "rtl", "dark", "high_contrast"])
-    def test_vertical_arrow_buttons_layout(self):
-        self.admin_login(username="super", password="secret", login_url="/")
-        self.page.goto(
-            self.live_server_url
-            + reverse("admin:admin_widgets_school_change", args=(self.school.id,))
-        )
-        self.page.locator(".field-students").scroll_into_view_if_needed()
-        buttons = self.page.locator("div.selector.stacked ul.selector-chooser")
-        self.expect(buttons).to_be_visible()
-        self.take_screenshot("arrow_buttons_vertical")
+        self.assertCountSeleniumElements("#id_students_to > option", 2)
 
 
-class AdminRawIdWidgetPlaywrightTests(AdminWidgetPlaywrightTestCase):
+class AdminRawIdWidgetSeleniumTests(AdminWidgetSeleniumTestCase):
     def setUp(self):
         super().setUp()
-        self.blues = Band.objects.create(name="Bogey Blues")
-        self.potatoes = Band.objects.create(name="Green Potatoes")
+        Band.objects.create(id=42, name="Bogey Blues")
+        Band.objects.create(id=98, name="Green Potatoes")
 
-    @screenshot_cases(["desktop_size", "mobile_size", "rtl", "dark", "high_contrast"])
     def test_ForeignKey(self):
+        from selenium.webdriver.common.by import By
+
         self.admin_login(username="super", password="secret", login_url="/")
-        self.page.goto(self.live_server_url + reverse("admin:admin_widgets_event_add"))
-        self.take_screenshot("raw_id_widget")
-
-        main_band_input = self.page.locator("#id_main_band")
-
-        # No value has been selected yet.
-        self.expect(main_band_input).to_have_value("")
-
-        # Open the popup window and click on a band.
-        with self.page.expect_popup() as popup_info:
-            self.page.locator("#lookup_id_main_band").click()
-        popup = popup_info.value
-        link = popup.get_by_role("link", name="Bogey Blues")
-        self.expect(link).to_have_attribute(
-            "href", re.compile(rf"/band/{self.blues.pk}/")
+        self.selenium.get(
+            self.live_server_url + reverse("admin:admin_widgets_event_add")
         )
-        self.click_and_expect_popup_to_close(link)
+        main_window = self.selenium.current_window_handle
 
-        # The field now contains the selected band's id.
-        self.expect(main_band_input).to_have_value(str(self.blues.pk))
-
-        # Reopen the popup window and click on another band.
-        with self.page.expect_popup() as popup_info:
-            self.page.locator("#lookup_id_main_band").click()
-        popup = popup_info.value
-        link = popup.get_by_role("link", name="Green Potatoes")
-        self.expect(link).to_have_attribute(
-            "href", re.compile(rf"/band/{self.potatoes.pk}/")
+        # No value has been selected yet
+        self.assertEqual(
+            self.selenium.find_element(By.ID, "id_main_band").get_attribute("value"), ""
         )
-        self.click_and_expect_popup_to_close(link)
 
-        # The field now contains the other selected band's id.
-        self.expect(main_band_input).to_have_value(str(self.potatoes.pk))
+        # Open the popup window and click on a band
+        self.selenium.find_element(By.ID, "lookup_id_main_band").click()
+        self.wait_for_and_switch_to_popup()
+        link = self.selenium.find_element(By.LINK_TEXT, "Bogey Blues")
+        self.assertIn("/band/42/", link.get_attribute("href"))
+        link.click()
+
+        # The field now contains the selected band's id
+        self.selenium.switch_to.window(main_window)
+        self.wait_for_value("#id_main_band", "42")
+
+        # Reopen the popup window and click on another band
+        self.selenium.find_element(By.ID, "lookup_id_main_band").click()
+        self.wait_for_and_switch_to_popup()
+        link = self.selenium.find_element(By.LINK_TEXT, "Green Potatoes")
+        self.assertIn("/band/98/", link.get_attribute("href"))
+        link.click()
+
+        # The field now contains the other selected band's id
+        self.selenium.switch_to.window(main_window)
+        self.wait_for_value("#id_main_band", "98")
 
     def test_many_to_many(self):
+        from selenium.webdriver.common.by import By
+
         self.admin_login(username="super", password="secret", login_url="/")
-        self.page.goto(self.live_server_url + reverse("admin:admin_widgets_event_add"))
-
-        supporting_bands_input = self.page.locator("#id_supporting_bands")
-
-        # No value has been selected yet.
-        self.expect(supporting_bands_input).to_have_value("")
-
-        # Help text for the field is displayed.
-        help_text = self.page.locator(".field-supporting_bands div.help")
-        self.expect(help_text).to_have_text("Supporting Bands.")
-
-        # Open the popup window and click on a band.
-        with self.page.expect_popup() as popup_info:
-            self.page.locator("#lookup_id_supporting_bands").click()
-        popup = popup_info.value
-        link = popup.get_by_role("link", name="Bogey Blues")
-        self.expect(link).to_have_attribute(
-            "href", re.compile(rf"/band/{self.blues.pk}/")
+        self.selenium.get(
+            self.live_server_url + reverse("admin:admin_widgets_event_add")
         )
-        self.click_and_expect_popup_to_close(link)
+        main_window = self.selenium.current_window_handle
 
-        # The field now contains the selected band's id.
-        self.expect(supporting_bands_input).to_have_value(str(self.blues.pk))
-
-        # Reopen the popup window and click on another band.
-        with self.page.expect_popup() as popup_info:
-            self.page.locator("#lookup_id_supporting_bands").click()
-        popup = popup_info.value
-        link = popup.get_by_role("link", name="Green Potatoes")
-        self.expect(link).to_have_attribute(
-            "href", re.compile(rf"/band/{self.potatoes.pk}/")
-        )
-        self.click_and_expect_popup_to_close(link)
-
-        # The field now contains the two selected bands' ids.
-        self.expect(supporting_bands_input).to_have_value(
-            f"{self.blues.pk},{self.potatoes.pk}",
+        # No value has been selected yet
+        self.assertEqual(
+            self.selenium.find_element(By.ID, "id_supporting_bands").get_attribute(
+                "value"
+            ),
+            "",
         )
 
+        # Help text for the field is displayed
+        self.assertEqual(
+            self.selenium.find_element(
+                By.CSS_SELECTOR, ".field-supporting_bands div.help"
+            ).text,
+            "Supporting Bands.",
+        )
 
-class RelatedFieldWidgetPlaywrightTests(AdminWidgetPlaywrightTestCase):
+        # Open the popup window and click on a band
+        self.selenium.find_element(By.ID, "lookup_id_supporting_bands").click()
+        self.wait_for_and_switch_to_popup()
+        link = self.selenium.find_element(By.LINK_TEXT, "Bogey Blues")
+        self.assertIn("/band/42/", link.get_attribute("href"))
+        link.click()
+
+        # The field now contains the selected band's id
+        self.selenium.switch_to.window(main_window)
+        self.wait_for_value("#id_supporting_bands", "42")
+
+        # Reopen the popup window and click on another band
+        self.selenium.find_element(By.ID, "lookup_id_supporting_bands").click()
+        self.wait_for_and_switch_to_popup()
+        link = self.selenium.find_element(By.LINK_TEXT, "Green Potatoes")
+        self.assertIn("/band/98/", link.get_attribute("href"))
+        link.click()
+
+        # The field now contains the two selected bands' ids
+        self.selenium.switch_to.window(main_window)
+        self.wait_for_value("#id_supporting_bands", "42,98")
+
+
+class RelatedFieldWidgetSeleniumTests(AdminWidgetSeleniumTestCase):
     def test_ForeignKey_using_to_field(self):
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.support.ui import Select
+
         self.admin_login(username="super", password="secret", login_url="/")
-        self.page.goto(
+        self.selenium.get(
             self.live_server_url + reverse("admin:admin_widgets_profile_add")
         )
 
+        main_window = self.selenium.current_window_handle
         # Click the Add User button to add new
-        with self.page.expect_popup() as popup_info:
-            self.page.locator("#add_id_user").click()
-        popup = popup_info.value
-        popup.locator("#id_password").fill("password")
+        self.selenium.find_element(By.ID, "add_id_user").click()
+        self.wait_for_and_switch_to_popup()
+        password_field = self.selenium.find_element(By.ID, "id_password")
+        password_field.send_keys("password")
 
+        username_field = self.selenium.find_element(By.ID, "id_username")
         username_value = "newuser"
-        popup.locator("#id_username").fill(username_value)
+        username_field.send_keys(username_value)
 
         save_button_css_selector = ".submit-row > input[type=submit]"
-        with popup.expect_event("close"):
-            popup.locator(save_button_css_selector).click()
-
+        self.selenium.find_element(By.CSS_SELECTOR, save_button_css_selector).click()
+        self.selenium.switch_to.window(main_window)
         # The field now contains the new user
-        self.page.locator("#view_id_user").click()
-        self.expect(self.page.locator("#id_username")).to_have_value("newuser")
-        self.page.go_back()
+        self.selenium.find_element(By.CSS_SELECTOR, "#id_user option[value=newuser]")
 
-        # Chrome and Safari don't update related object links when selecting
-        # the same option as previously submitted. As a consequence, the
-        # "pencil" and "eye" buttons remain disable, so select
-        # "- Select an option -" first.
-        self.page.locator("#id_user").select_option(index=0)
-        self.page.locator("#id_user").select_option(value="newuser")
+        self.selenium.find_element(By.ID, "view_id_user").click()
+        self.wait_for_value("#id_username", "newuser")
+        self.selenium.back()
+
+        select = Select(self.selenium.find_element(By.ID, "id_user"))
+        select.select_by_value("newuser")
         # Click the Change User button to change it
-        with self.page.expect_popup() as popup_info:
-            self.page.locator("#change_id_user").click()
-        popup = popup_info.value
+        self.selenium.find_element(By.ID, "change_id_user").click()
+        self.wait_for_and_switch_to_popup()
 
+        username_field = self.selenium.find_element(By.ID, "id_username")
         username_value = "changednewuser"
-        popup.locator("#id_username").fill(username_value)
+        username_field.clear()
+        username_field.send_keys(username_value)
 
-        with popup.expect_event("close"):
-            popup.locator(save_button_css_selector).click()
+        save_button_css_selector = ".submit-row > input[type=submit]"
+        self.selenium.find_element(By.CSS_SELECTOR, save_button_css_selector).click()
+        self.selenium.switch_to.window(main_window)
+        self.selenium.find_element(
+            By.CSS_SELECTOR, "#id_user option[value=changednewuser]"
+        )
 
-        # The field now contains the changed user
-        self.page.locator("#view_id_user").click()
-        self.expect(self.page.locator("#id_username")).to_have_value("changednewuser")
-        self.page.go_back()
+        self.selenium.find_element(By.ID, "view_id_user").click()
+        self.wait_for_value("#id_username", "changednewuser")
+        self.selenium.back()
 
-        self.page.locator("#id_user").select_option(value="changednewuser")
+        select = Select(self.selenium.find_element(By.ID, "id_user"))
+        select.select_by_value("changednewuser")
         # Go ahead and submit the form to make sure it works
-        self.page.locator("input[name='_save']").click()
-        self.expect(self.page.locator("li.success")).to_have_text(
-            "The profile “changednewuser” was added successfully.",
+        self.selenium.find_element(By.CSS_SELECTOR, save_button_css_selector).click()
+        self.wait_for_text(
+            "li.success", "The profile “changednewuser” was added successfully."
         )
         profiles = Profile.objects.all()
         self.assertEqual(len(profiles), 1)
         self.assertEqual(profiles[0].user.username, username_value)
-
-
-@skipUnless(Image, "Pillow not installed")
-class ImageFieldWidgetsPlaywrightTests(AdminWidgetPlaywrightTestCase):
-    name_input_id = "id_name"
-    photo_input_id = "id_photo"
-    tests_files_folder = "%s/files" % Path(__file__).parent.parent
-    clear_checkbox_id = "photo-clear_id"
-
-    def _run_image_upload_path(self):
-        self.admin_login(username="super", password="secret", login_url="/")
-        self.page.goto(
-            self.live_server_url + reverse("admin:admin_widgets_student_add"),
-        )
-        # Add a student.
-        self.page.locator(f"#{self.name_input_id}").fill("Joe Doe")
-        self.page.locator(f"#{self.photo_input_id}").set_input_files(
-            f"{self.tests_files_folder}/test.png"
-        )
-        self.page.locator("input[value='Save and continue editing']").click()
-        self.expect(self.page.locator(".messagelist .success")).to_have_text(
-            "The student “Joe Doe” was added successfully. You may edit it "
-            "again below."
-        )
-        student = Student.objects.last()
-        self.assertEqual(student.name, "Joe Doe")
-        self.assertRegex(student.photo.name, r"^photos\/(test|test_.+).png")
-
-    def test_clearablefileinput_widget(self):
-        self._run_image_upload_path()
-        self.page.locator(f"#{self.clear_checkbox_id}").click()
-        self.page.locator("input[value='Save and continue editing']").click()
-        self.expect(self.page.locator(".messagelist .success")).to_have_text(
-            "The student “Joe Doe” was changed successfully. You may edit it "
-            "again below."
-        )
-        student = Student.objects.last()
-        self.assertEqual(student.name, "Joe Doe")
-        self.assertEqual(student.photo.name, "")
-        # "Currently" with "Clear" checkbox and "Change" are not shown.
-        photo_field_row = self.page.locator(".field-photo")
-        self.expect(photo_field_row).not_to_contain_text("Currently")
-        self.expect(photo_field_row).not_to_contain_text("Change")
-
-    def test_clearablefileinput_widget_invalid_file(self):
-        self._run_image_upload_path()
-        self.page.locator(f"#{self.photo_input_id}").set_input_files(
-            f"{self.tests_files_folder}/brokenimg.png"
-        )
-        self.page.locator("input[value='Save and continue editing']").click()
-        self.expect(self.page.locator(".errorlist li")).to_have_text(
-            "Upload a valid image. The file you uploaded was either not an image "
-            "or a corrupted image.",
-        )
-        # "Currently" with "Clear" checkbox and "Change" still shown.
-        photo_field_row = self.page.locator(".field-photo")
-        self.expect(photo_field_row).to_contain_text("Currently")
-        self.expect(photo_field_row).to_contain_text("Change")
-
-    def test_clearablefileinput_widget_preserve_clear_checkbox(self):
-        self._run_image_upload_path()
-        # "Clear" is not checked by default.
-        self.expect(self.page.locator(f"#{self.clear_checkbox_id}")).not_to_be_checked()
-        # "Clear" was checked, but a validation error is raised.
-        self.page.locator(f"#{self.name_input_id}").clear()
-        self.page.locator(f"#{self.clear_checkbox_id}").click()
-        self.page.locator("input[value='Save and continue editing']").click()
-        self.expect(self.page.locator(".errorlist li")).to_have_text(
-            "This field is required.",
-        )
-        # "Clear" persists checked.
-        self.expect(self.page.locator(f"#{self.clear_checkbox_id}")).to_be_checked()

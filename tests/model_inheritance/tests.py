@@ -9,13 +9,10 @@ from django.test.utils import CaptureQueriesContext, isolate_apps
 from .models import (
     Base,
     Chef,
-    CommonChild,
     CommonInfo,
-    CustomSupplier,
     GrandChild,
     GrandParent,
     ItalianRestaurant,
-    ItalianRestaurantCommonParent,
     MixinModel,
     Parent,
     ParkingLot,
@@ -71,7 +68,7 @@ class ModelInheritanceTests(TestCase):
         # Even though p.supplier for a Place 'p' (a parent of a Supplier), a
         # Restaurant object cannot access that reverse relation, since it's not
         # part of the Place-Supplier Hierarchy.
-        self.assertSequenceEqual(Place.objects.filter(supplier__name="foo"), [])
+        self.assertQuerysetEqual(Place.objects.filter(supplier__name="foo"), [])
         msg = (
             "Cannot resolve keyword 'supplier' into field. Choices are: "
             "address, chef, chef_id, id, italianrestaurant, lot, name, "
@@ -81,8 +78,7 @@ class ModelInheritanceTests(TestCase):
             Restaurant.objects.filter(supplier__name="foo")
 
     def test_model_with_distinct_accessors(self):
-        # The Post model has distinct accessors for the Comment and Link
-        # models.
+        # The Post model has distinct accessors for the Comment and Link models.
         post = Post.objects.create(title="Lorem Ipsum")
         post.attached_comment_set.create(content="Save $ on V1agr@", is_spam=True)
         post.attached_link_set.create(
@@ -97,7 +93,7 @@ class ModelInheritanceTests(TestCase):
             getattr(post, "attached_%(class)s_set")
 
     def test_model_with_distinct_related_query_name(self):
-        self.assertSequenceEqual(
+        self.assertQuerysetEqual(
             Post.objects.filter(attached_model_inheritance_comments__is_spam=True), []
         )
 
@@ -150,37 +146,7 @@ class ModelInheritanceTests(TestCase):
         self.assertEqual(s.titles.related_val, (s.id,))
         # Higher level test for correct query values (title foof not
         # accidentally found).
-        self.assertSequenceEqual(s.titles.all(), [])
-
-    def test_create_diamond_mti_default_pk(self):
-        # 1 INSERT for each base.
-        with self.assertNumQueries(4):
-            common_child = CommonChild.objects.create()
-        # 3 SELECTs for the parents, 1 UPDATE for the child.
-        with self.assertNumQueries(4):
-            common_child.save()
-
-    def test_create_diamond_mti_common_parent(self):
-        with self.assertNumQueries(4):
-            italian_restaurant_child = ItalianRestaurantCommonParent.objects.create(
-                name="Ristorante Miron",
-                address="1234 W. Ash",
-            )
-
-        self.assertEqual(
-            italian_restaurant_child.italianrestaurant_ptr.place_ptr,
-            italian_restaurant_child.place_ptr_two,
-        )
-        self.assertEqual(
-            italian_restaurant_child.italianrestaurant_ptr.restaurant_ptr,
-            italian_restaurant_child.restaurant_ptr,
-        )
-        self.assertEqual(
-            italian_restaurant_child.restaurant_ptr.place_ptr,
-            italian_restaurant_child.place_ptr_two,
-        )
-        self.assertEqual(italian_restaurant_child.name, "Ristorante Miron")
-        self.assertEqual(italian_restaurant_child.address, "1234 W. Ash")
+        self.assertQuerysetEqual(s.titles.all(), [])
 
     def test_update_parent_filtering(self):
         """
@@ -195,8 +161,7 @@ class ModelInheritanceTests(TestCase):
         with CaptureQueriesContext(connection) as captured_queries:
             Place.objects.filter(pk=supplier.pk).update(name=supplier.name)
         expected_sql = captured_queries[0]["sql"]
-        # Capture the queries executed when a subclassed model instance is
-        # saved.
+        # Capture the queries executed when a subclassed model instance is saved.
         with CaptureQueriesContext(connection) as captured_queries:
             supplier.save(update_fields=("name",))
         for query in captured_queries:
@@ -218,31 +183,13 @@ class ModelInheritanceTests(TestCase):
             GrandChild().save()
 
         for i, test in enumerate([a, b]):
-            with (
-                self.subTest(i=i),
-                self.assertNumQueries(4),
-                CaptureQueriesContext(connection) as queries,
-            ):
+            with self.subTest(i=i), self.assertNumQueries(4), CaptureQueriesContext(
+                connection
+            ) as queries:
                 test()
                 for query in queries:
                     sql = query["sql"]
                     self.assertIn("INSERT INTO", sql, sql)
-
-    def test_create_copy_with_inherited_m2m(self):
-        restaurant = Restaurant.objects.create()
-        supplier = CustomSupplier.objects.create(
-            name="Central market", address="944 W. Fullerton"
-        )
-        supplier.customers.set([restaurant])
-        old_customers = supplier.customers.all()
-        supplier.pk = None
-        supplier.id = None
-        supplier._state.adding = True
-        supplier.save()
-        supplier.customers.set(old_customers)
-        supplier = Supplier.objects.get(pk=supplier.pk)
-        self.assertCountEqual(supplier.customers.all(), old_customers)
-        self.assertSequenceEqual(supplier.customers.all(), [restaurant])
 
     def test_eq(self):
         # Equality doesn't transfer in multitable inheritance.
@@ -345,11 +292,6 @@ class ModelInheritanceTests(TestCase):
 
         self.assertEqual(type(MethodOverride.foo), DeferredAttribute)
 
-    def test_full_clean(self):
-        restaurant = Restaurant.objects.create()
-        with self.assertNumQueries(0), self.assertRaises(ValidationError):
-            restaurant.full_clean()
-
 
 class ModelInheritanceDataTests(TestCase):
     @classmethod
@@ -374,7 +316,7 @@ class ModelInheritanceDataTests(TestCase):
         )
 
     def test_filter_inherited_model(self):
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             ItalianRestaurant.objects.filter(address="1234 W. Ash"),
             [
                 "Ristorante Miron",
@@ -385,7 +327,7 @@ class ModelInheritanceDataTests(TestCase):
     def test_update_inherited_model(self):
         self.italian_restaurant.address = "1234 W. Elm"
         self.italian_restaurant.save()
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             ItalianRestaurant.objects.filter(address="1234 W. Elm"),
             [
                 "Ristorante Miron",
@@ -395,14 +337,14 @@ class ModelInheritanceDataTests(TestCase):
 
     def test_parent_fields_available_for_filtering_in_child_model(self):
         # Parent fields can be used directly in filters on the child model.
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Restaurant.objects.filter(name="Demon Dogs"),
             [
                 "Demon Dogs",
             ],
             attrgetter("name"),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             ItalianRestaurant.objects.filter(address="1234 W. Ash"),
             [
                 "Ristorante Miron",
@@ -449,12 +391,6 @@ class ModelInheritanceDataTests(TestCase):
         with self.assertRaises(Place.MultipleObjectsReturned):
             Restaurant.objects.get()
 
-    def test_inherited_not_updated_exception(self):
-        # NotUpdated is also inherited.
-        obj = Restaurant(id=999)
-        with self.assertRaises(Place.NotUpdated):
-            obj.save(update_fields={"name"})
-
     def test_related_objects_for_inherited_models(self):
         # Related objects work just as they normally do.
         s1 = Supplier.objects.create(name="Joe's Chickens", address="123 Sesame St")
@@ -469,12 +405,12 @@ class ModelInheritanceDataTests(TestCase):
             p.restaurant
 
         self.assertEqual(p.supplier, s1)
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             self.italian_restaurant.provider.order_by("-name"),
             ["Luigi's Pasta", "Joe's Chickens"],
             attrgetter("name"),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Restaurant.objects.filter(provider__name__contains="Chickens"),
             [
                 "Ristorante Miron",
@@ -482,7 +418,7 @@ class ModelInheritanceDataTests(TestCase):
             ],
             attrgetter("name"),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             ItalianRestaurant.objects.filter(provider__name__contains="Chickens"),
             [
                 "Ristorante Miron",
@@ -579,14 +515,14 @@ class ModelInheritanceDataTests(TestCase):
             name="Central market",
             address="610 some street",
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Place.objects.filter(supplier__isnull=False),
             [
                 "Central market",
             ],
             attrgetter("name"),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Place.objects.filter(supplier__isnull=True).order_by("name"),
             [
                 "Demon Dogs",
@@ -601,7 +537,7 @@ class ModelInheritanceDataTests(TestCase):
             name="Central market",
             address="610 some street",
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Place.objects.exclude(supplier__isnull=False).order_by("name"),
             [
                 "Demon Dogs",
@@ -609,7 +545,7 @@ class ModelInheritanceDataTests(TestCase):
             ],
             attrgetter("name"),
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Place.objects.exclude(supplier__isnull=True),
             [
                 "Central market",

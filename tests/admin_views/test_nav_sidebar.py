@@ -1,6 +1,5 @@
-from playwright_tests import AdminPlaywrightTestCase
-
 from django.contrib import admin
+from django.contrib.admin.tests import AdminSeleniumTestCase
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from django.urls import path, reverse
@@ -44,29 +43,21 @@ class AdminSidebarTests(TestCase):
     def test_sidebar_not_on_index(self):
         response = self.client.get(reverse("test_with_sidebar:index"))
         self.assertContains(response, '<div class="main" id="main">')
-        self.assertNotContains(
-            response, '<nav class="sticky" id="nav-sidebar" aria-label="Sidebar">'
-        )
+        self.assertNotContains(response, '<nav class="sticky" id="nav-sidebar">')
 
     def test_sidebar_disabled(self):
         response = self.client.get(reverse("test_without_sidebar:index"))
-        self.assertNotContains(
-            response, '<nav class="sticky" id="nav-sidebar" aria-label="Sidebar">'
-        )
+        self.assertNotContains(response, '<nav class="sticky" id="nav-sidebar">')
 
     def test_sidebar_unauthenticated(self):
         self.client.logout()
         response = self.client.get(reverse("test_with_sidebar:login"))
-        self.assertNotContains(
-            response, '<nav class="sticky" id="nav-sidebar" aria-label="Sidebar">'
-        )
+        self.assertNotContains(response, '<nav class="sticky" id="nav-sidebar">')
 
     def test_sidebar_aria_current_page(self):
         url = reverse("test_with_sidebar:auth_user_changelist")
         response = self.client.get(url)
-        self.assertContains(
-            response, '<nav class="sticky" id="nav-sidebar" aria-label="Sidebar">'
-        )
+        self.assertContains(response, '<nav class="sticky" id="nav-sidebar">')
         self.assertContains(
             response, '<a href="%s" aria-current="page">Users</a>' % url
         )
@@ -89,11 +80,10 @@ class AdminSidebarTests(TestCase):
     def test_sidebar_aria_current_page_missing_without_request_context_processor(self):
         url = reverse("test_with_sidebar:auth_user_changelist")
         response = self.client.get(url)
-        self.assertContains(
-            response, '<nav class="sticky" id="nav-sidebar" aria-label="Sidebar">'
-        )
+        self.assertContains(response, '<nav class="sticky" id="nav-sidebar">')
         # Does not include aria-current attribute.
         self.assertContains(response, '<a href="%s">Users</a>' % url)
+        self.assertNotContains(response, "aria-current")
 
     @override_settings(DEBUG=True)
     def test_included_app_list_template_context_fully_set(self):
@@ -111,16 +101,15 @@ class AdminSidebarTests(TestCase):
         self.assertContains(response, '<tr class="model-héllo current-model">')
         self.assertContains(
             response,
-            '<th scope="row" id="admin_views-héllo">'
+            '<th scope="row">'
             '<a href="/test_sidebar/admin/admin_views/h%C3%A9llo/" aria-current="page">'
             "Héllos</a></th>",
-            html=True,
         )
 
 
 @override_settings(ROOT_URLCONF="admin_views.test_nav_sidebar")
-class PlaywrightTests(AdminPlaywrightTestCase):
-    available_apps = ["admin_views"] + AdminPlaywrightTestCase.available_apps
+class SeleniumTests(AdminSeleniumTestCase):
+    available_apps = ["admin_views"] + AdminSeleniumTestCase.available_apps
 
     def setUp(self):
         self.superuser = User.objects.create_superuser(
@@ -133,80 +122,105 @@ class PlaywrightTests(AdminPlaywrightTestCase):
             password="secret",
             login_url=reverse("test_with_sidebar:index"),
         )
-        self.page.local_storage.remove_item("django.admin.navSidebarIsOpen")
+        self.selenium.execute_script(
+            "localStorage.removeItem('django.admin.navSidebarIsOpen')"
+        )
 
     def test_sidebar_starts_open(self):
-        self.page.goto(
+        from selenium.webdriver.common.by import By
+
+        self.selenium.get(
             self.live_server_url + reverse("test_with_sidebar:auth_user_changelist")
         )
-        main_element = self.page.locator("#main")
-        self.expect(main_element).to_contain_class("shifted")
+        main_element = self.selenium.find_element(By.CSS_SELECTOR, "#main")
+        self.assertIn("shifted", main_element.get_attribute("class").split())
 
     def test_sidebar_can_be_closed(self):
-        self.page.goto(
+        from selenium.webdriver.common.by import By
+
+        self.selenium.get(
             self.live_server_url + reverse("test_with_sidebar:auth_user_changelist")
         )
-        toggle_button = self.page.locator("#toggle-nav-sidebar")
-        self.expect(toggle_button).to_have_role("button")
-        self.expect(toggle_button).to_have_accessible_name("Toggle navigation")
-        nav_sidebar = self.page.locator("#nav-sidebar")
-        self.expect(nav_sidebar).to_have_attribute("aria-expanded", "true")
-        self.expect(nav_sidebar).to_be_visible()
+        toggle_button = self.selenium.find_element(
+            By.CSS_SELECTOR, "#toggle-nav-sidebar"
+        )
+        self.assertEqual(toggle_button.tag_name, "button")
+        self.assertEqual(toggle_button.get_attribute("aria-label"), "Toggle navigation")
+        for link in self.selenium.find_elements(By.CSS_SELECTOR, "#nav-sidebar a"):
+            self.assertEqual(link.get_attribute("tabIndex"), "0")
+        filter_input = self.selenium.find_element(By.CSS_SELECTOR, "#nav-filter")
+        self.assertEqual(filter_input.get_attribute("tabIndex"), "0")
         toggle_button.click()
-
-        # Hidden sidebar is not visible.
-        self.expect(nav_sidebar).to_have_attribute("aria-expanded", "false")
-        self.expect(nav_sidebar).to_be_hidden()
-        main_element = self.page.locator("#main")
-        self.expect(main_element).not_to_contain_class("shifted")
+        # Hidden sidebar is not reachable via keyboard navigation.
+        for link in self.selenium.find_elements(By.CSS_SELECTOR, "#nav-sidebar a"):
+            self.assertEqual(link.get_attribute("tabIndex"), "-1")
+        filter_input = self.selenium.find_element(By.CSS_SELECTOR, "#nav-filter")
+        self.assertEqual(filter_input.get_attribute("tabIndex"), "-1")
+        main_element = self.selenium.find_element(By.CSS_SELECTOR, "#main")
+        self.assertNotIn("shifted", main_element.get_attribute("class").split())
 
     def test_sidebar_state_persists(self):
-        self.page.goto(
+        from selenium.webdriver.common.by import By
+
+        self.selenium.get(
             self.live_server_url + reverse("test_with_sidebar:auth_user_changelist")
         )
         self.assertIsNone(
-            self.page.local_storage.get_item("django.admin.navSidebarIsOpen")
+            self.selenium.execute_script(
+                "return localStorage.getItem('django.admin.navSidebarIsOpen')"
+            )
         )
-        toggle_button = self.page.locator("#toggle-nav-sidebar")
+        toggle_button = self.selenium.find_element(
+            By.CSS_SELECTOR, "#toggle-nav-sidebar"
+        )
         toggle_button.click()
         self.assertEqual(
-            self.page.local_storage.get_item("django.admin.navSidebarIsOpen"),
+            self.selenium.execute_script(
+                "return localStorage.getItem('django.admin.navSidebarIsOpen')"
+            ),
             "false",
         )
-        self.page.goto(
+        self.selenium.get(
             self.live_server_url + reverse("test_with_sidebar:auth_user_changelist")
         )
-        main_element = self.page.locator("#main")
-        self.expect(main_element).not_to_contain_class("shifted")
+        main_element = self.selenium.find_element(By.CSS_SELECTOR, "#main")
+        self.assertNotIn("shifted", main_element.get_attribute("class").split())
 
-        toggle_button = self.page.locator("#toggle-nav-sidebar")
-        # Hidden sidebar is not visible.
-        nav_sidebar = self.page.locator("#nav-sidebar")
-        self.expect(nav_sidebar).to_have_attribute("aria-expanded", "false")
-        self.expect(nav_sidebar).to_be_hidden()
+        toggle_button = self.selenium.find_element(
+            By.CSS_SELECTOR, "#toggle-nav-sidebar"
+        )
+        # Hidden sidebar is not reachable via keyboard navigation.
+        for link in self.selenium.find_elements(By.CSS_SELECTOR, "#nav-sidebar a"):
+            self.assertEqual(link.get_attribute("tabIndex"), "-1")
+        filter_input = self.selenium.find_element(By.CSS_SELECTOR, "#nav-filter")
+        self.assertEqual(filter_input.get_attribute("tabIndex"), "-1")
         toggle_button.click()
-        self.expect(nav_sidebar).to_have_attribute("aria-expanded", "true")
-        self.expect(nav_sidebar).to_be_visible()
+        for link in self.selenium.find_elements(By.CSS_SELECTOR, "#nav-sidebar a"):
+            self.assertEqual(link.get_attribute("tabIndex"), "0")
+        filter_input = self.selenium.find_element(By.CSS_SELECTOR, "#nav-filter")
+        self.assertEqual(filter_input.get_attribute("tabIndex"), "0")
         self.assertEqual(
-            self.page.local_storage.get_item("django.admin.navSidebarIsOpen"),
+            self.selenium.execute_script(
+                "return localStorage.getItem('django.admin.navSidebarIsOpen')"
+            ),
             "true",
         )
-        self.page.goto(
+        self.selenium.get(
             self.live_server_url + reverse("test_with_sidebar:auth_user_changelist")
         )
-        main_element = self.page.locator("#main")
-        self.expect(main_element).to_contain_class("shifted")
+        main_element = self.selenium.find_element(By.CSS_SELECTOR, "#main")
+        self.assertIn("shifted", main_element.get_attribute("class").split())
 
     def test_sidebar_filter_persists(self):
-        self.page.goto(
+        from selenium.webdriver.common.by import By
+
+        self.selenium.get(
             self.live_server_url + reverse("test_with_sidebar:auth_user_changelist")
         )
-        self.assertIsNone(
-            self.page.session_storage.get_item("django.admin.navSidebarFilterValue")
+        filter_value_script = (
+            "return sessionStorage.getItem('django.admin.navSidebarFilterValue')"
         )
-        filter_input = self.page.locator("#nav-filter")
-        filter_input.fill("users")
-        self.assertEqual(
-            self.page.session_storage.get_item("django.admin.navSidebarFilterValue"),
-            "users",
-        )
+        self.assertIsNone(self.selenium.execute_script(filter_value_script))
+        filter_input = self.selenium.find_element(By.CSS_SELECTOR, "#nav-filter")
+        filter_input.send_keys("users")
+        self.assertEqual(self.selenium.execute_script(filter_value_script), "users")

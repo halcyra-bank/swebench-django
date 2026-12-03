@@ -10,7 +10,10 @@ from .settings import FLATPAGES_TEMPLATES
 class TestDataMixin:
     @classmethod
     def setUpTestData(cls):
-        cls.site1 = Site.objects.get()
+        # don't use the manager because we want to ensure the site exists
+        # with pk=1, regardless of whether or not it already exists.
+        cls.site1 = Site(pk=1, domain="example.com", name="example.com")
+        cls.site1.save()
         cls.fp1 = FlatPage.objects.create(
             url="/flatpage/",
             title="A Flatpage",
@@ -62,6 +65,7 @@ class TestDataMixin:
     ],
     ROOT_URLCONF="flatpages_tests.urls",
     TEMPLATES=FLATPAGES_TEMPLATES,
+    SITE_ID=1,
 )
 class FlatpageViewTests(TestDataMixin, TestCase):
     def test_view_flatpage(self):
@@ -125,6 +129,7 @@ class FlatpageViewTests(TestDataMixin, TestCase):
     ],
     ROOT_URLCONF="flatpages_tests.urls",
     TEMPLATES=FLATPAGES_TEMPLATES,
+    SITE_ID=1,
 )
 class FlatpageViewAppendSlashTests(TestDataMixin, TestCase):
     def test_redirect_view_flatpage(self):

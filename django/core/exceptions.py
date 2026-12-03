@@ -1,7 +1,6 @@
 """
-Global Django exception classes.
+Global Django exception and warning classes.
 """
-
 import operator
 
 from django.utils.hashable import make_hashable
@@ -23,10 +22,6 @@ class ObjectDoesNotExist(Exception):
     """The requested object does not exist"""
 
     silent_variable_failure = True
-
-
-class ObjectNotUpdated(Exception):
-    """The updated object no longer exists."""
 
 
 class MultipleObjectsReturned(Exception):
@@ -58,7 +53,7 @@ class DisallowedHost(SuspiciousOperation):
 
 
 class DisallowedRedirect(SuspiciousOperation):
-    """Redirect was too long or scheme was not in allowed list."""
+    """Redirect to scheme not in allowed list"""
 
     pass
 
@@ -67,15 +62,6 @@ class TooManyFieldsSent(SuspiciousOperation):
     """
     The number of fields in a GET or POST request exceeded
     settings.DATA_UPLOAD_MAX_NUMBER_FIELDS.
-    """
-
-    pass
-
-
-class TooManyFilesSent(SuspiciousOperation):
-    """
-    The number of fields in a GET or POST request exceeded
-    settings.DATA_UPLOAD_MAX_NUMBER_FILES.
     """
 
     pass
@@ -128,12 +114,6 @@ class ImproperlyConfigured(Exception):
 
 class FieldError(Exception):
     """Some kind of problem with a model field."""
-
-    pass
-
-
-class FieldFetchBlocked(FieldError):
-    """On-demand fetching of a model field blocked."""
 
     pass
 
@@ -249,12 +229,6 @@ class ValidationError(Exception):
 
 class EmptyResultSet(Exception):
     """A database query predicate is impossible."""
-
-    pass
-
-
-class FullResultSet(Exception):
-    """A database query predicate that matches everything."""
 
     pass
 

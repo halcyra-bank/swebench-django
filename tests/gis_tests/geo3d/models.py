@@ -58,7 +58,7 @@ class SimpleModel(models.Model):
 
 
 class Point2D(SimpleModel):
-    point = models.PointField(null=True)
+    point = models.PointField()
 
 
 class Point3D(SimpleModel):

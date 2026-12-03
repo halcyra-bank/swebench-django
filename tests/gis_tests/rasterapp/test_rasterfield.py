@@ -1,27 +1,18 @@
 import json
-from pathlib import Path
-from unittest import mock
 
 from django.contrib.gis.db.models.fields import BaseSpatialField
 from django.contrib.gis.db.models.functions import Distance
-from django.contrib.gis.db.models.lookups import (
-    DistanceLookupBase,
-    GISLookup,
-    RasterBandTransform,
-)
-from django.contrib.gis.gdal import GDALException, GDALRaster
-from django.contrib.gis.gdal.driver import Driver
+from django.contrib.gis.db.models.lookups import DistanceLookupBase, GISLookup
+from django.contrib.gis.gdal import GDALRaster
 from django.contrib.gis.geos import GEOSGeometry
 from django.contrib.gis.measure import D
 from django.contrib.gis.shortcuts import numpy
 from django.db import connection
 from django.db.models import F, Func, Q
-from django.forms import modelform_factory
-from django.test import SimpleTestCase, TransactionTestCase, skipUnlessDBFeature
+from django.test import TransactionTestCase, skipUnlessDBFeature
 from django.test.utils import CaptureQueriesContext
 
 from ..data.rasters.textrasters import JSON_RASTER
-from ..test_data import TEST_DATA
 from .models import RasterModel, RasterRelatedModel
 
 
@@ -56,36 +47,6 @@ class RasterFieldTest(TransactionTestCase):
         r = RasterModel.objects.create(rast=None)
         r.refresh_from_db()
         self.assertIsNone(r.rast)
-
-    def test_dict_assignment_rejects_non_memory_drivers(self):
-        rast = json.loads(JSON_RASTER)
-        path = Path(TEST_DATA) / "rasters" / "new_raster.tif"
-
-        # The default MEM driver is fine.
-        rast["name"] = str(path)
-        r = RasterModel(rast=rast)
-        r.rast
-
-        # Other drivers are not.
-        rast["driver"] = "tif"
-        r = RasterModel(rast=rast)
-        msg = (
-            "Only in-memory (MEM) data definitions can be assigned to "
-            "RasterField (got: 'tif'). Wrap the definition in GDALRaster() to "
-            "use another driver."
-        )
-        with self.assertRaisesMessage(GDALException, msg):
-            r.rast
-        # Explicitly wrap in GDALRaster instead.
-        self.addCleanup(path.unlink)
-        r = RasterModel(rast=GDALRaster(rast))
-        self.assertIs(path.exists(), True)
-
-        # No exception for virtual filepaths: some drivers still write to disk.
-        rast["name"] = "/vsimem/raster.tif"
-        r = RasterModel(rast=rast)
-        with self.assertRaisesMessage(GDALException, msg):
-            r.rast
 
     def test_access_band_data_directly_from_queryset(self):
         RasterModel.objects.create(rast=JSON_RASTER)
@@ -194,15 +155,6 @@ class RasterFieldTest(TransactionTestCase):
         for val, exp in zip(r.rast.geotransform, expected):
             self.assertAlmostEqual(exp, val)
 
-    def test_instantiate_raster_driver_from_index(self):
-        rast = json.loads(JSON_RASTER)
-        # Update driver to the index for MEM (varies by build).
-        rast["driver"] = next(
-            i for i in range(Driver.driver_count()) if Driver(i).name == "MEM"
-        )
-        r = RasterModel.objects.create(rast=rast)
-        self.assertEqual(r.rast.driver.name, "MEM")
-
     def test_verbose_name_arg(self):
         """
         RasterField should accept a positional verbose name argument.
@@ -255,7 +207,7 @@ class RasterFieldTest(TransactionTestCase):
                     (stx_pnt, 0, 500),
                     (stx_pnt, D(km=1000)),
                     (rast, 500),
-                    (GDALRaster(json.loads(JSON_RASTER)), 500),
+                    (json.loads(JSON_RASTER), 500),
                 ]
             elif name == "relate":
                 # Set lookup values for the relate lookup.
@@ -266,7 +218,7 @@ class RasterFieldTest(TransactionTestCase):
                     (stx_pnt, 0, "T*T***FF*"),
                     (stx_pnt, "T*T***FF*"),
                     (rast, "T*T***FF*"),
-                    (GDALRaster(json.loads(JSON_RASTER)), "T*T***FF*"),
+                    (json.loads(JSON_RASTER), "T*T***FF*"),
                 ]
             elif name == "isvalid":
                 # The isvalid lookup doesn't make sense for rasters.
@@ -280,7 +232,7 @@ class RasterFieldTest(TransactionTestCase):
                     (stx_pnt, 0),
                     stx_pnt,
                     rast,
-                    GDALRaster(json.loads(JSON_RASTER)),
+                    json.loads(JSON_RASTER),
                 ]
             else:
                 # Override band lookup for these, as it's not supported.
@@ -293,7 +245,7 @@ class RasterFieldTest(TransactionTestCase):
                     stx_pnt,
                     stx_pnt,
                     rast,
-                    GDALRaster(json.loads(JSON_RASTER)),
+                    json.loads(JSON_RASTER),
                 ]
 
             # Create query filter combinations.
@@ -321,21 +273,6 @@ class RasterFieldTest(TransactionTestCase):
             qs = RasterModel.objects.filter(Q(**combos[0]) & Q(**combos[1]))
             self.assertIn(qs.count(), [0, 1])
 
-    def test_geometry_lookup_falls_back_to_default_max_geom_collections(self):
-        def make_geom(depth):
-            geom = "POINT(0 0)"
-            for _ in range(depth):
-                geom = f"GEOMETRYCOLLECTION({geom})"
-            return geom
-
-        msg = "WKT contains too many possible GeometryCollections."
-        # RasterField has no max_geom_collections, so the module default
-        # (patched here) applies. Under the limit parses; over it is rejected.
-        with mock.patch("django.contrib.gis.db.models.fields.MAX_GEOM_COLLECTIONS", 5):
-            self.assertEqual(RasterModel.objects.filter(rast=make_geom(4)).count(), 0)
-            with self.assertRaisesMessage(ValueError, msg):
-                RasterModel.objects.filter(rast=make_geom(6))
-
     def test_dwithin_gis_lookup_output_with_rasters(self):
         """
         Check the logical functionality of the dwithin lookup for different
@@ -348,6 +285,14 @@ class RasterFieldTest(TransactionTestCase):
 
         # Filter raster with different lookup raster formats.
         qs = RasterModel.objects.filter(rastprojected__dwithin=(rast, D(km=1)))
+        self.assertEqual(qs.count(), 1)
+
+        qs = RasterModel.objects.filter(
+            rastprojected__dwithin=(json.loads(JSON_RASTER), D(km=1))
+        )
+        self.assertEqual(qs.count(), 1)
+
+        qs = RasterModel.objects.filter(rastprojected__dwithin=(JSON_RASTER, D(km=1)))
         self.assertEqual(qs.count(), 1)
 
         # Filter in an unprojected coordinate system.
@@ -411,47 +356,6 @@ class RasterFieldTest(TransactionTestCase):
         with self.assertRaisesMessage(ValueError, msg):
             qs.count()
 
-    def test_lookup_invalid_band_rhs(self):
-        rast = GDALRaster(json.loads(JSON_RASTER))
-        qs = RasterModel.objects.filter(rast__contains=(rast, "evil"))
-        msg = "Band index must be an integer, but got 'str'."
-        with self.assertRaisesMessage(TypeError, msg):
-            qs.count()
-
-    def test_lookup_invalid_band_lhs(self):
-        """
-        Typical left-hand side usage is protected against non-integers, but for
-        defense-in-depth purposes, construct custom lookups that evade the
-        `int()` and `+ 1` checks in the lookups shipped by django.contrib.gis.
-        """
-
-        # Evade the int() call in RasterField.get_transform().
-        class MyRasterBandTransform(RasterBandTransform):
-            band_index = "evil"
-
-            def process_band_indices(self, *args, **kwargs):
-                self.band_lhs = self.lhs.band_index
-                self.band_rhs, *self.rhs_params = self.rhs_params
-
-        # Evade the `+ 1` call in BaseSpatialField.process_band_indices().
-        ContainsLookup = RasterModel._meta.get_field("rast").get_lookup("contains")
-
-        class MyContainsLookup(ContainsLookup):
-            def process_band_indices(self, *args, **kwargs):
-                self.band_lhs = self.lhs.band_index
-                self.band_rhs, *self.rhs_params = self.rhs_params
-
-        RasterField = RasterModel._meta.get_field("rast")
-        RasterField.register_lookup(MyContainsLookup, "contains")
-        self.addCleanup(RasterField.register_lookup, ContainsLookup, "contains")
-
-        qs = RasterModel.objects.annotate(
-            transformed=MyRasterBandTransform("rast")
-        ).filter(transformed__contains=(F("transformed"), 1))
-        msg = "Band index must be an integer, but got 'str'."
-        with self.assertRaisesMessage(TypeError, msg):
-            list(qs)
-
     def test_isvalid_lookup_with_raster_error(self):
         qs = RasterModel.objects.filter(rast__isvalid=True)
         msg = (
@@ -510,8 +414,13 @@ class RasterFieldTest(TransactionTestCase):
         self.assertEqual(qs.count(), 0)
 
     def test_lookup_value_error(self):
+        # Test with invalid dict lookup parameter
+        obj = {}
+        msg = "Couldn't create spatial object from lookup value '%s'." % obj
+        with self.assertRaisesMessage(ValueError, msg):
+            RasterModel.objects.filter(geom__intersects=obj)
         # Test with invalid string lookup parameter
-        obj = "POINT()"
+        obj = "00000"
         msg = "Couldn't create spatial object from lookup value '%s'." % obj
         with self.assertRaisesMessage(ValueError, msg):
             RasterModel.objects.filter(geom__intersects=obj)
@@ -540,16 +449,8 @@ class RasterFieldTest(TransactionTestCase):
     def test_lhs_with_index_rhs_without_index(self):
         with CaptureQueriesContext(connection) as queries:
             RasterModel.objects.filter(
-                rast__0__contains=GDALRaster(json.loads(JSON_RASTER))
+                rast__0__contains=json.loads(JSON_RASTER)
             ).exists()
         # It's easier to check the indexes in the generated SQL than to write
         # tests that cover all index combinations.
         self.assertRegex(queries[-1]["sql"], r"WHERE ST_Contains\([^)]*, 1, [^)]*, 1\)")
-
-
-class RasterFieldFormTest(SimpleTestCase):
-    def test_raster_field_defaults_editable_false(self):
-        RasterModelForm = modelform_factory(RasterModel, fields="__all__")
-        self.assertNotIn("rast", RasterModelForm.base_fields)
-        # Defined with editable=True, should implement validation.
-        self.assertIn("rastprojected", RasterModelForm.base_fields)

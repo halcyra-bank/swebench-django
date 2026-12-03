@@ -20,16 +20,13 @@ from .models import (
 )
 
 try:
+    from psycopg2.extras import DateRange, DateTimeTZRange, NumericRange
+
     from django.contrib.postgres import fields as pg_fields
     from django.contrib.postgres import forms as pg_forms
     from django.contrib.postgres.validators import (
         RangeMaxValueValidator,
         RangeMinValueValidator,
-    )
-    from django.db.backends.postgresql.psycopg_any import (
-        DateRange,
-        DateTimeTZRange,
-        NumericRange,
     )
 except ImportError:
     pass
@@ -293,7 +290,7 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_contains(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             RangesModel.objects.filter(ints__contains=8),
             [self.objs[0], self.objs[1]],
         )
@@ -304,33 +301,14 @@ class TestQuerying(PostgreSQLTestCase):
             [self.objs[0]],
         )
 
-    def test_decimal_contains_range(self):
-        decimals = RangesModel.objects.bulk_create(
-            [
-                RangesModel(decimals=NumericRange(None, 10)),
-                RangesModel(decimals=NumericRange(10, None)),
-                RangesModel(decimals=NumericRange(5, 15)),
-                RangesModel(decimals=NumericRange(5, 15, "(]")),
-            ]
-        )
-        for contains, objs in [
-            (199, [decimals[1]]),
-            (1, [decimals[0]]),
-            (15, [decimals[1], decimals[3]]),
-        ]:
-            with self.subTest(decimal_contains=contains):
-                self.assertCountEqual(
-                    RangesModel.objects.filter(decimals__contains=contains), objs
-                )
-
     def test_contained_by(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             RangesModel.objects.filter(ints__contained_by=NumericRange(0, 20)),
             [self.objs[0], self.objs[1], self.objs[3]],
         )
 
     def test_overlap(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             RangesModel.objects.filter(ints__overlap=NumericRange(3, 8)),
             [self.objs[0], self.objs[1]],
         )
@@ -354,13 +332,13 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_not_gt(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             RangesModel.objects.filter(ints__not_gt=NumericRange(5, 10)),
             [self.objs[0], self.objs[2]],
         )
 
     def test_adjacent_to(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             RangesModel.objects.filter(ints__adjacent_to=NumericRange(0, 5)),
             [self.objs[1], self.objs[2]],
         )
@@ -378,7 +356,7 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_startswith_chaining(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             RangesModel.objects.filter(ints__startswith__gte=0),
             [self.objs[0], self.objs[1]],
         )
@@ -404,7 +382,7 @@ class TestQuerying(PostgreSQLTestCase):
         ]
         for lookup, filter_arg, excepted_result in tests:
             with self.subTest(lookup=lookup, filter_arg=filter_arg):
-                self.assertCountEqual(
+                self.assertSequenceEqual(
                     RangesModel.objects.filter(**{"decimals__%s" % lookup: filter_arg}),
                     excepted_result,
                 )
@@ -516,7 +494,7 @@ class TestQueryingWithRanges(PostgreSQLTestCase):
         objs = SmallAutoFieldModel.objects.bulk_create(
             [SmallAutoFieldModel() for i in range(1, 5)]
         )
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             SmallAutoFieldModel.objects.filter(
                 id__contained_by=NumericRange(objs[1].pk, objs[3].pk),
             ),
@@ -527,7 +505,7 @@ class TestQueryingWithRanges(PostgreSQLTestCase):
         objs = RangeLookupsModel.objects.bulk_create(
             [RangeLookupsModel() for i in range(1, 5)]
         )
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             RangeLookupsModel.objects.filter(
                 id__contained_by=NumericRange(objs[1].pk, objs[3].pk),
             ),
@@ -538,7 +516,7 @@ class TestQueryingWithRanges(PostgreSQLTestCase):
         objs = BigAutoFieldModel.objects.bulk_create(
             [BigAutoFieldModel() for i in range(1, 5)]
         )
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             BigAutoFieldModel.objects.filter(
                 id__contained_by=NumericRange(objs[1].pk, objs[3].pk),
             ),
@@ -585,8 +563,8 @@ class TestSerialization(PostgreSQLSimpleTestCase):
 
     lower_date = datetime.date(2014, 1, 1)
     upper_date = datetime.date(2014, 2, 2)
-    lower_dt = datetime.datetime(2014, 1, 1, 0, 0, 0, tzinfo=datetime.UTC)
-    upper_dt = datetime.datetime(2014, 2, 2, 12, 12, 12, tzinfo=datetime.UTC)
+    lower_dt = datetime.datetime(2014, 1, 1, 0, 0, 0, tzinfo=datetime.timezone.utc)
+    upper_dt = datetime.datetime(2014, 2, 2, 12, 12, 12, tzinfo=datetime.timezone.utc)
 
     def test_dumping(self):
         instance = RangesModel(
@@ -653,7 +631,7 @@ class TestValidators(PostgreSQLSimpleTestCase):
     def test_max(self):
         validator = RangeMaxValueValidator(5)
         validator(NumericRange(0, 5))
-        msg = "Ensure that the upper bound of the range is not greater than 5."
+        msg = "Ensure that this range is completely less than or equal to 5."
         with self.assertRaises(exceptions.ValidationError) as cm:
             validator(NumericRange(0, 10))
         self.assertEqual(cm.exception.messages[0], msg)
@@ -664,7 +642,7 @@ class TestValidators(PostgreSQLSimpleTestCase):
     def test_min(self):
         validator = RangeMinValueValidator(5)
         validator(NumericRange(10, 15))
-        msg = "Ensure that the lower bound of the range is not less than 5."
+        msg = "Ensure that this range is completely greater than or equal to 5."
         with self.assertRaises(exceptions.ValidationError) as cm:
             validator(NumericRange(0, 10))
         self.assertEqual(cm.exception.messages[0], msg)
@@ -842,21 +820,21 @@ class TestFormField(PostgreSQLSimpleTestCase):
 
     def test_integer_invalid_lower(self):
         field = pg_forms.IntegerRangeField()
-        msg = "Enter a whole number."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["a", "2"])
+        self.assertEqual(cm.exception.messages[0], "Enter a whole number.")
 
     def test_integer_invalid_upper(self):
         field = pg_forms.IntegerRangeField()
-        msg = "Enter a whole number."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["1", "b"])
+        self.assertEqual(cm.exception.messages[0], "Enter a whole number.")
 
     def test_integer_required(self):
         field = pg_forms.IntegerRangeField(required=True)
-        msg = "This field is required."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["", ""])
+        self.assertEqual(cm.exception.messages[0], "This field is required.")
         value = field.clean([1, ""])
         self.assertEqual(value, NumericRange(1, None))
 
@@ -884,21 +862,21 @@ class TestFormField(PostgreSQLSimpleTestCase):
 
     def test_decimal_invalid_lower(self):
         field = pg_forms.DecimalRangeField()
-        msg = "Enter a number."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["a", "3.1415926"])
+        self.assertEqual(cm.exception.messages[0], "Enter a number.")
 
     def test_decimal_invalid_upper(self):
         field = pg_forms.DecimalRangeField()
-        msg = "Enter a number."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["1.61803399", "b"])
+        self.assertEqual(cm.exception.messages[0], "Enter a number.")
 
     def test_decimal_required(self):
         field = pg_forms.DecimalRangeField(required=True)
-        msg = "This field is required."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["", ""])
+        self.assertEqual(cm.exception.messages[0], "This field is required.")
         value = field.clean(["1.61803399", ""])
         self.assertEqual(value, NumericRange(Decimal("1.61803399"), None))
 
@@ -926,21 +904,21 @@ class TestFormField(PostgreSQLSimpleTestCase):
 
     def test_date_invalid_lower(self):
         field = pg_forms.DateRangeField()
-        msg = "Enter a valid date."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["a", "2013-04-09"])
+        self.assertEqual(cm.exception.messages[0], "Enter a valid date.")
 
     def test_date_invalid_upper(self):
         field = pg_forms.DateRangeField()
-        msg = "Enter a valid date."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["2013-04-09", "b"])
+        self.assertEqual(cm.exception.messages[0], "Enter a valid date.")
 
     def test_date_required(self):
         field = pg_forms.DateRangeField(required=True)
-        msg = "This field is required."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["", ""])
+        self.assertEqual(cm.exception.messages[0], "This field is required.")
         value = field.clean(["1976-04-16", ""])
         self.assertEqual(value, DateRange(datetime.date(1976, 4, 16), None))
 
@@ -986,21 +964,21 @@ class TestFormField(PostgreSQLSimpleTestCase):
 
     def test_datetime_invalid_lower(self):
         field = pg_forms.DateTimeRangeField()
-        msg = "Enter a valid date/time."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["45", "2013-04-09 11:45"])
+        self.assertEqual(cm.exception.messages[0], "Enter a valid date/time.")
 
     def test_datetime_invalid_upper(self):
         field = pg_forms.DateTimeRangeField()
-        msg = "Enter a valid date/time."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["2013-04-09 11:45", "sweet pickles"])
+        self.assertEqual(cm.exception.messages[0], "Enter a valid date/time.")
 
     def test_datetime_required(self):
         field = pg_forms.DateTimeRangeField(required=True)
-        msg = "This field is required."
-        with self.assertRaisesMessage(exceptions.ValidationError, msg):
+        with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean(["", ""])
+        self.assertEqual(cm.exception.messages[0], "This field is required.")
         value = field.clean(["2013-04-09 11:45", ""])
         self.assertEqual(
             value, DateTimeTZRange(datetime.datetime(2013, 4, 9, 11, 45), None)
@@ -1011,7 +989,7 @@ class TestFormField(PostgreSQLSimpleTestCase):
         field = pg_forms.DateTimeRangeField()
         value = field.prepare_value(
             DateTimeTZRange(
-                datetime.datetime(2015, 5, 22, 16, 6, 33, tzinfo=datetime.UTC),
+                datetime.datetime(2015, 5, 22, 16, 6, 33, tzinfo=datetime.timezone.utc),
                 None,
             )
         )

@@ -1,26 +1,20 @@
 import datetime
 from decimal import Decimal
-from itertools import chain
-from unittest import skipUnless
 
 from django.core.exceptions import FieldDoesNotExist, FieldError
-from django.db import connection
 from django.db.models import (
     BooleanField,
     Case,
     CharField,
     Count,
-    DateField,
     DateTimeField,
     DecimalField,
     Exists,
     ExpressionWrapper,
     F,
-    FilteredRelation,
     FloatField,
     Func,
     IntegerField,
-    JSONField,
     Max,
     OuterRef,
     Q,
@@ -30,20 +24,9 @@ from django.db.models import (
     When,
 )
 from django.db.models.expressions import RawSQL
-from django.db.models.functions import (
-    Cast,
-    Coalesce,
-    ExtractYear,
-    Floor,
-    Length,
-    Lower,
-    Trim,
-    TruncMonth,
-)
-from django.db.models.sql.query import get_field_names_from_opts
+from django.db.models.functions import Coalesce, ExtractYear, Floor, Length, Lower, Trim
 from django.test import TestCase, skipUnlessDBFeature
 from django.test.utils import register_lookup
-from django.utils.deprecation import RemovedInDjango2028Warning
 
 from .models import (
     Author,
@@ -51,7 +34,6 @@ from .models import (
     Company,
     DepartmentStore,
     Employee,
-    JsonModel,
     Publisher,
     Store,
     Ticket,
@@ -300,13 +282,6 @@ class NonAggregateAnnotationTestCase(TestCase):
         self.assertEqual(len(books), Book.objects.count())
         self.assertTrue(all(book.selected for book in books))
 
-    def test_full_expression_wrapped_annotation(self):
-        books = Book.objects.annotate(
-            selected=Coalesce(~Q(pk__in=[]), True),
-        )
-        self.assertEqual(len(books), Book.objects.count())
-        self.assertTrue(all(book.selected for book in books))
-
     def test_full_expression_annotation_with_aggregation(self):
         qs = Book.objects.filter(isbn="159059725").annotate(
             selected=ExpressionWrapper(~Q(pk__in=[]), output_field=BooleanField()),
@@ -317,7 +292,7 @@ class NonAggregateAnnotationTestCase(TestCase):
     def test_aggregate_over_full_expression_annotation(self):
         qs = Book.objects.annotate(
             selected=ExpressionWrapper(~Q(pk__in=[]), output_field=BooleanField()),
-        ).aggregate(selected__sum=Sum(Cast("selected", IntegerField())))
+        ).aggregate(Sum("selected"))
         self.assertEqual(qs["selected__sum"], Book.objects.count())
 
     def test_empty_queryset_annotation(self):
@@ -475,27 +450,6 @@ class NonAggregateAnnotationTestCase(TestCase):
                 )
             )
 
-    def test_values_wrong_annotation(self):
-        expected_message = (
-            "Cannot resolve keyword 'annotation_typo' into field. Choices are: %s"
-        )
-        article_fields = ", ".join(
-            ["annotation"] + sorted(get_field_names_from_opts(Book._meta))
-        )
-        with self.assertRaisesMessage(FieldError, expected_message % article_fields):
-            Book.objects.annotate(annotation=Value(1)).values_list("annotation_typo")
-
-    def test_chained_values_masked_annotation_error_message(self):
-        msg = (
-            "Cannot select the 'author_id' alias. It was excluded by a "
-            "previous values() or values_list() call. Include 'author_id' in "
-            "that call to select it."
-        )
-        with self.assertRaisesMessage(FieldError, msg):
-            Book.objects.annotate(
-                author_name=F("authors__name"), author_id=F("authors__id")
-            ).values("author_name").values("author_id")
-
     def test_decimal_annotation(self):
         salary = Decimal(10) ** -Employee._meta.get_field("salary").decimal_places
         Employee.objects.create(
@@ -563,7 +517,7 @@ class NonAggregateAnnotationTestCase(TestCase):
             .order_by("store_name")
         )
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             books,
             ["Amazon.com", "Books.com", "Mamma and Pappa's Books"],
             lambda b: b.store_name,
@@ -588,68 +542,6 @@ class NonAggregateAnnotationTestCase(TestCase):
         self.assertEqual(book["other_rating"], 4)
         self.assertEqual(book["other_isbn"], "155860191")
 
-    def test_values_annotation_with_transform(self):
-        qs = Book.objects.annotate(
-            constant=Value(datetime.date(2026, 1, 1), output_field=DateField())
-        ).values("constant__year")
-        self.assertEqual(qs.get(pk=self.b1.pk)["constant__year"], 2026)
-
-    @register_lookup(CharField, Length)
-    def test_values_transform_on_annotation_of_related_field(self):
-        # Book and Publisher both have a "name" column.
-        qs = Book.objects.annotate(publisher_name=F("publisher__name"))
-        self.assertEqual(
-            qs.values_list("publisher_name__length", flat=True).get(pk=self.b1.pk),
-            len(self.p1.name),
-        )
-
-    def test_values_transform_on_annotation_grouped(self):
-        qs = (
-            Book.objects.filter(pk=self.b1.pk)
-            .annotate(published=TruncMonth("pubdate"))
-            .values("published__year")
-            .annotate(count=Count("pk"))
-        )
-        self.assertEqual(
-            list(qs.values_list("published__year", "count")),
-            [(self.b1.pubdate.year, 1)],
-        )
-
-    def test_values_transform_on_annotation_chained(self):
-        qs = (
-            Book.objects.filter(pk=self.b1.pk)
-            .annotate(published=TruncMonth("pubdate"))
-            .values("published__year")
-        )
-        self.assertEqual(
-            list(qs.values("published__year")),
-            [{"published__year": self.b1.pubdate.year}],
-        )
-
-    def test_values_unsupported_transform_on_annotation(self):
-        """
-        An unsupported transform over an annotation alias reports the
-        unsupported lookup rather than failing while building the column.
-        """
-        msg = (
-            "Unsupported lookup 'not_a_transform' for DateField or join on the "
-            "field not permitted."
-        )
-        with self.assertRaisesMessage(FieldError, msg):
-            Book.objects.annotate(published=TruncMonth("pubdate")).values(
-                "published__not_a_transform"
-            )
-
-    def test_values_fields_annotations_order(self):
-        qs = Book.objects.annotate(other_rating=F("rating") - 1).values(
-            "other_rating", "rating"
-        )
-        book = qs.get(pk=self.b1.pk)
-        self.assertEqual(
-            list(book.items()),
-            [("other_rating", self.b1.rating - 1), ("rating", self.b1.rating)],
-        )
-
     def test_values_with_pk_annotation(self):
         # annotate references a field in values() with pk
         publishers = Publisher.objects.values("id", "book__rating").annotate(
@@ -657,6 +549,21 @@ class NonAggregateAnnotationTestCase(TestCase):
         )
         for publisher in publishers.filter(pk=self.p1.pk):
             self.assertEqual(publisher["book__rating"], publisher["total"])
+
+    @skipUnlessDBFeature("allows_group_by_pk")
+    def test_rawsql_group_by_collapse(self):
+        raw = RawSQL("SELECT MIN(id) FROM annotations_book", [])
+        qs = (
+            Author.objects.values("id")
+            .annotate(
+                min_book_id=raw,
+                count_friends=Count("friends"),
+            )
+            .order_by()
+        )
+        _, _, group_by = qs.query.get_compiler(using="default").pre_sql_setup()
+        self.assertEqual(len(group_by), 1)
+        self.assertNotEqual(raw, group_by[0])
 
     def test_defer_annotation(self):
         """
@@ -702,7 +609,7 @@ class NonAggregateAnnotationTestCase(TestCase):
             .filter(chain="Westfield")
         )
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs,
             [
                 ("Angus & Robinson", "Westfield", True, "155860191"),
@@ -722,7 +629,7 @@ class NonAggregateAnnotationTestCase(TestCase):
 
     def test_order_by_annotation(self):
         authors = Author.objects.annotate(other_age=F("age")).order_by("other_age")
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             authors,
             [
                 25,
@@ -744,7 +651,7 @@ class NonAggregateAnnotationTestCase(TestCase):
             .annotate(age_count=Count("age"))
             .order_by("age_count", "age")
         )
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             authors,
             [
                 (25, 1),
@@ -796,7 +703,8 @@ class NonAggregateAnnotationTestCase(TestCase):
         4. model_related_fields
         """
         store = Store.objects.first()
-        e1 = Employee.objects.create(
+        Employee.objects.create(
+            id=1,
             first_name="Max",
             manager=True,
             last_name="Paine",
@@ -804,7 +712,8 @@ class NonAggregateAnnotationTestCase(TestCase):
             age=23,
             salary=Decimal(50000.00),
         )
-        e2 = Employee.objects.create(
+        Employee.objects.create(
+            id=2,
             first_name="Buffy",
             manager=False,
             last_name="Summers",
@@ -822,21 +731,11 @@ class NonAggregateAnnotationTestCase(TestCase):
         )
 
         rows = [
-            (e1.pk, "Max", True, 42, "Paine", 23, Decimal(50000.00), store.name, 17),
-            (
-                e2.pk,
-                "Buffy",
-                False,
-                42,
-                "Summers",
-                18,
-                Decimal(40000.00),
-                store.name,
-                17,
-            ),
+            (1, "Max", True, 42, "Paine", 23, Decimal(50000.00), store.name, 17),
+            (2, "Buffy", False, 42, "Summers", 18, Decimal(40000.00), store.name, 17),
         ]
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs.order_by("id"),
             rows,
             lambda e: (
@@ -854,7 +753,8 @@ class NonAggregateAnnotationTestCase(TestCase):
 
     def test_column_field_ordering_with_deferred(self):
         store = Store.objects.first()
-        e1 = Employee.objects.create(
+        Employee.objects.create(
+            id=1,
             first_name="Max",
             manager=True,
             last_name="Paine",
@@ -862,7 +762,8 @@ class NonAggregateAnnotationTestCase(TestCase):
             age=23,
             salary=Decimal(50000.00),
         )
-        e2 = Employee.objects.create(
+        Employee.objects.create(
+            id=2,
             first_name="Buffy",
             manager=False,
             last_name="Summers",
@@ -880,22 +781,12 @@ class NonAggregateAnnotationTestCase(TestCase):
         )
 
         rows = [
-            (e1.pk, "Max", True, 42, "Paine", 23, Decimal(50000.00), store.name, 17),
-            (
-                e2.pk,
-                "Buffy",
-                False,
-                42,
-                "Summers",
-                18,
-                Decimal(40000.00),
-                store.name,
-                17,
-            ),
+            (1, "Max", True, 42, "Paine", 23, Decimal(50000.00), store.name, 17),
+            (2, "Buffy", False, 42, "Summers", 18, Decimal(40000.00), store.name, 17),
         ]
 
         # and we respect deferred columns!
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs.defer("age").order_by("id"),
             rows,
             lambda e: (
@@ -944,7 +835,7 @@ class NonAggregateAnnotationTestCase(TestCase):
             )
         ).order_by("name")
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs,
             [
                 ("Apple", "APPL"),
@@ -1000,7 +891,7 @@ class NonAggregateAnnotationTestCase(TestCase):
         # LOWER function supported by:
         # oracle, postgres, mysql, sqlite, sqlserver
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             qs,
             [
                 ("Apple", "APPL".lower()),
@@ -1053,24 +944,6 @@ class NonAggregateAnnotationTestCase(TestCase):
         ):
             Book.objects.annotate(BooleanField(), Value(False), is_book=True)
 
-    def test_complex_annotations_must_have_an_alias(self):
-        complex_annotations = [
-            F("rating") * F("price"),
-            Value("title"),
-            Case(When(pages__gte=400, then=Value("Long")), default=Value("Short")),
-            Subquery(
-                Book.objects.filter(publisher_id=OuterRef("pk"))
-                .order_by("-pubdate")
-                .values("name")[:1]
-            ),
-            Exists(Book.objects.filter(publisher_id=OuterRef("pk"))),
-        ]
-        msg = "Complex annotations require an alias"
-        for annotation in complex_annotations:
-            with self.subTest(annotation=annotation):
-                with self.assertRaisesMessage(TypeError, msg):
-                    Book.objects.annotate(annotation)
-
     def test_chaining_annotation_filter_with_m2m(self):
         qs = (
             Author.objects.filter(
@@ -1102,7 +975,7 @@ class NonAggregateAnnotationTestCase(TestCase):
             .values("publisher")
             .annotate(count=Count("pk"))
             .values("count")
-        )[:1]
+        )
         publisher_books_qs = (
             Publisher.objects.annotate(
                 total_books=Count("book"),
@@ -1114,42 +987,6 @@ class NonAggregateAnnotationTestCase(TestCase):
         )
         self.assertCountEqual(
             publisher_books_qs, [{"name": "Sams"}, {"name": "Morgan Kaufmann"}]
-        )
-
-    def test_annotation_and_alias_filter_in_subquery(self):
-        awarded_publishers_qs = (
-            Publisher.objects.filter(num_awards__gt=4)
-            .annotate(publisher_annotate=Value(1))
-            .alias(publisher_alias=Value(1))
-        )
-        qs = Publisher.objects.filter(pk__in=awarded_publishers_qs)
-        self.assertCountEqual(qs, [self.p3, self.p4])
-
-    def test_annotation_and_alias_filter_related_in_subquery(self):
-        long_books_qs = (
-            Book.objects.filter(pages__gt=400)
-            .annotate(book_annotate=Value(1))
-            .alias(book_alias=Value(1))
-        )
-        publisher_books_qs = Publisher.objects.filter(
-            book__in=long_books_qs,
-        ).values("name")
-        self.assertCountEqual(
-            publisher_books_qs,
-            [
-                {"name": "Apress"},
-                {"name": "Sams"},
-                {"name": "Prentice Hall"},
-                {"name": "Morgan Kaufmann"},
-            ],
-        )
-
-    def test_annotation_exists_none_query(self):
-        self.assertIs(
-            Author.objects.annotate(exists=Exists(Company.objects.none()))
-            .get(pk=self.a1.pk)
-            .exists,
-            False,
         )
 
     def test_annotation_exists_aggregate_values_chaining(self):
@@ -1240,42 +1077,13 @@ class NonAggregateAnnotationTestCase(TestCase):
         )
 
     def test_alias_sql_injection(self):
-        # RemovedInDjango2028Warning: When the deprecation ends, replace with:
-        # msg = (
-        #    "Column aliases cannot contain whitespace characters, hashes, "
-        #    "quotation marks, semicolons, percent signs, or SQL comments."
-        # )
+        crafted_alias = """injected_name" from "annotations_book"; --"""
         msg = (
-            "Column aliases cannot contain whitespace characters, hashes, "
-            "control characters, quotation marks, semicolons, or SQL comments."
+            "Column aliases cannot contain whitespace characters, quotation marks, "
+            "semicolons, or SQL comments."
         )
-        for crafted_alias in [
-            """injected_name" from "annotations_book"; --""",
-            # Control characters.
-            *(f"name{chr(c)}" for c in chain(range(32), range(0x7F, 0xA0))),
-        ]:
-            with self.subTest(crafted_alias):
-                with self.assertRaisesMessage(ValueError, msg):
-                    Book.objects.annotate(**{crafted_alias: Value(1)})
-
-    def test_alias_filtered_relation_sql_injection(self):
-        # RemovedInDjango2028Warning: When the deprecation ends, replace with:
-        # msg = (
-        #    "Column aliases cannot contain whitespace characters, hashes, "
-        #    "quotation marks, semicolons, percent signs, or SQL comments."
-        # )
-        msg = (
-            "Column aliases cannot contain whitespace characters, hashes, "
-            "control characters, quotation marks, semicolons, or SQL comments."
-        )
-        for crafted_alias in [
-            """injected_name" from "annotations_book"; --""",
-            # Control characters.
-            *(f"name{chr(c)}" for c in chain(range(32), range(0x7F, 0xA0))),
-        ]:
-            with self.subTest(crafted_alias):
-                with self.assertRaisesMessage(ValueError, msg):
-                    Book.objects.annotate(**{crafted_alias: FilteredRelation("author")})
+        with self.assertRaisesMessage(ValueError, msg):
+            Book.objects.annotate(**{crafted_alias: Value(1)})
 
     def test_alias_forbidden_chars(self):
         tests = [
@@ -1289,54 +1097,18 @@ class NonAggregateAnnotationTestCase(TestCase):
             "ali/*as",
             "alias*/",
             "alias;",
-            # RemovedInDjango2028Warning: When the deprecation ends, add this:
-            # "alias%",
-            # [] and # are used by MSSQL.
+            # [] are used by MSSQL.
             "alias[",
             "alias]",
-            "ali#as",
-            "ali\0as",
         ]
-        # RemovedInDjango2028Warning: When the deprecation ends, replace with:
-        # msg = (
-        #    "Column aliases cannot contain whitespace characters, hashes, "
-        #    "quotation marks, semicolons, percent signs, or SQL comments."
-        # )
         msg = (
-            "Column aliases cannot contain whitespace characters, hashes, "
-            "control characters, quotation marks, semicolons, or SQL comments."
+            "Column aliases cannot contain whitespace characters, quotation marks, "
+            "semicolons, or SQL comments."
         )
         for crafted_alias in tests:
             with self.subTest(crafted_alias):
                 with self.assertRaisesMessage(ValueError, msg):
                     Book.objects.annotate(**{crafted_alias: Value(1)})
-
-                with self.assertRaisesMessage(ValueError, msg):
-                    Book.objects.annotate(
-                        **{crafted_alias: FilteredRelation("authors")}
-                    )
-
-    def test_alias_containing_percent_sign_deprecation(self):
-        msg = "Using percent signs in a column alias is deprecated."
-        with self.assertRaisesMessage(RemovedInDjango2028Warning, msg):
-            Book.objects.annotate(**{"alias%": Value(1)})
-
-    @skipUnless(connection.vendor == "postgresql", "PostgreSQL tests")
-    @skipUnlessDBFeature("supports_json_field")
-    def test_set_returning_functions(self):
-        class JSONBPathQuery(Func):
-            function = "jsonb_path_query"
-            output_field = JSONField()
-            set_returning = True
-
-        test_model = JsonModel.objects.create(
-            data={"key": [{"id": 1, "name": "test1"}, {"id": 2, "name": "test2"}]}, id=1
-        )
-        qs = JsonModel.objects.annotate(
-            table_element=JSONBPathQuery("data", Value("$.key[*]"))
-        ).filter(pk=test_model.pk)
-
-        self.assertEqual(qs.count(), len(qs))
 
 
 class AliasTests(TestCase):
@@ -1533,13 +1305,7 @@ class AliasTests(TestCase):
     def test_order_by_alias(self):
         qs = Author.objects.alias(other_age=F("age")).order_by("other_age")
         self.assertIs(hasattr(qs.first(), "other_age"), False)
-        self.assertQuerySetEqual(qs, [34, 34, 35, 46, 57], lambda a: a.age)
-
-    def test_order_by_alias_transform(self):
-        qs = Book.objects.alias(other_pubdate=F("pubdate")).order_by(
-            "-other_pubdate__year"
-        )
-        self.assertQuerySetEqual(qs, [2008, 2007, 1995, 1991], lambda a: a.pubdate.year)
+        self.assertQuerysetEqual(qs, [34, 34, 35, 46, 57], lambda a: a.age)
 
     def test_order_by_alias_aggregate(self):
         qs = (
@@ -1548,7 +1314,7 @@ class AliasTests(TestCase):
             .order_by("age_count", "age")
         )
         self.assertIs(hasattr(qs.first(), "age_count"), False)
-        self.assertQuerySetEqual(qs, [35, 46, 57, 34], lambda a: a["age"])
+        self.assertQuerysetEqual(qs, [35, 46, 57, 34], lambda a: a["age"])
 
     def test_dates_alias(self):
         qs = Book.objects.alias(
@@ -1596,9 +1362,9 @@ class AliasTests(TestCase):
     @skipUnlessDBFeature("can_distinct_on_fields")
     def test_distinct_on_alias(self):
         qs = Book.objects.alias(rating_alias=F("rating") - 1)
-        msg = "Cannot select the 'rating_alias' alias. Use annotate() to promote it."
+        msg = "Cannot resolve keyword 'rating_alias' into field."
         with self.assertRaisesMessage(FieldError, msg):
-            qs.distinct("rating_alias").order_by("rating_alias").first()
+            qs.distinct("rating_alias").first()
 
     def test_values_alias(self):
         qs = Book.objects.alias(rating_alias=F("rating") - 1)
@@ -1608,87 +1374,11 @@ class AliasTests(TestCase):
                 with self.assertRaisesMessage(FieldError, msg):
                     getattr(qs, operation)("rating_alias")
 
-    def test_values_transform_on_alias(self):
-        qs = Book.objects.alias(published=TruncMonth("pubdate"))
-        msg = "Cannot select the 'published' alias. Use annotate() to promote it."
-        for operation in ["values", "values_list"]:
-            with self.subTest(operation=operation):
-                with self.assertRaisesMessage(FieldError, msg):
-                    getattr(qs, operation)("published__year")
-
-    def test_values_transform_on_annotation_masked_by_values(self):
-        qs = Book.objects.annotate(published=TruncMonth("pubdate"))
-        msg = "Cannot select the 'published' alias. Use annotate() to promote it."
-        with self.assertRaisesMessage(FieldError, msg):
-            qs.values("pk").values("published__year")
-        msg = (
-            "Cannot select the 'published' alias. It was excluded by a previous "
-            "values() or values_list() call. Include 'published' in that call to "
-            "select it."
-        )
-        with self.assertRaisesMessage(FieldError, msg):
-            qs.annotate(other=F("rating")).values("other").values("published__year")
-
-    def test_values_alias_containing_lookup_separator(self):
-        msg = "Cannot select the 'pub__date' alias. Use annotate() to promote it."
-        with self.assertRaisesMessage(FieldError, msg):
-            Book.objects.alias(pub__date=TruncMonth("pubdate")).values("pub__date")
-        qs = Book.objects.annotate(pub__date=TruncMonth("pubdate"))
-        with self.assertRaisesMessage(FieldError, msg):
-            qs.values("pk").values("pub__date")
-        self.assertEqual(
-            qs.values("pub__date").get(pk=self.b1.pk)["pub__date"],
-            self.b1.pubdate.replace(day=1),
-        )
-
-    def test_alias_after_values(self):
-        qs = Book.objects.values_list("pk").alias(other_pk=F("pk"))
-        self.assertEqual(qs.get(pk=self.b1.pk), (self.b1.pk,))
-
     def test_alias_sql_injection(self):
-        # RemovedInDjango2028Warning: When the deprecation ends, replace with:
-        # msg = (
-        #    "Column aliases cannot contain whitespace characters, hashes, "
-        #    "quotation marks, semicolons, percent signs, or SQL comments."
-        # )
+        crafted_alias = """injected_name" from "annotations_book"; --"""
         msg = (
-            "Column aliases cannot contain whitespace characters, hashes, "
-            "control characters, quotation marks, semicolons, or SQL comments."
+            "Column aliases cannot contain whitespace characters, quotation marks, "
+            "semicolons, or SQL comments."
         )
-        for crafted_alias in [
-            """injected_name" from "annotations_book"; --""",
-            # Control characters.
-            *(f"name{chr(c)}" for c in chain(range(32), range(0x7F, 0xA0))),
-        ]:
-            with self.subTest(crafted_alias):
-                with self.assertRaisesMessage(ValueError, msg):
-                    Book.objects.alias(**{crafted_alias: Value(1)})
-
-    def test_alias_filtered_relation_sql_injection(self):
-        # RemovedInDjango2028Warning: When the deprecation ends, replace with:
-        # msg = (
-        #    "Column aliases cannot contain whitespace characters, hashes, "
-        #    "quotation marks, semicolons, percent signs, or SQL comments."
-        # )
-        msg = (
-            "Column aliases cannot contain whitespace characters, hashes, "
-            "control characters, quotation marks, semicolons, or SQL comments."
-        )
-        for crafted_alias in [
-            """injected_name" from "annotations_book"; --""",
-            # Control characters.
-            *(f"name{chr(c)}" for c in chain(range(32), range(0x7F, 0xA0))),
-        ]:
-            with self.subTest(crafted_alias):
-                with self.assertRaisesMessage(ValueError, msg):
-                    Book.objects.alias(**{crafted_alias: FilteredRelation("authors")})
-
-    def test_values_wrong_alias(self):
-        expected_message = (
-            "Cannot resolve keyword 'alias_typo' into field. Choices are: %s"
-        )
-        alias_fields = ", ".join(
-            sorted(["my_alias"] + list(get_field_names_from_opts(Book._meta)))
-        )
-        with self.assertRaisesMessage(FieldError, expected_message % alias_fields):
-            Book.objects.alias(my_alias=F("pk")).order_by("alias_typo")
+        with self.assertRaisesMessage(ValueError, msg):
+            Book.objects.alias(**{crafted_alias: Value(1)})

@@ -2,7 +2,7 @@
 #
 # Translators:
 # Ahmet Emre Aladağ <emre.aladag@isik.edu.tr>, 2013
-# BouRock, 2015-2026
+# BouRock, 2015-2021
 # BouRock, 2014-2015
 # Caner Başaran <basaran.caner@gmail.com>, 2013
 # Cihad GÜNDOĞDU <cihadgundogdu@gmail.com>, 2012
@@ -17,10 +17,10 @@ msgid ""
 msgstr ""
 "Project-Id-Version: django\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-07-22 16:14-0400\n"
-"PO-Revision-Date: 2026-08-05 06:49+0000\n"
-"Last-Translator: BouRock, 2015-2026\n"
-"Language-Team: Turkish (http://app.transifex.com/django/django/language/"
+"POT-Creation-Date: 2021-09-21 10:22+0200\n"
+"PO-Revision-Date: 2021-11-19 17:51+0000\n"
+"Last-Translator: BouRock\n"
+"Language-Team: Turkish (http://www.transifex.com/django/django/language/"
 "tr/)\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -60,9 +60,6 @@ msgstr "Boşnakça"
 
 msgid "Catalan"
 msgstr "Katalanca"
-
-msgid "Central Kurdish (Sorani)"
-msgstr "Orta Kürtçe (Sorani)"
 
 msgid "Czech"
 msgstr "Çekçe"
@@ -150,9 +147,6 @@ msgstr "Hırvatça"
 
 msgid "Upper Sorbian"
 msgstr "Yukarı Sorb dili"
-
-msgid "Haitian Creole"
-msgstr "Haiti Kreyolu"
 
 msgid "Hungarian"
 msgstr "Macarca"
@@ -307,9 +301,6 @@ msgstr "Tatarca"
 msgid "Udmurt"
 msgstr "Udmurtça"
 
-msgid "Uyghur"
-msgstr "Uygur"
-
 msgid "Ukrainian"
 msgstr "Ukraynaca"
 
@@ -357,9 +348,6 @@ msgstr "Bu sayfa hiç sonuç içermiyor"
 msgid "Enter a valid value."
 msgstr "Geçerli bir değer girin."
 
-msgid "Enter a valid domain name."
-msgstr "Geçerli bir etki alanı adı girin."
-
 msgid "Enter a valid URL."
 msgstr "Geçerli bir URL girin."
 
@@ -383,18 +371,14 @@ msgstr ""
 "Evrensel kod harflerden, sayılardan, altçizgilerden veya tirelerden oluşan "
 "geçerli bir “kısaltma” girin."
 
-#, python-format
-msgid "Enter a valid %(protocol)s address."
-msgstr "Geçerli bir %(protocol)s adresi girin."
+msgid "Enter a valid IPv4 address."
+msgstr "Geçerli bir IPv4 adresi girin."
 
-msgid "IPv4"
-msgstr "IPv4"
+msgid "Enter a valid IPv6 address."
+msgstr "Geçerli bir IPv6 adresi girin."
 
-msgid "IPv6"
-msgstr "IPv6"
-
-msgid "IPv4 or IPv6"
-msgstr "IPv4 veya IPv6"
+msgid "Enter a valid IPv4 or IPv6 address."
+msgstr "Geçerli bir IPv4 veya IPv6 adresi girin."
 
 msgid "Enter only digits separated by commas."
 msgstr "Sadece virgülle ayrılmış rakamlar girin."
@@ -411,20 +395,6 @@ msgstr "Bu değerin %(limit_value)s değerinden az veya eşit olduğuna emin olu
 msgid "Ensure this value is greater than or equal to %(limit_value)s."
 msgstr ""
 "Bu değerin %(limit_value)s değerinden büyük veya eşit olduğuna emin olun."
-
-#, python-format
-msgid "Ensure this value is a multiple of step size %(limit_value)s."
-msgstr ""
-"Bu değerin %(limit_value)s adım boyutunun katları olduğundan emin olun."
-
-#, python-format
-msgid ""
-"Ensure this value is a multiple of step size %(limit_value)s, starting from "
-"%(offset)s, e.g. %(offset)s, %(valid_value1)s, %(valid_value2)s, and so on."
-msgstr ""
-"Bu değerin %(offset)s değerinden başlayarak %(limit_value)s adım boyutunun "
-"katı olduğundan emin olun, örn. %(offset)s, %(valid_value1)s, "
-"%(valid_value2)s, vb."
 
 #, python-format
 msgid ""
@@ -498,13 +468,6 @@ msgid "%(model_name)s with this %(field_labels)s already exists."
 msgstr "Bu %(field_labels)s alanına sahip %(model_name)s zaten mevcut."
 
 #, python-format
-msgid "Constraint “%(name)s” is violated."
-msgstr "\"%(name)s\" kısıtlaması ihlal edildi."
-
-msgid "- Select an option -"
-msgstr "- Bir seçenek seçin -"
-
-#, python-format
 msgid "Value %(value)r is not a valid choice."
 msgstr "%(value)r değeri geçerli bir seçim değil."
 
@@ -518,8 +481,8 @@ msgstr "Bu alan boş olamaz."
 msgid "%(model_name)s with this %(field_label)s already exists."
 msgstr "Bu %(field_label)s alanına sahip %(model_name)s zaten mevcut."
 
-#. Translators: The 'lookup_type' is one of 'date', 'year' or
-#. 'month'. Eg: "Title must be unique for pub_date year"
+#. Translators: The 'lookup_type' is one of 'date', 'year' or 'month'.
+#. Eg: "Title must be unique for pub_date year"
 #, python-format
 msgid ""
 "%(field_label)s must be unique for %(date_field_label)s %(lookup_type)s."
@@ -546,9 +509,6 @@ msgstr "Boolean (Ya True ya da False)"
 msgid "String (up to %(max_length)s)"
 msgstr "Dizgi (%(max_length)s karaktere kadar)"
 
-msgid "String (unlimited)"
-msgstr "Dizgi (sınırsız)"
-
 msgid "Comma-separated integers"
 msgstr "Virgülle ayrılmış tamsayılar"
 
@@ -573,8 +533,8 @@ msgstr "Tarih (saat olmadan)"
 
 #, python-format
 msgid ""
-"“%(value)s” value has an invalid format. It must be in YYYY-MM-DD "
-"HH:MM[:ss[.uuuuuu]][TZ] format."
+"“%(value)s” value has an invalid format. It must be in YYYY-MM-DD HH:MM[:ss[."
+"uuuuuu]][TZ] format."
 msgstr ""
 "“%(value)s” değeri geçersiz bir biçime sahip. YYYY-MM-DD HH:MM[:ss[.uuuuuu]]"
 "[TZ] biçiminde olmak zorundadır."
@@ -599,8 +559,8 @@ msgstr "Ondalık sayı"
 
 #, python-format
 msgid ""
-"“%(value)s” value has an invalid format. It must be in [DD] "
-"[[HH:]MM:]ss[.uuuuuu] format."
+"“%(value)s” value has an invalid format. It must be in [DD] [[HH:]MM:]ss[."
+"uuuuuu] format."
 msgstr ""
 "“%(value)s” değer geçersiz bir biçime sahip. [DD] [HH:[MM:]]ss[.uuuuuu] "
 "biçiminde olmak zorundadır."
@@ -689,10 +649,6 @@ msgid "Raw binary data"
 msgstr "Ham ikili veri"
 
 #, python-format
-msgid "“%(value)s” is not a valid binary value."
-msgstr "“%(value)s” geçerli bir ikili değer değil."
-
-#, python-format
 msgid "“%(value)s” is not a valid UUID."
 msgstr "“%(value)s” geçerli bir UUID değil."
 
@@ -712,8 +668,8 @@ msgid "Value must be valid JSON."
 msgstr "Değer geçerli JSON olmak zorundadır."
 
 #, python-format
-msgid "%(model)s instance with %(field)s %(value)r is not a valid choice."
-msgstr "%(field)s %(value)r olan %(model)s benzeri geçerli bir seçim değil."
+msgid "%(model)s instance with %(field)s %(value)r does not exist."
+msgstr "%(field)s %(value)r olan %(model)s benzeri mevcut değil."
 
 msgid "Foreign Key (type determined by related field)"
 msgstr "Dış Anahtar (türü ilgili alana göre belirlenir)"
@@ -733,8 +689,8 @@ msgid "Many-to-many relationship"
 msgstr "Çoka-çok ilişki"
 
 #. Translators: If found as last label character, these punctuation
-#. characters will prevent the default label_suffix to be appended to
-#. the label
+#. characters will prevent the default label_suffix to be appended to the
+#. label
 msgid ":?.!"
 msgstr ":?.!"
 
@@ -825,16 +781,16 @@ msgstr ""
 "%(field_names)s. Sorun devam ederse bir hata raporu dosyalamanız gerekebilir."
 
 #, python-format
-msgid "Please submit at most %(num)d form."
-msgid_plural "Please submit at most %(num)d forms."
-msgstr[0] "Lütfen en fazla %(num)d form gönderin."
-msgstr[1] "Lütfen en fazla %(num)d form gönderin."
+msgid "Please submit at most %d form."
+msgid_plural "Please submit at most %d forms."
+msgstr[0] "Lütfen en fazla %d form gönderin."
+msgstr[1] "Lütfen en fazla %d form gönderin."
 
 #, python-format
-msgid "Please submit at least %(num)d form."
-msgid_plural "Please submit at least %(num)d forms."
-msgstr[0] "Lütfen en az %(num)d form gönderin."
-msgstr[1] "Lütfen en az %(num)d form gönderin."
+msgid "Please submit at least %d form."
+msgid_plural "Please submit at least %d forms."
+msgstr[0] "Lütfen en az %d form gönderin."
+msgstr[1] "Lütfen en az %d form gönderin."
 
 msgid "Order"
 msgstr "Sıralama"
@@ -898,28 +854,6 @@ msgstr "Evet"
 
 msgid "No"
 msgstr "Hayır"
-
-#. Translators: %s is the name of a model, e.g. "No City matches the
-#. given query."
-#, python-format
-msgid "No %s matches the given query."
-msgstr "Verilen sorguyla eşleşen %s yok."
-
-msgctxt "Task"
-msgid "Ready"
-msgstr "Hazır"
-
-msgctxt "Task"
-msgid "Running"
-msgstr "Çalışıyor"
-
-msgctxt "Task"
-msgid "Failed"
-msgstr "Başarısız oldu"
-
-msgctxt "Task"
-msgid "Successful"
-msgstr "Başarılı"
 
 #. Translators: Please do not add spaces around commas.
 msgid "yes,no,maybe"
@@ -1260,8 +1194,8 @@ msgid ""
 "If you are using the <meta name=\"referrer\" content=\"no-referrer\"> tag or "
 "including the “Referrer-Policy: no-referrer” header, please remove them. The "
 "CSRF protection requires the “Referer” header to do strict referer checking. "
-"If you’re concerned about privacy, use alternatives like <a "
-"rel=\"noreferrer\" …> for links to third-party sites."
+"If you’re concerned about privacy, use alternatives like <a rel=\"noreferrer"
+"\" …> for links to third-party sites."
 msgstr ""
 "Eğer <meta name=\"referrer\" content=\"no-referrer\"> etiketi "
 "kullanıyorsanız ya da “Referrer-Policy: no-referrer” üstbilgisini dahil "
@@ -1312,11 +1246,11 @@ msgstr "Mevcut %(verbose_name_plural)s yok"
 
 #, python-format
 msgid ""
-"Future %(verbose_name_plural)s not available because "
-"%(class_name)s.allow_future is False."
+"Future %(verbose_name_plural)s not available because %(class_name)s."
+"allow_future is False."
 msgstr ""
-"Gelecek %(verbose_name_plural)s mevcut değil, çünkü "
-"%(class_name)s.allow_future değeri False olarak tanımlı."
+"Gelecek %(verbose_name_plural)s mevcut değil, çünkü %(class_name)s."
+"allow_future değeri False olarak tanımlı."
 
 #, python-format
 msgid "Invalid date string “%(datestr)s” given format “%(format)s”"
@@ -1363,14 +1297,14 @@ msgstr ""
 #, python-format
 msgid ""
 "You are seeing this page because <a href=\"https://docs.djangoproject.com/en/"
-"%(version)s/ref/settings/#debug\" target=\"_blank\" "
-"rel=\"noopener\">DEBUG=True</a> is in your settings file and you have not "
-"configured any URLs."
+"%(version)s/ref/settings/#debug\" target=\"_blank\" rel=\"noopener"
+"\">DEBUG=True</a> is in your settings file and you have not configured any "
+"URLs."
 msgstr ""
 "Bu sayfayı görüyorsunuz çünkü <a href=\"https://docs.djangoproject.com/en/"
-"%(version)s/ref/settings/#debug\" target=\"_blank\" "
-"rel=\"noopener\">DEBUG=True</a> parametresi ayarlar dosyanızın içindedir ve "
-"herhangi bir URL yapılandırmadınız."
+"%(version)s/ref/settings/#debug\" target=\"_blank\" rel=\"noopener"
+"\">DEBUG=True</a> parametresi ayarlar dosyanızın içindedir ve herhangi bir "
+"URL yapılandırmadınız."
 
 msgid "Django Documentation"
 msgstr "Django Belgeleri"

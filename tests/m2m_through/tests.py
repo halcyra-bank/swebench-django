@@ -44,7 +44,7 @@ class M2mThroughTests(TestCase):
         Membership.objects.create(person=self.jane, group=self.rock)
 
         expected = ["Jane", "Jim"]
-        self.assertQuerySetEqual(self.rock.members.all(), expected, attrgetter("name"))
+        self.assertQuerysetEqual(self.rock.members.all(), expected, attrgetter("name"))
 
     def test_get_on_intermediate_model(self):
         Membership.objects.create(person=self.jane, group=self.rock)
@@ -204,14 +204,14 @@ class M2mThroughTests(TestCase):
 
         self.rock.members.clear()
 
-        self.assertQuerySetEqual(self.rock.members.all(), [])
+        self.assertQuerysetEqual(self.rock.members.all(), [])
 
     def test_retrieve_reverse_intermediate_items(self):
         Membership.objects.create(person=self.jim, group=self.rock)
         Membership.objects.create(person=self.jim, group=self.roll)
 
         expected = ["Rock", "Roll"]
-        self.assertQuerySetEqual(self.jim.group_set.all(), expected, attrgetter("name"))
+        self.assertQuerysetEqual(self.jim.group_set.all(), expected, attrgetter("name"))
 
     def test_add_on_reverse_m2m_with_intermediate_model(self):
         self.bob.group_set.add(self.rock)
@@ -237,7 +237,7 @@ class M2mThroughTests(TestCase):
 
         self.jim.group_set.clear()
 
-        self.assertQuerySetEqual(self.jim.group_set.all(), [])
+        self.assertQuerysetEqual(self.jim.group_set.all(), [])
 
     def test_query_model_by_attribute_name_of_related_model(self):
         Membership.objects.create(person=self.jim, group=self.rock)
@@ -246,7 +246,7 @@ class M2mThroughTests(TestCase):
         Membership.objects.create(person=self.jim, group=self.roll)
         Membership.objects.create(person=self.jane, group=self.roll)
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Group.objects.filter(members__name="Bob"), ["Roll"], attrgetter("name")
         )
 
@@ -284,7 +284,7 @@ class M2mThroughTests(TestCase):
         Membership.objects.create(person=self.bob, group=self.roll)
 
         qs = Group.objects.filter(membership__invite_reason="She was just awesome.")
-        self.assertQuerySetEqual(qs, ["Roll"], attrgetter("name"))
+        self.assertQuerysetEqual(qs, ["Roll"], attrgetter("name"))
 
     def test_query_second_model_by_intermediate_model_attribute(self):
         Membership.objects.create(
@@ -296,7 +296,7 @@ class M2mThroughTests(TestCase):
         Membership.objects.create(person=self.bob, group=self.roll)
 
         qs = Person.objects.filter(membership__invite_reason="She was just awesome.")
-        self.assertQuerySetEqual(qs, ["Jane"], attrgetter("name"))
+        self.assertQuerysetEqual(qs, ["Jane"], attrgetter("name"))
 
     def test_query_model_by_related_model_name(self):
         Membership.objects.create(person=self.jim, group=self.rock)
@@ -305,7 +305,7 @@ class M2mThroughTests(TestCase):
         Membership.objects.create(person=self.jim, group=self.roll)
         Membership.objects.create(person=self.jane, group=self.roll)
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Person.objects.filter(group__name="Rock"),
             ["Jane", "Jim"],
             attrgetter("name"),
@@ -315,7 +315,7 @@ class M2mThroughTests(TestCase):
         CustomMembership.objects.create(person=self.bob, group=self.rock)
         CustomMembership.objects.create(person=self.jim, group=self.rock)
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             Person.objects.filter(custom__name="Rock"),
             ["Bob", "Jim"],
             attrgetter("name"),
@@ -335,19 +335,19 @@ class M2mThroughTests(TestCase):
         )
 
         qs = Person.objects.filter(membership__date_joined__gt=datetime(2004, 1, 1))
-        self.assertQuerySetEqual(qs, ["Jane", "Jim", "Jim"], attrgetter("name"))
+        self.assertQuerysetEqual(qs, ["Jane", "Jim", "Jim"], attrgetter("name"))
 
     def test_custom_related_name_forward_empty_qs(self):
-        self.assertQuerySetEqual(self.rock.custom_members.all(), [])
+        self.assertQuerysetEqual(self.rock.custom_members.all(), [])
 
     def test_custom_related_name_reverse_empty_qs(self):
-        self.assertQuerySetEqual(self.bob.custom.all(), [])
+        self.assertQuerysetEqual(self.bob.custom.all(), [])
 
     def test_custom_related_name_forward_non_empty_qs(self):
         CustomMembership.objects.create(person=self.bob, group=self.rock)
         CustomMembership.objects.create(person=self.jim, group=self.rock)
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             self.rock.custom_members.all(), ["Bob", "Jim"], attrgetter("name")
         )
 
@@ -355,7 +355,7 @@ class M2mThroughTests(TestCase):
         CustomMembership.objects.create(person=self.bob, group=self.rock)
         CustomMembership.objects.create(person=self.jim, group=self.rock)
 
-        self.assertQuerySetEqual(self.bob.custom.all(), ["Rock"], attrgetter("name"))
+        self.assertQuerysetEqual(self.bob.custom.all(), ["Rock"], attrgetter("name"))
 
     def test_custom_related_name_doesnt_conflict_with_fky_related_name(self):
         c = CustomMembership.objects.create(person=self.bob, group=self.rock)
@@ -369,7 +369,7 @@ class M2mThroughTests(TestCase):
         event = Event.objects.create(title="Rockwhale 2014")
         Invitation.objects.create(event=event, inviter=self.bob, invitee=self.jim)
         Invitation.objects.create(event=event, inviter=self.bob, invitee=self.jane)
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             event.invitees.all(), ["Jane", "Jim"], attrgetter("name")
         )
 
@@ -377,7 +377,7 @@ class M2mThroughTests(TestCase):
 class M2mThroughReferentialTests(TestCase):
     def test_self_referential_empty_qs(self):
         tony = PersonSelfRefM2M.objects.create(name="Tony")
-        self.assertQuerySetEqual(tony.friends.all(), [])
+        self.assertQuerysetEqual(tony.friends.all(), [])
 
     def test_self_referential_non_symmetrical_first_side(self):
         tony = PersonSelfRefM2M.objects.create(name="Tony")
@@ -386,7 +386,7 @@ class M2mThroughReferentialTests(TestCase):
             first=tony, second=chris, date_friended=datetime.now()
         )
 
-        self.assertQuerySetEqual(tony.friends.all(), ["Chris"], attrgetter("name"))
+        self.assertQuerysetEqual(tony.friends.all(), ["Chris"], attrgetter("name"))
 
     def test_self_referential_non_symmetrical_second_side(self):
         tony = PersonSelfRefM2M.objects.create(name="Tony")
@@ -395,7 +395,7 @@ class M2mThroughReferentialTests(TestCase):
             first=tony, second=chris, date_friended=datetime.now()
         )
 
-        self.assertQuerySetEqual(chris.friends.all(), [])
+        self.assertQuerysetEqual(chris.friends.all(), [])
 
     def test_self_referential_non_symmetrical_clear_first_side(self):
         tony = PersonSelfRefM2M.objects.create(name="Tony")
@@ -406,11 +406,10 @@ class M2mThroughReferentialTests(TestCase):
 
         chris.friends.clear()
 
-        self.assertQuerySetEqual(chris.friends.all(), [])
+        self.assertQuerysetEqual(chris.friends.all(), [])
 
-        # Since this isn't a symmetrical relation, Tony's friend link still
-        # exists.
-        self.assertQuerySetEqual(tony.friends.all(), ["Chris"], attrgetter("name"))
+        # Since this isn't a symmetrical relation, Tony's friend link still exists.
+        self.assertQuerysetEqual(tony.friends.all(), ["Chris"], attrgetter("name"))
 
     def test_self_referential_non_symmetrical_both(self):
         tony = PersonSelfRefM2M.objects.create(name="Tony")
@@ -422,9 +421,9 @@ class M2mThroughReferentialTests(TestCase):
             first=chris, second=tony, date_friended=datetime.now()
         )
 
-        self.assertQuerySetEqual(tony.friends.all(), ["Chris"], attrgetter("name"))
+        self.assertQuerysetEqual(tony.friends.all(), ["Chris"], attrgetter("name"))
 
-        self.assertQuerySetEqual(chris.friends.all(), ["Tony"], attrgetter("name"))
+        self.assertQuerysetEqual(chris.friends.all(), ["Tony"], attrgetter("name"))
 
     def test_through_fields_self_referential(self):
         john = Employee.objects.create(name="john")
@@ -436,7 +435,7 @@ class M2mThroughReferentialTests(TestCase):
         Relationship.objects.create(source=john, target=mary, another=None)
         Relationship.objects.create(source=john, target=harry, another=peter)
 
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             john.subordinates.all(), ["peter", "mary", "harry"], attrgetter("name")
         )
 
@@ -483,7 +482,7 @@ class M2mThroughReferentialTests(TestCase):
             [anne, kate],
             through_defaults={"date_friended": date_friended_set},
         )
-        self.assertSequenceEqual(tony.sym_friends.order_by("name"), [anne, kate])
+        self.assertSequenceEqual(tony.sym_friends.all(), [anne, kate])
         self.assertSequenceEqual(anne.sym_friends.all(), [tony])
         self.assertSequenceEqual(kate.sym_friends.all(), [tony])
         self.assertEqual(
@@ -534,11 +533,3 @@ class M2mThroughToFieldsTests(TestCase):
             [choice[0] for choice in field.get_choices(include_blank=False)],
             ["pea", "potato", "tomato"],
         )
-
-    def test_count(self):
-        self.assertEqual(self.curry.ingredients.count(), 3)
-        self.assertEqual(self.tomato.recipes.count(), 1)
-
-    def test_exists(self):
-        self.assertTrue(self.curry.ingredients.exists())
-        self.assertTrue(self.tomato.recipes.exists())

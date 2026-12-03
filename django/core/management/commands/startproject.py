@@ -1,6 +1,7 @@
 from django.core.checks.security.base import SECRET_KEY_INSECURE_PREFIX
 from django.core.management.templates import TemplateCommand
-from django.core.management.utils import get_random_secret_key
+
+from ..utils import get_random_secret_key
 
 
 class Command(TemplateCommand):
@@ -9,7 +10,6 @@ class Command(TemplateCommand):
         "name in the current directory or optionally in the given directory."
     )
     missing_args_message = "You must provide a project name."
-    requires_settings = False
 
     def handle(self, **options):
         project_name = options.pop("name")
