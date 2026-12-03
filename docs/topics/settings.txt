@@ -13,9 +13,9 @@ A settings file is just a Python module with module-level variables.
 
 Here are a couple of example settings::
 
-    ALLOWED_HOSTS = ["www.example.com"]
+    ALLOWED_HOSTS = ['www.example.com']
     DEBUG = False
-    DEFAULT_FROM_EMAIL = "webmaster@example.com"
+    DEFAULT_FROM_EMAIL = 'webmaster@example.com'
 
 .. note::
 
@@ -44,35 +44,32 @@ by using an environment variable, :envvar:`DJANGO_SETTINGS_MODULE`.
 
 The value of :envvar:`DJANGO_SETTINGS_MODULE` should be in Python path syntax,
 e.g. ``mysite.settings``. Note that the settings module should be on the
-Python :data:`sys.path`.
+Python `import search path`_.
 
+.. _import search path: https://diveinto.org/python3/your-first-python-program.html#importsearchpath
 
-The ``django`` CLI
-------------------
+The ``django-admin`` utility
+----------------------------
 
-When using :doc:`django </ref/django-admin>`, you can either set the
+When using :doc:`django-admin </ref/django-admin>`, you can either set the
 environment variable once, or explicitly pass in the settings module each time
-you run the CLI.
+you run the utility.
 
-Example (Unix Bash shell):
-
-.. code-block:: shell
+Example (Unix Bash shell)::
 
     export DJANGO_SETTINGS_MODULE=mysite.settings
-    django runserver
+    django-admin runserver
 
-Example (Windows shell):
-
-.. code-block:: doscon
+Example (Windows shell)::
 
     set DJANGO_SETTINGS_MODULE=mysite.settings
-    django runserver
+    django-admin runserver
 
-Use the ``--settings`` command-line argument to specify the settings manually:
+Use the ``--settings`` command-line argument to specify the settings manually::
 
-.. code-block:: shell
+    django-admin runserver --settings=mysite.settings
 
-    django runserver --settings=mysite.settings
+.. _django-admin: ../django-admin/
 
 On the server (``mod_wsgi``)
 ----------------------------
@@ -82,7 +79,7 @@ application what settings file to use. Do that with ``os.environ``::
 
     import os
 
-    os.environ["DJANGO_SETTINGS_MODULE"] = "mysite.settings"
+    os.environ['DJANGO_SETTINGS_MODULE'] = 'mysite.settings'
 
 Read the :doc:`Django mod_wsgi documentation
 </howto/deployment/wsgi/modwsgi>` for more information and other common
@@ -93,7 +90,7 @@ Default settings
 
 A Django settings file doesn't have to define any settings if it doesn't need
 to. Each setting has a sensible default value. These defaults live in the
-module :source:`django/conf/global_settings.py`.
+module :file:`django/conf/global_settings.py`.
 
 Here's the algorithm Django uses in compiling settings:
 
@@ -110,7 +107,7 @@ Seeing which settings you've changed
 The command ``python manage.py diffsettings`` displays differences between the
 current settings file and Django's default settings.
 
-For more, see the :cli:`diffsettings` documentation.
+For more, see the :djadmin:`diffsettings` documentation.
 
 Using settings in Python code
 =============================
@@ -122,7 +119,6 @@ In your Django apps, use settings by importing the object
 
     if settings.DEBUG:
         # Do something
-        ...
 
 Note that ``django.conf.settings`` isn't a module -- it's an object. So
 importing individual settings is not possible::
@@ -143,7 +139,7 @@ don't do this in a view::
 
     from django.conf import settings
 
-    settings.DEBUG = True  # Don't do this!
+    settings.DEBUG = True   # Don't do this!
 
 The only place you should assign to settings is in a settings file.
 
@@ -158,8 +154,7 @@ read it. This is especially important in a shared-hosting environment.
 Available settings
 ==================
 
-For a full list of available settings, see the
-:doc:`settings reference </ref/settings>`.
+For a full list of available settings, see the :doc:`settings reference </ref/settings>`.
 
 Creating your own settings
 ==========================
@@ -236,7 +231,7 @@ Normally, you will not need to override the defaults in this fashion. The
 Django defaults are sufficiently tame that you can safely use them. Be aware
 that if you do pass in a new default module, it entirely *replaces* the Django
 defaults, so you must specify a value for every possible setting that might be
-used in the code you are importing. Check in
+used in that code you are importing. Check in
 ``django.conf.settings.global_settings`` for the full list.
 
 Either ``configure()`` or :envvar:`DJANGO_SETTINGS_MODULE` is required
@@ -255,12 +250,11 @@ If you set :envvar:`DJANGO_SETTINGS_MODULE`, access settings values somehow,
 that settings have already been configured. There is a property for this
 purpose:
 
-.. attribute:: django.conf.settings.configured
+.. attribute: django.conf.settings.configured
 
 For example::
 
     from django.conf import settings
-
     if not settings.configured:
         settings.configure(myapp_defaults, DEBUG=True)
 
@@ -279,7 +273,7 @@ ORM to fetch some data -- there's one more step you'll need in addition to
 configuring settings.
 
 After you've either set :envvar:`DJANGO_SETTINGS_MODULE` or called
-``configure()``, you'll need to call :func:`django.setup` to load your
+``configure()``, you'll need to call :func:`django.setup()` to load your
 settings and populate Django's application registry. For example::
 
     import django
@@ -293,8 +287,8 @@ settings and populate Django's application registry. For example::
     from myapp import models
 
 Note that calling ``django.setup()`` is only necessary if your code is truly
-standalone. When invoked by your web server, or through the :doc:`django
-</ref/django-admin>` command, Django will handle this for you.
+standalone. When invoked by your web server, or through :doc:`django-admin
+</ref/django-admin>`, Django will handle this for you.
 
 .. admonition:: ``django.setup()`` may only be called once.
 
@@ -303,9 +297,8 @@ standalone. When invoked by your web server, or through the :doc:`django
     If you can't avoid that, put the call to ``django.setup()`` inside an
     ``if`` block::
 
-        if __name__ == "__main__":
+        if __name__ == '__main__':
             import django
-
             django.setup()
 
 .. seealso::

@@ -1,45 +1,27 @@
 """
 Django's standard crypto functions and utilities.
 """
-
 import hashlib
 import hmac
 import secrets
-import warnings
 
 from django.conf import settings
-from django.utils.deprecation import RemovedInDjango2028Warning
 from django.utils.encoding import force_bytes
-from django.utils.warnings import django_file_prefixes
 
 
 class InvalidAlgorithm(ValueError):
     """Algorithm is not supported by hashlib."""
-
     pass
 
 
-# RemovedInDjango2028Warning: algorithm="sha256"
-def salted_hmac(key_salt, value, secret=None, *, algorithm=None):
+def salted_hmac(key_salt, value, secret=None, *, algorithm='sha1'):
     """
     Return the HMAC of 'value', using a key generated from key_salt and a
     secret (which defaults to settings.SECRET_KEY). Default algorithm is SHA1,
     but any algorithm name supported by hashlib can be passed.
 
-    RemovedInDjango2028Warning: The default algorithm will change to SHA256
-    in Django 2028, so provide an explicit algorithm to silence the warning.
-
     A different key_salt should be passed in for every application of HMAC.
     """
-    if algorithm is None:
-        warnings.warn(
-            "The default argument for algorithm in salted_hmac() will change "
-            "from 'sha1' to 'sha256' in Django 2028. Pass an explicit "
-            "algorithm to silence this warning.",
-            category=RemovedInDjango2028Warning,
-            skip_file_prefixes=django_file_prefixes(),
-        )
-        algorithm = "sha1"
     if secret is None:
         secret = settings.SECRET_KEY
 
@@ -49,9 +31,10 @@ def salted_hmac(key_salt, value, secret=None, *, algorithm=None):
         hasher = getattr(hashlib, algorithm)
     except AttributeError as e:
         raise InvalidAlgorithm(
-            "%r is not an algorithm accepted by the hashlib module." % algorithm
+            '%r is not an algorithm accepted by the hashlib module.'
+            % algorithm
         ) from e
-    # We need to generate a derived key from our base key. We can do this by
+    # We need to generate a derived key from our base key.  We can do this by
     # passing the key_salt and our base key through a pseudo-random function.
     key = hasher(key_salt + secret).digest()
     # If len(key_salt + secret) > block size of the hash algorithm, the above
@@ -61,7 +44,7 @@ def salted_hmac(key_salt, value, secret=None, *, algorithm=None):
     return hmac.new(key, msg=force_bytes(value), digestmod=hasher)
 
 
-RANDOM_STRING_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+RANDOM_STRING_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 
 
 def get_random_string(length, allowed_chars=RANDOM_STRING_CHARS):
@@ -75,7 +58,7 @@ def get_random_string(length, allowed_chars=RANDOM_STRING_CHARS):
       * length: 12, bit length =~ 71 bits
       * length: 22, bit length =~ 131 bits
     """
-    return "".join(secrets.choice(allowed_chars) for i in range(length))
+    return ''.join(secrets.choice(allowed_chars) for i in range(length))
 
 
 def constant_time_compare(val1, val2):

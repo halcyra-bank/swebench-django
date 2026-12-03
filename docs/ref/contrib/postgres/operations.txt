@@ -22,11 +22,13 @@ For example::
 
     from django.contrib.postgres.operations import HStoreExtension
 
-
     class Migration(migrations.Migration):
         ...
 
-        operations = [HStoreExtension(), ...]
+        operations = [
+            HStoreExtension(),
+            ...
+        ]
 
 The operation skips adding the extension if it already exists.
 
@@ -41,7 +43,7 @@ them. In that case, connect to your Django database and run the query
 ``CreateExtension``
 ===================
 
-.. class:: CreateExtension(name, hints=None)
+.. class:: CreateExtension(name)
 
     An ``Operation`` subclass which installs a PostgreSQL extension. For common
     extensions, use one of the more specific subclasses below.
@@ -50,116 +52,62 @@ them. In that case, connect to your Django database and run the query
 
         This is a required argument. The name of the extension to be installed.
 
-    .. attribute:: hints
-
-        The optional ``hints`` argument will be passed as ``**hints`` to the
-        :meth:`allow_migrate` method of database routers to assist them in
-        :ref:`making routing decisions <topics-db-multi-db-hints>`.
-
 ``BloomExtension``
 ==================
 
-.. class:: BloomExtension(hints=None)
+.. class:: BloomExtension()
 
     Installs the ``bloom`` extension.
-
-    .. attribute:: hints
-
-        The optional ``hints`` argument will be passed as ``**hints`` to the
-        :meth:`allow_migrate` method of database routers to assist them in
-        :ref:`making routing decisions <topics-db-multi-db-hints>`.
 
 ``BtreeGinExtension``
 =====================
 
-.. class:: BtreeGinExtension(hints=None)
+.. class:: BtreeGinExtension()
 
     Installs the ``btree_gin`` extension.
-
-    .. attribute:: hints
-
-        The optional ``hints`` argument will be passed as ``**hints`` to the
-        :meth:`allow_migrate` method of database routers to assist them in
-        :ref:`making routing decisions <topics-db-multi-db-hints>`.
 
 ``BtreeGistExtension``
 ======================
 
-.. class:: BtreeGistExtension(hints=None)
+.. class:: BtreeGistExtension()
 
     Installs the ``btree_gist`` extension.
-
-    .. attribute:: hints
-
-        The optional ``hints`` argument will be passed as ``**hints`` to the
-        :meth:`allow_migrate` method of database routers to assist them in
-        :ref:`making routing decisions <topics-db-multi-db-hints>`.
 
 ``CITextExtension``
 ===================
 
-.. class:: CITextExtension(hints=None)
+.. class:: CITextExtension()
 
     Installs the ``citext`` extension.
-
-    .. attribute:: hints
-
-        The optional ``hints`` argument will be passed as ``**hints`` to the
-        :meth:`allow_migrate` method of database routers to assist them in
-        :ref:`making routing decisions <topics-db-multi-db-hints>`.
 
 ``CryptoExtension``
 ===================
 
-.. class:: CryptoExtension(hints=None)
+.. class:: CryptoExtension()
 
     Installs the ``pgcrypto`` extension.
-
-    .. attribute:: hints
-
-        The optional ``hints`` argument will be passed as ``**hints`` to the
-        :meth:`allow_migrate` method of database routers to assist them in
-        :ref:`making routing decisions <topics-db-multi-db-hints>`.
 
 ``HStoreExtension``
 ===================
 
-.. class:: HStoreExtension(hints=None)
+.. class:: HStoreExtension()
 
     Installs the ``hstore`` extension and also sets up the connection to
     interpret hstore data for possible use in subsequent migrations.
 
-    .. attribute:: hints
-
-        The optional ``hints`` argument will be passed as ``**hints`` to the
-        :meth:`allow_migrate` method of database routers to assist them in
-        :ref:`making routing decisions <topics-db-multi-db-hints>`.
-
 ``TrigramExtension``
 ====================
 
-.. class:: TrigramExtension(hints=None)
+.. class:: TrigramExtension()
 
     Installs the ``pg_trgm`` extension.
-
-    .. attribute:: hints
-
-        The optional ``hints`` argument will be passed as ``**hints`` to the
-        :meth:`allow_migrate` method of database routers to assist them in
-        :ref:`making routing decisions <topics-db-multi-db-hints>`.
 
 ``UnaccentExtension``
 =====================
 
-.. class:: UnaccentExtension(hints=None)
+.. class:: UnaccentExtension()
 
     Installs the ``unaccent`` extension.
-
-    .. attribute:: hints
-
-        The optional ``hints`` argument will be passed as ``**hints`` to the
-        :meth:`allow_migrate` method of database routers to assist them in
-        :ref:`making routing decisions <topics-db-multi-db-hints>`.
 
 .. _manage-postgresql-collations:
 
@@ -176,18 +124,16 @@ For example, to create a collation for German phone book ordering::
 
     from django.contrib.postgres.operations import CreateCollation
 
-
     class Migration(migrations.Migration):
         ...
 
         operations = [
             CreateCollation(
-                "case_insensitive",
-                provider="icu",
-                locale="und-u-ks-level2",
-                deterministic=False,
+                'german_phonebook',
+                provider='icu',
+                locale='und-u-ks-level2',
             ),
-            ...,
+            ...
         ]
 
 .. class:: CreateCollation(name, locale, *, provider='libc', deterministic=True)
@@ -204,6 +150,10 @@ For example, to create a collation for German phone book ordering::
     When reversed this is creating a collation with the provided ``locale``,
     ``provider``, and ``deterministic`` arguments. Therefore, ``locale`` is
     required to make this operation reversible.
+
+.. admonition:: Restrictions
+
+    Non-deterministic collations are supported only on PostgreSQL 12+.
 
 Concurrent index operations
 ===========================
@@ -235,6 +185,8 @@ database.
 
 Adding constraints without enforcing validation
 ===============================================
+
+.. versionadded:: 4.0
 
 PostgreSQL supports the ``NOT VALID`` option with the ``ADD CONSTRAINT``
 statement to add check constraints without enforcing validation on existing
