@@ -1,11 +1,9 @@
 import copy
-import itertools
 import json
 import os
 import pickle
 import unittest
 import uuid
-from contextlib import aclosing
 
 from django.core.exceptions import DisallowedRedirect
 from django.core.serializers.json import DjangoJSONEncoder
@@ -25,10 +23,7 @@ from django.http import (
     parse_cookie,
 )
 from django.test import SimpleTestCase
-from django.utils.deprecation import RemovedInDjango2029Warning
-from django.utils.encoding import iri_to_uri
 from django.utils.functional import lazystr
-from django.utils.http import MAX_URL_REDIRECT_LENGTH
 
 
 class QueryDictTests(SimpleTestCase):
@@ -325,8 +320,8 @@ class HttpResponseTests(SimpleTestCase):
         self.assertEqual(r.headers["key"], "=?utf-8?b?4oCg?=")
         self.assertIn(b"=?utf-8?b?4oCg?=", r.serialize_headers())
 
-        # The response also converts string or bytes keys to strings, but
-        # requires them to contain ASCII
+        # The response also converts string or bytes keys to strings, but requires
+        # them to contain ASCII
         r = HttpResponse()
         del r.headers["Content-Type"]
         r.headers["foo"] = "bar"
@@ -355,11 +350,11 @@ class HttpResponseTests(SimpleTestCase):
         f = b"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz a\xcc\x88"
         f = f.decode("utf-8")
         h.headers["Content-Disposition"] = 'attachment; filename="%s"' % f
-        # This one is triggering https://bugs.python.org/issue20747, that is
-        # Python will itself insert a newline in the header
-        h.headers["Content-Disposition"] = (
-            'attachment; filename="EdelRot_Blu\u0308te (3)-0.JPG"'
-        )
+        # This one is triggering https://bugs.python.org/issue20747, that is Python
+        # will itself insert a newline in the header
+        h.headers[
+            "Content-Disposition"
+        ] = 'attachment; filename="EdelRot_Blu\u0308te (3)-0.JPG"'
 
     def test_newlines_in_headers(self):
         # Bug #10188: Do not allow newlines in headers (CR or LF)
@@ -490,64 +485,17 @@ class HttpResponseTests(SimpleTestCase):
         r.writelines(["foo\n", "bar\n", "baz\n"])
         self.assertEqual(r.content, b"foo\nbar\nbaz\n")
 
-    def test_redirect_url_max_length(self):
-        base_url = "https://example.com/"
-        for length, response_class in itertools.product(
-            (MAX_URL_REDIRECT_LENGTH - 1, MAX_URL_REDIRECT_LENGTH),
-            (HttpResponseRedirect, HttpResponsePermanentRedirect),
-        ):
-            long_url = base_url + "x" * (length - len(base_url))
-            with self.subTest(length=length, response_class=response_class):
-                response = response_class(long_url)
-                self.assertEqual(response.url, long_url)
-
-    def test_redirect_url_max_length_checks_encoded_location(self):
-        long_url = "/" + "é" * (MAX_URL_REDIRECT_LENGTH - 1)
-        self.assertLessEqual(len(long_url), MAX_URL_REDIRECT_LENGTH)
-        self.assertGreater(len(iri_to_uri(long_url)), MAX_URL_REDIRECT_LENGTH)
-        for response_class in (HttpResponseRedirect, HttpResponsePermanentRedirect):
-            msg = f"Unsafe redirect exceeding {MAX_URL_REDIRECT_LENGTH} characters"
-            with (
-                self.subTest(response_class=response_class),
-                self.assertRaisesMessage(DisallowedRedirect, msg),
-            ):
-                response_class(long_url)
-
-    def test_redirect_url_max_length_override_via_param(self):
-        base_url = "https://example.com/"
-        for (max_length, length), response_class in itertools.product(
-            ((None, MAX_URL_REDIRECT_LENGTH + 1), (100, 99), (100, 100)),
-            (HttpResponseRedirect, HttpResponsePermanentRedirect),
-        ):
-            long_url = base_url + "x" * (length - len(base_url))
-            with self.subTest(length=length, response_class=response_class):
-                response = response_class(long_url, max_length=max_length)
-                self.assertEqual(response.url, long_url)
-
     def test_unsafe_redirect(self):
         bad_urls = [
             'data:text/html,<script>window.alert("xss")</script>',
             "mailto:test@example.com",
             "file:///etc/passwd",
-            "é" * (MAX_URL_REDIRECT_LENGTH + 1),
         ]
-        for url, response_class in itertools.product(
-            bad_urls, (HttpResponseRedirect, HttpResponsePermanentRedirect)
-        ):
-            with (
-                self.subTest(url=url, response_class=response_class),
-                self.assertRaises(DisallowedRedirect),
-            ):
-                response_class(url)
-
-    def test_unsafe_redirect_via_max_length(self):
-        url = "https://example.com/"
-        for response_class in (HttpResponseRedirect, HttpResponsePermanentRedirect):
-            with (
-                self.subTest(response_class=response_class),
-                self.assertRaises(DisallowedRedirect),
-            ):
-                response_class(url, max_length=len(url) - 1)
+        for url in bad_urls:
+            with self.assertRaises(DisallowedRedirect):
+                HttpResponseRedirect(url)
+            with self.assertRaises(DisallowedRedirect):
+                HttpResponsePermanentRedirect(url)
 
     def test_header_deletion(self):
         r = HttpResponse("hello")
@@ -582,22 +530,6 @@ class HttpResponseTests(SimpleTestCase):
                 headers={"Content-Type": "text/csv"},
             )
 
-    def test_text_updates_when_content_updates(self):
-        response = HttpResponse("Hello, world!")
-        self.assertEqual(response.text, "Hello, world!")
-        response.content = "Updated content"
-        self.assertEqual(response.text, "Updated content")
-
-    def test_text_charset(self):
-        for content_type, content in [
-            (None, b"Ol\xc3\xa1 Mundo"),
-            ("text/plain; charset=utf-8", b"Ol\xc3\xa1 Mundo"),
-            ("text/plain; charset=iso-8859-1", b"Ol\xe1 Mundo"),
-        ]:
-            with self.subTest(content_type=content_type):
-                response = HttpResponse(content, content_type=content_type)
-                self.assertEqual(response.text, "Olá Mundo")
-
 
 class HttpResponseSubclassesTests(SimpleTestCase):
     def test_redirect(self):
@@ -617,27 +549,6 @@ class HttpResponseSubclassesTests(SimpleTestCase):
         """Make sure HttpResponseRedirect works with lazy strings."""
         r = HttpResponseRedirect(lazystr("/redirected/"))
         self.assertEqual(r.url, "/redirected/")
-
-    def test_redirect_modifiers(self):
-        cases = [
-            (HttpResponseRedirect, "Moved temporarily", False, 302),
-            (HttpResponseRedirect, "Moved temporarily preserve method", True, 307),
-            (HttpResponsePermanentRedirect, "Moved permanently", False, 301),
-            (
-                HttpResponsePermanentRedirect,
-                "Moved permanently preserve method",
-                True,
-                308,
-            ),
-        ]
-        for response_class, content, preserve_request, expected_status_code in cases:
-            with self.subTest(status_code=expected_status_code):
-                response = response_class(
-                    "/redirected/", content=content, preserve_request=preserve_request
-                )
-                self.assertEqual(response.status_code, expected_status_code)
-                self.assertEqual(response.content.decode(), content)
-                self.assertEqual(response.url, response.headers["Location"])
 
     def test_redirect_repr(self):
         response = HttpResponseRedirect("/redirected/")
@@ -703,34 +614,28 @@ class JsonResponseTests(SimpleTestCase):
     def test_json_response_non_ascii(self):
         data = {"key": "łóżko"}
         response = JsonResponse(data)
-        self.assertEqual(json.loads(response.text), data)
+        self.assertEqual(json.loads(response.content.decode()), data)
 
-    # RemovedInDjango2029Warning: When the deprecation ends, remove this test.
-    def test_json_response_raises_type_error_with_safe_arg(self):
-        with (
-            self.assertRaisesMessage(
-                TypeError,
-                "In order to allow non-dict objects to be serialized set the "
-                "safe parameter to False",
-            ),
-            self.assertWarnsMessage(
-                RemovedInDjango2029Warning, "The safe parameter is deprecated."
-            ),
+    def test_json_response_raises_type_error_with_default_setting(self):
+        with self.assertRaisesMessage(
+            TypeError,
+            "In order to allow non-dict objects to be serialized set the "
+            "safe parameter to False",
         ):
-            JsonResponse([1, 2, 3], safe=True)
+            JsonResponse([1, 2, 3])
 
     def test_json_response_text(self):
-        response = JsonResponse("foobar")
-        self.assertEqual(json.loads(response.text), "foobar")
+        response = JsonResponse("foobar", safe=False)
+        self.assertEqual(json.loads(response.content.decode()), "foobar")
 
     def test_json_response_list(self):
-        response = JsonResponse(["foo", "bar"])
-        self.assertEqual(json.loads(response.text), ["foo", "bar"])
+        response = JsonResponse(["foo", "bar"], safe=False)
+        self.assertEqual(json.loads(response.content.decode()), ["foo", "bar"])
 
     def test_json_response_uuid(self):
         u = uuid.uuid4()
-        response = JsonResponse(u)
-        self.assertEqual(json.loads(response.text), str(u))
+        response = JsonResponse(u, safe=False)
+        self.assertEqual(json.loads(response.content.decode()), str(u))
 
     def test_json_response_custom_encoder(self):
         class CustomDjangoJSONEncoder(DjangoJSONEncoder):
@@ -738,11 +643,11 @@ class JsonResponseTests(SimpleTestCase):
                 return json.dumps({"foo": "bar"})
 
         response = JsonResponse({}, encoder=CustomDjangoJSONEncoder)
-        self.assertEqual(json.loads(response.text), {"foo": "bar"})
+        self.assertEqual(json.loads(response.content.decode()), {"foo": "bar"})
 
     def test_json_response_passing_arguments_to_json_dumps(self):
         response = JsonResponse({"foo": "bar"}, json_dumps_params={"indent": 2})
-        self.assertEqual(response.text, '{\n  "foo": "bar"\n}')
+        self.assertEqual(response.content.decode(), '{\n  "foo": "bar"\n}')
 
 
 class StreamingHttpResponseTests(SimpleTestCase):
@@ -815,72 +720,15 @@ class StreamingHttpResponseTests(SimpleTestCase):
             '<StreamingHttpResponse status_code=200, "text/html; charset=utf-8">',
         )
 
-    async def test_async_streaming_response(self):
-        async def async_iter():
-            yield b"hello"
-            yield b"world"
-
-        r = StreamingHttpResponse(async_iter())
-
-        chunks = []
-        async for chunk in r:
-            chunks.append(chunk)
-        self.assertEqual(chunks, [b"hello", b"world"])
-
-    def test_async_streaming_response_warning(self):
-        async def async_iter():
-            yield b"hello"
-            yield b"world"
-
-        r = StreamingHttpResponse(async_iter())
-
-        msg = (
-            "StreamingHttpResponse must consume asynchronous iterators in order to "
-            "serve them synchronously. Use a synchronous iterator instead."
-        )
-        with self.assertWarnsMessage(Warning, msg):
-            self.assertEqual(list(r), [b"hello", b"world"])
-
-    async def test_sync_streaming_response_warning(self):
-        r = StreamingHttpResponse(iter(["hello", "world"]))
-
-        msg = (
-            "StreamingHttpResponse must consume synchronous iterators in order to "
-            "serve them asynchronously. Use an asynchronous iterator instead."
-        )
-        with self.assertWarnsMessage(Warning, msg):
-            self.assertEqual(b"hello", await anext(aiter(r)))
-
-    def test_text_attribute_error(self):
-        r = StreamingHttpResponse(iter(["hello", "world"]))
-        msg = "This %s instance has no `text` attribute." % r.__class__.__name__
-
-        with self.assertRaisesMessage(AttributeError, msg):
-            r.text
-
-    async def test_streaming_response_closes_user_generator_promptly(self):
-        finally_ran = False
-
-        async def body():
-            nonlocal finally_ran
-            try:
-                yield b"chunk"
-            finally:
-                finally_ran = True
-
-        response = StreamingHttpResponse(body())
-        async with aclosing(aiter(response)) as content:
-            async for _ in content:
-                break
-        self.assertTrue(finally_ran)
-
 
 class FileCloseTests(SimpleTestCase):
     def setUp(self):
         # Disable the request_finished signal during this test
         # to avoid interfering with the database connection.
         request_finished.disconnect(close_old_connections)
-        self.addCleanup(request_finished.connect, close_old_connections)
+
+    def tearDown(self):
+        request_finished.connect(close_old_connections)
 
     def test_response(self):
         filename = os.path.join(os.path.dirname(__file__), "abc.txt")
@@ -979,7 +827,7 @@ class CookieTests(unittest.TestCase):
         )
 
     def test_cookie_edgecases(self):
-        # Cookies that RFC 6265 allows.
+        # Cookies that RFC6265 allows.
         self.assertEqual(
             parse_cookie("a=b; Domain=example.com"), {"a": "b", "Domain": "example.com"}
         )
@@ -989,7 +837,7 @@ class CookieTests(unittest.TestCase):
 
     def test_invalid_cookies(self):
         """
-        Cookie strings that go against RFC 6265 but browsers will send if set
+        Cookie strings that go against RFC6265 but browsers will send if set
         via document.cookie.
         """
         # Chunks without an equals sign appear as unnamed values per

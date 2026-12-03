@@ -1,9 +1,7 @@
 "Database cache backend."
-
 import base64
 import pickle
-import random
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 from django.conf import settings
 from django.core.cache.backends.base import DEFAULT_TIMEOUT, BaseCache
@@ -34,11 +32,6 @@ class BaseDatabaseCache(BaseCache):
     def __init__(self, table, params):
         super().__init__(params)
         self._table = table
-        options = params.get("OPTIONS", {})
-        try:
-            self._cull_probability = float(options.get("CULL_PROBABILITY", 0.1))
-        except (ValueError, TypeError):
-            self._cull_probability = 0.1
 
         class CacheEntry:
             _meta = Options(table)
@@ -47,6 +40,7 @@ class BaseDatabaseCache(BaseCache):
 
 
 class DatabaseCache(BaseDatabaseCache):
+
     # This class uses cursors provided by the database connection. This means
     # it reads expiration values as aware or naive datetimes, depending on the
     # value of USE_TZ and whether the database supports time zones. The ORM's
@@ -99,7 +93,7 @@ class DatabaseCache(BaseDatabaseCache):
                 expired_keys.append(key)
             else:
                 value = connection.ops.process_clob(value)
-                value = pickle.loads(base64.b64decode(value.encode(), validate=True))
+                value = pickle.loads(base64.b64decode(value.encode()))
                 result[key_map.get(key)] = value
         self._base_delete_many(expired_keys)
         return result
@@ -124,28 +118,27 @@ class DatabaseCache(BaseDatabaseCache):
         table = quote_name(self._table)
 
         with connection.cursor() as cursor:
+            cursor.execute("SELECT COUNT(*) FROM %s" % table)
+            num = cursor.fetchone()[0]
             now = tz_now()
             now = now.replace(microsecond=0)
             if timeout is None:
                 exp = datetime.max
             else:
-                tz = UTC if settings.USE_TZ else None
+                tz = timezone.utc if settings.USE_TZ else None
                 exp = datetime.fromtimestamp(timeout, tz=tz)
             exp = exp.replace(microsecond=0)
-            if self._cull_probability and random.random() <= self._cull_probability:
-                cursor.execute("SELECT COUNT(*) FROM %s" % table)
-                num = cursor.fetchone()[0]
-                if num > self._max_entries:
-                    self._cull(db, cursor, now, num)
+            if num > self._max_entries:
+                self._cull(db, cursor, now, num)
             pickled = pickle.dumps(value, self.pickle_protocol)
             # The DB column is expecting a string, so make sure the value is a
             # string, not bytes. Refs #19274.
             b64encoded = base64.b64encode(pickled).decode("latin1")
             try:
                 # Note: typecasting for datetimes is needed by some 3rd party
-                # database backends. All core backends work without
-                # typecasting, so be careful about changes here - test suite
-                # will NOT pick regressions.
+                # database backends. All core backends work without typecasting,
+                # so be careful about changes here - test suite will NOT pick
+                # regressions.
                 with transaction.atomic(using=db):
                     cursor.execute(
                         "SELECT %s, %s FROM %s WHERE %s = %%s"
@@ -205,8 +198,7 @@ class DatabaseCache(BaseDatabaseCache):
                     else:
                         return False  # touch failed.
             except DatabaseError:
-                # To be threadsafe, updates/inserts are allowed to fail
-                # silently
+                # To be threadsafe, updates/inserts are allowed to fail silently
                 return False
             else:
                 return True
@@ -278,8 +270,8 @@ class DatabaseCache(BaseDatabaseCache):
             )
             deleted_count = cursor.rowcount
             remaining_num = num - deleted_count
-            cull_num = remaining_num // self._cull_frequency
-            if cull_num > 0 and remaining_num > self._max_entries:
+            if remaining_num > self._max_entries:
+                cull_num = remaining_num // self._cull_frequency
                 cursor.execute(
                     connection.ops.cache_key_culling_sql() % table, [cull_num]
                 )

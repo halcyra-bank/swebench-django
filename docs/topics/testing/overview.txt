@@ -11,8 +11,8 @@ Writing and running tests
     reference </topics/testing/tools>`, and the :doc:`advanced testing topics
     </topics/testing/advanced>`.
 
-This document is split into two primary sections. First, we explain how to
-write tests with Django. Then, we explain how to run them.
+This document is split into two primary sections. First, we explain how to write
+tests with Django. Then, we explain how to run them.
 
 Writing tests
 =============
@@ -27,31 +27,28 @@ transaction to provide isolation::
     from django.test import TestCase
     from myapp.models import Animal
 
-
     class AnimalTestCase(TestCase):
         def setUp(self):
+            Animal.objects.create(name="lion", sound="roar")
             Animal.objects.create(name="cat", sound="meow")
 
         def test_animals_can_speak(self):
             """Animals that can speak are correctly identified"""
+            lion = Animal.objects.get(name="lion")
             cat = Animal.objects.get(name="cat")
+            self.assertEqual(lion.speak(), 'The lion says "roar"')
             self.assertEqual(cat.speak(), 'The cat says "meow"')
 
-            cat.sound = "hiss"
-            cat.save(update_fields=["sound"])
-            self.assertEqual(cat.speak(), 'The cat says "hiss"')
-
 When you :ref:`run your tests <running-tests>`, the default behavior of the
-test utility is to find all the test case classes (that is, subclasses of
+test utility is to find all the test cases (that is, subclasses of
 :class:`unittest.TestCase`) in any file whose name begins with ``test``,
-automatically build a test suite out of those test case classes, and run that
-suite.
+automatically build a test suite out of those test cases, and run that suite.
 
 For more details about :mod:`unittest`, see the Python documentation.
 
 .. admonition:: Where should the tests live?
 
-    The default :cli:`startapp` template creates a ``tests.py`` file in the
+    The default :djadmin:`startapp` template creates a ``tests.py`` file in the
     new application. This might be fine if you only have a few tests, but as
     your test suite grows you'll likely want to restructure it into a tests
     package so you can split your tests into different submodules such as
@@ -77,22 +74,18 @@ For more details about :mod:`unittest`, see the Python documentation.
 Running tests
 =============
 
-Once you've written tests, run them using the :cli:`test` command of
-your project's ``manage.py`` utility:
-
-.. code-block:: shell
+Once you've written tests, run them using the :djadmin:`test` command of
+your project's ``manage.py`` utility::
 
     $ ./manage.py test
 
-Test discovery is based on the unittest module's :ref:`built-in test
-discovery <unittest-test-discovery>`. By default, this will discover tests in
+Test discovery is based on the unittest module's :py:ref:`built-in test
+discovery <unittest-test-discovery>`.  By default, this will discover tests in
 any file named ``test*.py`` under the current working directory.
 
 You can specify particular tests to run by supplying any number of "test
 labels" to ``./manage.py test``. Each test label can be a full Python dotted
-path to a package, module, ``TestCase`` subclass, or test method. For instance:
-
-.. code-block:: shell
+path to a package, module, ``TestCase`` subclass, or test method. For instance::
 
     # Run all the tests in the animals.tests module
     $ ./manage.py test animals.tests
@@ -100,24 +93,20 @@ path to a package, module, ``TestCase`` subclass, or test method. For instance:
     # Run all the tests found within the 'animals' package
     $ ./manage.py test animals
 
-    # Run just one test case class
+    # Run just one test case
     $ ./manage.py test animals.tests.AnimalTestCase
 
     # Run just one test method
     $ ./manage.py test animals.tests.AnimalTestCase.test_animals_can_speak
 
 You can also provide a path to a directory to discover tests below that
-directory:
-
-.. code-block:: shell
+directory::
 
     $ ./manage.py test animals/
 
 You can specify a custom filename pattern match using the ``-p`` (or
 ``--pattern``) option, if your test files are named differently from the
-``test*.py`` pattern:
-
-.. code-block:: shell
+``test*.py`` pattern::
 
     $ ./manage.py test --pattern="tests_*.py"
 
@@ -188,12 +177,12 @@ test database is created by the user specified by :setting:`USER`, so you'll
 need to make sure that the given user account has sufficient privileges to
 create a new database on the system.
 
-For fine-grained control over the character encoding of your test database, use
-the :setting:`CHARSET <TEST_CHARSET>` TEST option. If you're using MySQL, you
-can also use the :setting:`COLLATION <TEST_COLLATION>` option to control the
-particular collation used by the test database. See the :doc:`settings
-documentation </ref/settings>` for details of these and other advanced
-settings.
+For fine-grained control over the character encoding of your test
+database, use the :setting:`CHARSET <TEST_CHARSET>` TEST option. If you're using
+MySQL, you can also use the :setting:`COLLATION <TEST_COLLATION>` option to
+control the particular collation used by the test database. See the
+:doc:`settings documentation </ref/settings>` for details of these
+and other advanced settings.
 
 If using an SQLite in-memory database with SQLite, `shared cache
 <https://www.sqlite.org/sharedcache.html>`_ is enabled, so you can write tests
@@ -209,12 +198,11 @@ with ability to share the database between threads.
     your code* anyway - rewrite your code so that it doesn't do this.
 
     This also applies to customized implementations of
-    :meth:`~django.apps.AppConfig.ready`.
+    :meth:`~django.apps.AppConfig.ready()`.
 
 .. seealso::
 
-    The :ref:`advanced multi-db testing topics
-    <topics-testing-advanced-multidb>`.
+    The :ref:`advanced multi-db testing topics <topics-testing-advanced-multidb>`.
 
 .. _order-of-tests:
 
@@ -226,7 +214,7 @@ the Django test runner reorders tests in the following way:
 
 * All :class:`~django.test.TestCase` subclasses are run first.
 
-* Then, all other Django-based tests (test case classes based on
+* Then, all other Django-based tests (test cases based on
   :class:`~django.test.SimpleTestCase`, including
   :class:`~django.test.TransactionTestCase`) are run with no particular
   ordering guaranteed nor enforced among them.
@@ -300,9 +288,7 @@ Understanding the test output
 
 When you run your tests, you'll see a number of messages as the test runner
 prepares itself. You can control the level of detail of these messages with the
-``verbosity`` option on the command line:
-
-.. code-block:: shell
+``verbosity`` option on the command line::
 
     Creating test database...
     Creating table myapp_animal
@@ -312,9 +298,7 @@ This tells you that the test runner is creating a test database, as described
 in the previous section.
 
 Once the test database has been created, Django will run your tests.
-If everything goes well, you'll see something like this:
-
-.. code-block:: shell
+If everything goes well, you'll see something like this::
 
     ----------------------------------------------------------------------
     Ran 22 tests in 0.221s
@@ -322,9 +306,7 @@ If everything goes well, you'll see something like this:
     OK
 
 If there are test failures, however, you'll see full details about which tests
-failed:
-
-.. code-block:: shell
+failed::
 
     ======================================================================
     FAIL: test_was_published_recently_with_future_poll (polls.tests.PollMethodTests)
@@ -349,6 +331,11 @@ or an unexpected success). If all the tests pass, the return code is 0. This
 feature is useful if you're using the test-runner script in a shell script and
 need to test for success or failure at that level.
 
+.. versionchanged:: 4.1
+
+    In older versions, the return code was 0 for unexpected successes.
+
+.. _speeding-up-tests-auth-hashers:
 
 Speeding up the tests
 ---------------------
@@ -359,8 +346,6 @@ Running tests in parallel
 As long as your tests are properly isolated, you can run them in parallel to
 gain a speed up on multi-core hardware. See :option:`test --parallel`.
 
-.. _speeding-up-tests-auth-hashers:
-
 Password hashing
 ~~~~~~~~~~~~~~~~
 
@@ -369,7 +354,7 @@ many users in your tests, you may want to use a custom settings file and set
 the :setting:`PASSWORD_HASHERS` setting to a faster hashing algorithm::
 
     PASSWORD_HASHERS = [
-        "django.contrib.auth.hashers.MD5PasswordHasher",
+        'django.contrib.auth.hashers.MD5PasswordHasher',
     ]
 
 Don't forget to also include in :setting:`PASSWORD_HASHERS` any hashing
@@ -381,19 +366,3 @@ Preserving the test database
 The :option:`test --keepdb` option preserves the test database between test
 runs. It skips the create and destroy actions which can greatly decrease the
 time to run tests.
-
-Avoiding disk access for media files
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The :class:`~django.core.files.storage.InMemoryStorage` is a convenient way to
-prevent disk access for media files. All data is kept in memory, then it gets
-discarded after tests run.
-
-Using ``setUpTestData`` to create test data
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Moving common test data to :meth:`TestCase.setUpTestData` will reduce the
-number of times your tests need to create the data. Using
-:meth:`TestCase.setUpTestData` will create test data
-once per class. While :meth:`TestCase.setUp() <unittest.TestCase.setUp>` will
-create the test data once per test.

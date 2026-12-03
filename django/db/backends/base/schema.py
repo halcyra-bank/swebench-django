@@ -1,10 +1,8 @@
 import logging
 import operator
 from datetime import datetime
-from itertools import chain
 
 from django.conf import settings
-from django.core.exceptions import FieldError
 from django.db.backends.ddl_references import (
     Columns,
     Expressions,
@@ -13,9 +11,8 @@ from django.db.backends.ddl_references import (
     Statement,
     Table,
 )
-from django.db.backends.utils import names_digest, split_identifier, truncate_name
+from django.db.backends.utils import names_digest, split_identifier
 from django.db.models import Deferrable, Index
-from django.db.models.fields.composite import CompositePrimaryKey
 from django.db.models.sql import Query
 from django.db.transaction import TransactionManagementError, atomic
 from django.utils import timezone
@@ -36,10 +33,7 @@ def _is_relevant_relation(relation, altered_field):
         # Foreign key constraint on the primary key, which is being altered.
         return True
     # Is the constraint targeting the field being altered?
-    return (
-        altered_field.name in field.to_fields
-        or altered_field.attname in field.to_fields
-    )
+    return altered_field.name in field.to_fields
 
 
 def _all_related_fields(model):
@@ -93,13 +87,14 @@ class BaseDatabaseSchemaEditor:
 
     sql_create_column = "ALTER TABLE %(table)s ADD COLUMN %(column)s %(definition)s"
     sql_alter_column = "ALTER TABLE %(table)s %(changes)s"
-    sql_alter_column_type = "ALTER COLUMN %(column)s TYPE %(type)s%(collation)s"
+    sql_alter_column_type = "ALTER COLUMN %(column)s TYPE %(type)s"
     sql_alter_column_null = "ALTER COLUMN %(column)s DROP NOT NULL"
     sql_alter_column_not_null = "ALTER COLUMN %(column)s SET NOT NULL"
     sql_alter_column_default = "ALTER COLUMN %(column)s SET DEFAULT %(default)s"
     sql_alter_column_no_default = "ALTER COLUMN %(column)s DROP DEFAULT"
     sql_alter_column_no_default_null = sql_alter_column_no_default
-    sql_delete_column = "ALTER TABLE %(table)s DROP COLUMN %(column)s"
+    sql_alter_column_collate = "ALTER COLUMN %(column)s TYPE %(type)s%(collation)s"
+    sql_delete_column = "ALTER TABLE %(table)s DROP COLUMN %(column)s CASCADE"
     sql_rename_column = (
         "ALTER TABLE %(table)s RENAME COLUMN %(old_column)s TO %(new_column)s"
     )
@@ -111,20 +106,19 @@ class BaseDatabaseSchemaEditor:
     sql_check_constraint = "CHECK (%(check)s)"
     sql_delete_constraint = "ALTER TABLE %(table)s DROP CONSTRAINT %(name)s"
     sql_constraint = "CONSTRAINT %(name)s %(constraint)s"
-    sql_pk_constraint = "PRIMARY KEY (%(columns)s)"
 
     sql_create_check = "ALTER TABLE %(table)s ADD CONSTRAINT %(name)s CHECK (%(check)s)"
     sql_delete_check = sql_delete_constraint
 
     sql_create_unique = (
         "ALTER TABLE %(table)s ADD CONSTRAINT %(name)s "
-        "UNIQUE%(nulls_distinct)s (%(columns)s)%(deferrable)s"
+        "UNIQUE (%(columns)s)%(deferrable)s"
     )
     sql_delete_unique = sql_delete_constraint
 
     sql_create_fk = (
         "ALTER TABLE %(table)s ADD CONSTRAINT %(name)s FOREIGN KEY (%(column)s) "
-        "REFERENCES %(to_table)s (%(to_column)s)%(on_delete_db)s%(deferrable)s"
+        "REFERENCES %(to_table)s (%(to_column)s)%(deferrable)s"
     )
     sql_create_inline_fk = None
     sql_create_column_inline_fk = None
@@ -136,7 +130,7 @@ class BaseDatabaseSchemaEditor:
     )
     sql_create_unique_index = (
         "CREATE UNIQUE INDEX %(name)s ON %(table)s "
-        "(%(columns)s)%(include)s%(nulls_distinct)s%(condition)s"
+        "(%(columns)s)%(include)s%(condition)s"
     )
     sql_rename_index = "ALTER INDEX %(old_name)s RENAME TO %(new_name)s"
     sql_delete_index = "DROP INDEX %(name)s"
@@ -148,17 +142,11 @@ class BaseDatabaseSchemaEditor:
 
     sql_delete_procedure = "DROP PROCEDURE %(procedure)s"
 
-    sql_alter_table_comment = "COMMENT ON TABLE %(table)s IS %(comment)s"
-    sql_alter_column_comment = "COMMENT ON COLUMN %(table)s.%(column)s IS %(comment)s"
-
     def __init__(self, connection, collect_sql=False, atomic=True):
         self.connection = connection
         self.collect_sql = collect_sql
         if self.collect_sql:
             self.collected_sql = []
-            # Tables renamed while collecting SQL don't exist under their new
-            # name in the database, so introspection must target the old name.
-            self.collected_table_renames = {}
         self.atomic_migration = self.connection.features.can_rollback_ddl and atomic
 
     # State-managing methods
@@ -173,7 +161,7 @@ class BaseDatabaseSchemaEditor:
     def __exit__(self, exc_type, exc_value, traceback):
         if exc_type is None:
             for sql in self.deferred_sql:
-                self.execute(sql, None)
+                self.execute(sql)
         if self.atomic_migration:
             self.atomic.__exit__(exc_type, exc_value, traceback)
 
@@ -247,7 +235,6 @@ class BaseDatabaseSchemaEditor:
                     definition += " " + self.sql_create_inline_fk % {
                         "to_table": self.quote_name(to_table),
                         "to_column": self.quote_name(to_column),
-                        "on_delete_db": self._create_on_delete_sql(model, field),
                     }
                 elif self.connection.features.supports_foreign_keys:
                     self.deferred_sql.append(
@@ -275,34 +262,14 @@ class BaseDatabaseSchemaEditor:
                 )
                 if autoinc_sql:
                     self.deferred_sql.extend(autoinc_sql)
-        # The BaseConstraint DDL creation methods such as constraint_sql(),
-        # create_sql(), and delete_sql(), were not designed in a way that
-        # separate SQL from parameters which make their generated SQL unfit to
-        # be used in a context where parametrization is delegated to the
-        # backend.
-        constraint_sqls = []
-        if params:
-            # If parameters are present (e.g. a DEFAULT clause on backends that
-            # allow parametrization) defer constraint creation so they are not
-            # mixed with SQL meant to be parametrized.
-            for constraint in model._meta.constraints:
-                self.deferred_sql.append(constraint.create_sql(model, self))
-        else:
-            constraint_sqls.extend(
-                constraint.constraint_sql(model, self)
-                for constraint in model._meta.constraints
-            )
-
-        pk = model._meta.pk
-        if isinstance(pk, CompositePrimaryKey):
-            constraint_sqls.append(self._pk_constraint_sql(pk.columns))
-
+        constraints = [
+            constraint.constraint_sql(model, self)
+            for constraint in model._meta.constraints
+        ]
         sql = self.sql_create_table % {
             "table": self.quote_name(model._meta.db_table),
             "definition": ", ".join(
-                str(statement)
-                for statement in (*column_sqls, *constraint_sqls)
-                if statement
+                constraint for constraint in (*column_sqls, *constraints) if constraint
             ),
         }
         if model._meta.db_tablespace:
@@ -323,12 +290,6 @@ class BaseDatabaseSchemaEditor:
             yield self._collate_sql(collation)
         # Work out nullability.
         null = field.null
-        # Add database default.
-        if field.has_db_default():
-            default_sql, default_params = self.db_default_sql(field)
-            yield f"DEFAULT {default_sql}"
-            params.extend(default_params)
-            include_default = False
         # Include a default value, if requested.
         include_default = (
             include_default
@@ -344,9 +305,9 @@ class BaseDatabaseSchemaEditor:
             if default_value is not None:
                 column_default = "DEFAULT " + self._column_default_sql(field)
                 if self.connection.features.requires_literal_defaults:
-                    # Some databases can't take defaults as a parameter
-                    # (Oracle, SQLite). If this is the case, the individual
-                    # schema backend should implement prepare_default().
+                    # Some databases can't take defaults as a parameter (Oracle).
+                    # If this is the case, the individual schema backend should
+                    # implement prepare_default().
                     yield column_default % self.prepare_default(default_value)
                 else:
                     yield column_default
@@ -359,11 +320,7 @@ class BaseDatabaseSchemaEditor:
             and self.connection.features.interprets_empty_strings_as_nulls
         ):
             null = True
-        if field.generated:
-            generated_sql, generated_params = self._column_generated_sql(field)
-            params.extend(generated_params)
-            yield generated_sql
-        elif not null:
+        if not null:
             yield "NOT NULL"
         elif not self.connection.features.implied_column_null:
             yield "NULL"
@@ -379,8 +336,6 @@ class BaseDatabaseSchemaEditor:
             and field.unique
         ):
             yield self.connection.ops.tablespace_sql(tablespace, inline=True)
-        if self.connection.features.supports_comments_inline and field.db_comment:
-            yield self._comment_sql(field.db_comment)
 
     def column_sql(self, model, field, include_default=False):
         """
@@ -439,45 +394,11 @@ class BaseDatabaseSchemaEditor:
         """
         return "%s"
 
-    def db_default_sql(self, field):
-        """Return the sql and params for the field's database default."""
-        from django.db.models.expressions import Value
-
-        db_default = field._db_default_expression
-        sql = (
-            self._column_default_sql(field) if isinstance(db_default, Value) else "(%s)"
-        )
-        query = Query(model=field.model)
-        compiler = query.get_compiler(connection=self.connection)
-        default_sql, params = compiler.compile(db_default)
-        if self.connection.features.requires_literal_defaults:
-            # Some databases don't support parameterized defaults (Oracle,
-            # SQLite). If this is the case, the individual schema backend
-            # should implement prepare_default().
-            default_sql %= tuple(self.prepare_default(p) for p in params)
-            params = []
-        return sql % default_sql, params
-
-    def _column_generated_persistency_sql(self, field):
-        """Return the SQL to define the persistency of generated fields."""
-        return "STORED" if field.db_persist else "VIRTUAL"
-
-    def _column_generated_sql(self, field):
-        """Return the SQL to use in a GENERATED ALWAYS clause."""
-        expression_sql, params = field.generated_sql(self.connection)
-        persistency_sql = self._column_generated_persistency_sql(field)
-        if self.connection.features.requires_literal_defaults:
-            expression_sql = expression_sql % tuple(self.quote_value(p) for p in params)
-            params = ()
-        return f"GENERATED ALWAYS AS ({expression_sql}) {persistency_sql}", params
-
     @staticmethod
     def _effective_default(field):
         # This method allows testing its logic without a connection.
         if field.has_default():
             default = field.get_default()
-        elif field.generated:
-            default = None
         elif not field.null and field.blank and field.empty_strings_allowed:
             if field.get_internal_type() == "BinaryField":
                 default = b""
@@ -506,8 +427,8 @@ class BaseDatabaseSchemaEditor:
         Return a quoted version of the value so it's safe to use in an SQL
         string. This is not safe against injection from user code; it is
         intended only for use in making SQL scripts or preparing default values
-        for particularly tricky backends (defaults are not user-defined,
-        though, so this is safe).
+        for particularly tricky backends (defaults are not user-defined, though,
+        so this is safe).
         """
         raise NotImplementedError()
 
@@ -520,27 +441,11 @@ class BaseDatabaseSchemaEditor:
         """
         sql, params = self.table_sql(model)
         # Prevent using [] as params, in the case a literal '%' is used in the
-        # definition on backends that don't support parametrized DDL.
+        # definition.
         self.execute(sql, params or None)
 
-        if self.connection.features.supports_comments:
-            # Add table comment.
-            if model._meta.db_table_comment:
-                self.alter_db_table_comment(model, None, model._meta.db_table_comment)
-            # Add column comments.
-            if not self.connection.features.supports_comments_inline:
-                for field in model._meta.local_fields:
-                    if field.db_comment:
-                        field_db_params = field.db_parameters(
-                            connection=self.connection
-                        )
-                        field_type = field_db_params["type"]
-                        self.execute(
-                            *self._alter_column_comment_sql(
-                                model, field, field_type, field.db_comment
-                            )
-                        )
-        # Add any field index (deferred as SQLite _remake_table needs it).
+        # Add any field index and index_together's (deferred as SQLite
+        # _remake_table needs it).
         self.deferred_sql.extend(self._model_indexes_sql(model))
 
         # Make M2M tables
@@ -661,26 +566,6 @@ class BaseDatabaseSchemaEditor:
         }
         meta_index_names = {constraint.name for constraint in model._meta.indexes}
         columns = [model._meta.get_field(field).column for field in fields]
-
-        # Check if the constraint is still in deferred_sql. This happens when
-        # CreateModel with unique_together is followed by AlterUniqueTogether
-        # in the same migration. index_together is not affected because its
-        # indexes are created immediately in CreateModel.database_forwards.
-        is_unique_constraint = constraint_kwargs.get("unique") is True
-        table = model._meta.db_table
-        if is_unique_constraint:
-            for deferred in list(self.deferred_sql):
-                if (
-                    isinstance(deferred, Statement)
-                    and deferred.references_table(table)
-                    and all(
-                        deferred.references_column(table, column) for column in columns
-                    )
-                    and deferred.parts["columns"].columns == columns
-                ):
-                    self.deferred_sql.remove(deferred)
-                    return
-
         constraint_names = self._constraint_names(
             model,
             columns,
@@ -688,7 +573,7 @@ class BaseDatabaseSchemaEditor:
             **constraint_kwargs,
         )
         if (
-            is_unique_constraint
+            constraint_kwargs.get("unique") is True
             and constraint_names
             and self.connection.features.allows_multiple_constraints_on_same_fields
         ):
@@ -723,28 +608,10 @@ class BaseDatabaseSchemaEditor:
                 "new_table": self.quote_name(new_db_table),
             }
         )
-        if self.collect_sql:
-            # The rename isn't executed, so later introspection of the new
-            # table name must be redirected to the still-existing old one,
-            # following any earlier rename of the same table in this batch.
-            existing_table = self.collected_table_renames.pop(
-                old_db_table, old_db_table
-            )
-            self.collected_table_renames[new_db_table] = existing_table
         # Rename all references to the old table name.
         for sql in self.deferred_sql:
             if isinstance(sql, Statement):
                 sql.rename_table_references(old_db_table, new_db_table)
-
-    def alter_db_table_comment(self, model, old_db_table_comment, new_db_table_comment):
-        if self.sql_alter_table_comment and self.connection.features.supports_comments:
-            self.execute(
-                self.sql_alter_table_comment
-                % {
-                    "table": self.quote_name(model._meta.db_table),
-                    "comment": self.quote_value(new_db_table_comment or ""),
-                }
-            )
 
     def alter_db_tablespace(self, model, old_db_tablespace, new_db_tablespace):
         """Move a model's table between tablespaces."""
@@ -770,8 +637,6 @@ class BaseDatabaseSchemaEditor:
         # It might not actually have a column behind it
         if definition is None:
             return
-        if col_type_suffix := field.db_type_suffix(connection=self.connection):
-            definition += f" {col_type_suffix}"
         # Check constraints can go on the column SQL here
         db_params = field.db_parameters(connection=self.connection)
         if db_params["check"]:
@@ -791,14 +656,13 @@ class BaseDatabaseSchemaEditor:
                 namespace, _ = split_identifier(model._meta.db_table)
                 definition += " " + self.sql_create_column_inline_fk % {
                     "name": self._fk_constraint_name(model, field, constraint_suffix),
-                    "namespace": (
-                        "%s." % self.quote_name(namespace) if namespace else ""
-                    ),
+                    "namespace": "%s." % self.quote_name(namespace)
+                    if namespace
+                    else "",
                     "column": self.quote_name(field.column),
                     "to_table": self.quote_name(to_table),
                     "to_column": self.quote_name(to_column),
                     "deferrable": self.connection.ops.deferrable_sql(),
-                    "on_delete_db": self._create_on_delete_sql(model, field),
                 }
             # Otherwise, add FK constraints later.
             else:
@@ -811,13 +675,11 @@ class BaseDatabaseSchemaEditor:
             "column": self.quote_name(field.column),
             "definition": definition,
         }
-        # Prevent using [] as params, in the case a literal '%' is used in the
-        # definition on backends that don't support parametrized DDL.
-        self.execute(sql, params or None)
+        self.execute(sql, params)
         # Drop the default if we need to
+        # (Django usually does not use in-database defaults)
         if (
-            not field.has_db_default()
-            and not self.skip_default_on_alter(field)
+            not self.skip_default_on_alter(field)
             and self.effective_default(field) is not None
         ):
             changes_sql, params = self._alter_column_default_sql(
@@ -828,18 +690,6 @@ class BaseDatabaseSchemaEditor:
                 "changes": changes_sql,
             }
             self.execute(sql, params)
-        # Add field comment, if required.
-        if (
-            field.db_comment
-            and self.connection.features.supports_comments
-            and not self.connection.features.supports_comments_inline
-        ):
-            field_type = db_params["type"]
-            self.execute(
-                *self._alter_column_comment_sql(
-                    model, field, field_type, field.db_comment
-                )
-            )
         # Add an index, if required
         self.deferred_sql.extend(self._field_indexes_sql(model, field))
         # Reset connection if required
@@ -893,7 +743,6 @@ class BaseDatabaseSchemaEditor:
         old_type = old_db_params["type"]
         new_db_params = new_field.db_parameters(connection=self.connection)
         new_type = new_db_params["type"]
-        modifying_generated_field = False
         if (old_type is None and old_field.remote_field is None) or (
             new_type is None and new_field.remote_field is None
         ):
@@ -931,33 +780,6 @@ class BaseDatabaseSchemaEditor:
                 "(you cannot alter to or from M2M fields, or add or remove "
                 "through= on M2M fields)" % (old_field, new_field)
             )
-        elif old_field.generated != new_field.generated or (
-            new_field.generated and old_field.db_persist != new_field.db_persist
-        ):
-            modifying_generated_field = True
-        elif new_field.generated:
-            try:
-                old_field_sql = old_field.generated_sql(self.connection)
-            except FieldError:
-                # Field used in a generated field was renamed.
-                modifying_generated_field = True
-            else:
-                new_field_sql = new_field.generated_sql(self.connection)
-                modifying_generated_field = old_field_sql != new_field_sql
-                db_features = self.connection.features
-                # Some databases (e.g. Oracle) don't allow altering a data type
-                # for generated columns.
-                if (
-                    not modifying_generated_field
-                    and old_type != new_type
-                    and not db_features.supports_alter_generated_column_data_type
-                ):
-                    modifying_generated_field = True
-        if modifying_generated_field:
-            raise ValueError(
-                f"Modifying GeneratedFields is not supported - the field {new_field} "
-                "must be removed and re-added with the new definition."
-            )
 
         self._alter_field(
             model,
@@ -969,17 +791,6 @@ class BaseDatabaseSchemaEditor:
             new_db_params,
             strict,
         )
-
-    def _field_db_check(self, field, field_db_params):
-        # Always check constraints with the same mocked column name to avoid
-        # recreating constraints when the column is renamed.
-        check_constraints = self.connection.data_type_check_constraints
-        data = field.db_type_parameters(self.connection)
-        data["column"] = "__column_name__"
-        try:
-            return check_constraints[field.get_internal_type()] % data
-        except KeyError:
-            return None
 
     def _alter_field(
         self,
@@ -999,11 +810,6 @@ class BaseDatabaseSchemaEditor:
             self.connection.features.supports_foreign_keys
             and old_field.remote_field
             and old_field.db_constraint
-            and self._field_should_be_altered(
-                old_field,
-                new_field,
-                ignore={"db_comment"},
-            )
         ):
             fk_names = self._constraint_names(
                 model, [old_field.column], foreign_key=True
@@ -1072,21 +878,17 @@ class BaseDatabaseSchemaEditor:
         # will now be used in lieu of an index. The following lines from the
         # truth table show all True cases; the rest are False:
         #
-        #      old_field    |     new_field
-        # db_index | unique | db_index | unique
-        # -------------------------------------
-        # True     | False  | False    | False
-        # True     | False  | False    | True
-        # True     | False  | True     | True
+        # old_field.db_index | old_field.unique | new_field.db_index | new_field.unique
+        # ------------------------------------------------------------------------------
+        # True               | False            | False              | False
+        # True               | False            | False              | True
+        # True               | False            | True               | True
         if (
             old_field.db_index
             and not old_field.unique
             and (not new_field.db_index or new_field.unique)
         ):
             # Find the index for this field
-            meta_constraint_names = {
-                constraint.name for constraint in model._meta.constraints
-            }
             meta_index_names = {index.name for index in model._meta.indexes}
             # Retrieve only BTREE indexes since this is what's created with
             # db_index=True.
@@ -1095,7 +897,7 @@ class BaseDatabaseSchemaEditor:
                 [old_field.column],
                 index=True,
                 type_=Index.suffix,
-                exclude=meta_constraint_names | meta_index_names,
+                exclude=meta_index_names,
             )
             for index_name in index_names:
                 # The only way to check if an index was created with
@@ -1103,9 +905,7 @@ class BaseDatabaseSchemaEditor:
                 # is to look at its name (refs #28053).
                 self.execute(self._delete_index_sql(model, index_name))
         # Change check constraints?
-        old_db_check = self._field_db_check(old_field, old_db_params)
-        new_db_check = self._field_db_check(new_field, new_db_params)
-        if old_db_check != new_db_check and old_db_check:
+        if old_db_params["check"] != new_db_params["check"] and old_db_params["check"]:
             meta_constraint_names = {
                 constraint.name for constraint in model._meta.constraints
             }
@@ -1146,46 +946,20 @@ class BaseDatabaseSchemaEditor:
         # Type suffix change? (e.g. auto increment).
         old_type_suffix = old_field.db_type_suffix(connection=self.connection)
         new_type_suffix = new_field.db_type_suffix(connection=self.connection)
-        # Type, collation, or comment change?
-        if (
-            old_type != new_type
-            or old_type_suffix != new_type_suffix
-            or old_collation != new_collation
-            or (
-                self.connection.features.supports_comments
-                and old_field.db_comment != new_field.db_comment
-                and not self.connection.features.supports_independent_comment_alteration
+        # Collation change?
+        if old_collation != new_collation:
+            # Collation change handles also a type change.
+            fragment = self._alter_column_collation_sql(
+                model, new_field, new_type, new_collation
             )
-        ):
+            actions.append(fragment)
+        # Type change?
+        elif (old_type, old_type_suffix) != (new_type, new_type_suffix):
             fragment, other_actions = self._alter_column_type_sql(
-                model, old_field, new_field, new_type, old_collation, new_collation
+                model, old_field, new_field, new_type
             )
             actions.append(fragment)
             post_actions.extend(other_actions)
-        elif (
-            self.connection.features.supports_comments
-            and old_field.db_comment != new_field.db_comment
-            and self.connection.features.supports_independent_comment_alteration
-        ):
-            sql, params = self._alter_column_comment_sql(
-                model, new_field, new_type, new_field.db_comment
-            )
-            post_actions.append((sql, params))
-
-        if new_field.has_db_default():
-            if (
-                not old_field.has_db_default()
-                or new_field.db_default != old_field.db_default
-            ):
-                actions.append(
-                    self._alter_column_database_default_sql(model, old_field, new_field)
-                )
-        elif old_field.has_db_default():
-            actions.append(
-                self._alter_column_database_default_sql(
-                    model, old_field, new_field, drop=True
-                )
-            )
         # When changing a column NULL constraint to NOT NULL with a given
         # default value, we need to perform 4 steps:
         #  1. Add a default for new incoming writes
@@ -1194,7 +968,7 @@ class BaseDatabaseSchemaEditor:
         #  4. Drop the default again.
         # Default change?
         needs_database_default = False
-        if old_field.null and not new_field.null and not new_field.has_db_default():
+        if old_field.null and not new_field.null:
             old_default = self.effective_default(old_field)
             new_default = self.effective_default(new_field)
             if (
@@ -1212,18 +986,18 @@ class BaseDatabaseSchemaEditor:
             if fragment:
                 null_actions.append(fragment)
         # Only if we have a default and there is a change from NULL to NOT NULL
-        four_way_default_alteration = (
-            new_field.has_default() or new_field.has_db_default()
-        ) and (old_field.null and not new_field.null)
+        four_way_default_alteration = new_field.has_default() and (
+            old_field.null and not new_field.null
+        )
         if actions or null_actions:
             if not four_way_default_alteration:
                 # If we don't have to do a 4-way default alteration we can
                 # directly run a (NOT) NULL alteration
-                actions += null_actions
+                actions = actions + null_actions
             # Combine actions together if we can (e.g. postgres)
             if self.connection.features.supports_combined_alters and actions:
                 sql, params = tuple(zip(*actions))
-                actions = [(", ".join(sql), tuple(chain(*params)))]
+                actions = [(", ".join(sql), sum(params, []))]
             # Apply those actions
             for sql, params in actions:
                 self.execute(
@@ -1235,20 +1009,15 @@ class BaseDatabaseSchemaEditor:
                     params,
                 )
             if four_way_default_alteration:
-                if not new_field.has_db_default():
-                    default_sql = "%s"
-                    params = [new_default]
-                else:
-                    default_sql, params = self.db_default_sql(new_field)
                 # Update existing rows with default value
                 self.execute(
                     self.sql_update_with_default
                     % {
                         "table": self.quote_name(model._meta.db_table),
                         "column": self.quote_name(new_field.column),
-                        "default": default_sql,
+                        "default": "%s",
                     },
-                    params,
+                    [new_default],
                 )
                 # Since we didn't run a NOT NULL change before we need to do it
                 # now
@@ -1274,12 +1043,11 @@ class BaseDatabaseSchemaEditor:
         # constraint will no longer be used in lieu of an index. The following
         # lines from the truth table show all True cases; the rest are False:
         #
-        #      old_field    |     new_field
-        # db_index | unique | db_index | unique
-        # -------------------------------------
-        # False    | False  | True     | False
-        # False    | True   | True     | False
-        # True     | True   | True     | False
+        # old_field.db_index | old_field.unique | new_field.db_index | new_field.unique
+        # ------------------------------------------------------------------------------
+        # False              | False            | True               | False
+        # False              | True             | True               | False
+        # True               | True             | True               | False
         if (
             (not old_field.db_index or old_field.unique)
             and new_field.db_index
@@ -1297,22 +1065,26 @@ class BaseDatabaseSchemaEditor:
             self.execute(self._create_primary_key_sql(model, new_field))
             # Update all referencing columns
             rels_to_update.extend(_related_non_m2m_objects(old_field, new_field))
-        # Handle our type alters on the other end of rels from the PK stuff
-        # above
+        # Handle our type alters on the other end of rels from the PK stuff above
         for old_rel, new_rel in rels_to_update:
             rel_db_params = new_rel.field.db_parameters(connection=self.connection)
             rel_type = rel_db_params["type"]
             rel_collation = rel_db_params.get("collation")
             old_rel_db_params = old_rel.field.db_parameters(connection=self.connection)
             old_rel_collation = old_rel_db_params.get("collation")
-            fragment, other_actions = self._alter_column_type_sql(
-                new_rel.related_model,
-                old_rel.field,
-                new_rel.field,
-                rel_type,
-                old_rel_collation,
-                rel_collation,
-            )
+            if old_rel_collation != rel_collation:
+                # Collation change handles also a type change.
+                fragment = self._alter_column_collation_sql(
+                    new_rel.related_model,
+                    new_rel.field,
+                    rel_type,
+                    rel_collation,
+                )
+                other_actions = []
+            else:
+                fragment, other_actions = self._alter_column_type_sql(
+                    new_rel.related_model, old_rel.field, new_rel.field, rel_type
+                )
             self.execute(
                 self.sql_alter_column
                 % {
@@ -1343,7 +1115,7 @@ class BaseDatabaseSchemaEditor:
                         self._create_fk_sql(rel.related_model, rel.field, "_fk")
                     )
         # Does it have check constraints we need to add?
-        if old_db_check != new_db_check and new_db_check:
+        if old_db_params["check"] != new_db_params["check"] and new_db_params["check"]:
             constraint_name = self._create_index_name(
                 model._meta.db_table, [new_field.column], suffix="_check"
             )
@@ -1432,93 +1204,40 @@ class BaseDatabaseSchemaEditor:
             params,
         )
 
-    def _alter_column_database_default_sql(
-        self, model, old_field, new_field, drop=False
-    ):
-        """
-        Hook to specialize column database default alteration.
-
-        Return a (sql, params) fragment to add or drop (depending on the drop
-        argument) a default to new_field's column.
-        """
-        if drop:
-            sql = self.sql_alter_column_no_default
-            default_sql = ""
-            params = []
-        else:
-            sql = self.sql_alter_column_default
-            default_sql, params = self.db_default_sql(new_field)
-
-        new_db_params = new_field.db_parameters(connection=self.connection)
-        return (
-            sql
-            % {
-                "column": self.quote_name(new_field.column),
-                "type": new_db_params["type"],
-                "default": default_sql,
-            },
-            params,
-        )
-
-    def _alter_column_type_sql(
-        self, model, old_field, new_field, new_type, old_collation, new_collation
-    ):
+    def _alter_column_type_sql(self, model, old_field, new_field, new_type):
         """
         Hook to specialize column type alteration for different backends,
         for cases when a creation type is different to an alteration type
         (e.g. SERIAL in PostgreSQL, PostGIS fields).
 
-        Return a 2-tuple of: an SQL fragment of (sql, params) to insert into
+        Return a two-tuple of: an SQL fragment of (sql, params) to insert into
         an ALTER TABLE statement and a list of extra (sql, params) tuples to
         run once the field is altered.
         """
-        other_actions = []
-        if collate_sql := self._collate_sql(
-            new_collation, old_collation, model._meta.db_table
-        ):
-            collate_sql = f" {collate_sql}"
-        else:
-            collate_sql = ""
-        # Comment change?
-        comment_sql = ""
-        if self.connection.features.supports_comments and not new_field.many_to_many:
-            if old_field.db_comment != new_field.db_comment:
-                # PostgreSQL and Oracle can't execute 'ALTER COLUMN ...' and
-                # 'COMMENT ON ...' at the same time.
-                sql, params = self._alter_column_comment_sql(
-                    model, new_field, new_type, new_field.db_comment
-                )
-                if sql:
-                    other_actions.append((sql, params))
-            if new_field.db_comment:
-                comment_sql = self._comment_sql(new_field.db_comment)
         return (
             (
                 self.sql_alter_column_type
                 % {
                     "column": self.quote_name(new_field.column),
                     "type": new_type,
-                    "collation": collate_sql,
-                    "comment": comment_sql,
                 },
                 [],
             ),
-            other_actions,
-        )
-
-    def _alter_column_comment_sql(self, model, new_field, new_type, new_db_comment):
-        return (
-            self.sql_alter_column_comment
-            % {
-                "table": self.quote_name(model._meta.db_table),
-                "column": self.quote_name(new_field.column),
-                "comment": self._comment_sql(new_db_comment),
-            },
             [],
         )
 
-    def _comment_sql(self, comment):
-        return self.quote_value(comment or "")
+    def _alter_column_collation_sql(self, model, new_field, new_type, new_collation):
+        return (
+            self.sql_alter_column_collate
+            % {
+                "column": self.quote_name(new_field.column),
+                "type": new_type,
+                "collation": " " + self._collate_sql(new_collation)
+                if new_collation
+                else "",
+            },
+            [],
+        )
 
     def _alter_many_to_many(self, model, old_field, new_field, strict):
         """Alter M2Ms to repoint their to= endpoints."""
@@ -1547,8 +1266,7 @@ class BaseDatabaseSchemaEditor:
         )
         self.alter_field(
             new_field.remote_field.through,
-            # for self-referential models we need to alter field from the other
-            # end too
+            # for self-referential models we need to alter field from the other end too
             old_field.remote_field.through._meta.get_field(old_field.m2m_field_name()),
             new_field.remote_field.through._meta.get_field(new_field.m2m_field_name()),
         )
@@ -1665,22 +1383,11 @@ class BaseDatabaseSchemaEditor:
         )
 
     def _delete_index_sql(self, model, name, sql=None):
-        statement = Statement(
+        return Statement(
             sql or self.sql_delete_index,
             table=Table(model._meta.db_table, self.quote_name),
             name=self.quote_name(name),
         )
-
-        # Remove all deferred statements referencing the deleted index.
-        table_name = statement.parts["table"].table
-        index_name = statement.parts["name"]
-        for sql in list(self.deferred_sql):
-            if isinstance(sql, Statement) and sql.references_index(
-                table_name, index_name
-            ):
-                self.deferred_sql.remove(sql)
-
-        return statement
 
     def _rename_index_sql(self, model, old_name, new_name):
         return Statement(
@@ -1690,26 +1397,23 @@ class BaseDatabaseSchemaEditor:
             new_name=self.quote_name(new_name),
         )
 
-    def _create_on_delete_sql(self, model, field):
-        remote_field = field.remote_field
-        try:
-            return remote_field.on_delete.on_delete_sql(self)
-        except AttributeError:
-            return ""
-
     def _index_columns(self, table, columns, col_suffixes, opclasses):
         return Columns(table, columns, self.quote_name, col_suffixes=col_suffixes)
 
     def _model_indexes_sql(self, model):
         """
-        Return a list of all index SQL statements (field indexes, Meta.indexes)
-        for the specified model.
+        Return a list of all index SQL statements (field indexes,
+        index_together, Meta.indexes) for the specified model.
         """
         if not model._meta.managed or model._meta.proxy or model._meta.swapped:
             return []
         output = []
         for field in model._meta.local_fields:
             output.extend(self._field_indexes_sql(model, field))
+
+        for field_names in model._meta.index_together:
+            fields = [model._meta.get_field(field) for field in field_names]
+            output.append(self._create_index_sql(model, fields=fields, suffix="_idx"))
 
         for index in model._meta.indexes:
             if (
@@ -1728,54 +1432,20 @@ class BaseDatabaseSchemaEditor:
             output.append(self._create_index_sql(model, fields=[field]))
         return output
 
-    def _field_should_be_altered(self, old_field, new_field, ignore=None):
-        if (not (old_field.concrete or old_field.many_to_many)) and (
-            not (new_field.concrete or new_field.many_to_many)
-        ):
-            return False
-        ignore = ignore or set()
+    def _field_should_be_altered(self, old_field, new_field):
         _, old_path, old_args, old_kwargs = old_field.deconstruct()
         _, new_path, new_args, new_kwargs = new_field.deconstruct()
         # Don't alter when:
-        # - changing only a field name (unless it's a many-to-many)
+        # - changing only a field name
         # - changing an attribute that doesn't affect the schema
-        # - changing an attribute in the provided set of ignored attributes
         # - adding only a db_column and the column name is not changed
-        # - db_table does not change for model referenced by foreign keys
-        for attr in ignore.union(old_field.non_db_attrs):
+        for attr in old_field.non_db_attrs:
             old_kwargs.pop(attr, None)
-        for attr in ignore.union(new_field.non_db_attrs):
+        for attr in new_field.non_db_attrs:
             new_kwargs.pop(attr, None)
-        if (
-            not new_field.many_to_many
-            and old_field.remote_field
-            and new_field.remote_field
-            and old_field.remote_field.model._meta.db_table
-            == new_field.remote_field.model._meta.db_table
-        ):
-            old_kwargs.pop("to", None)
-            new_kwargs.pop("to", None)
-        # db_default can take many forms but result in the same SQL.
-        if (
-            old_kwargs.get("db_default")
-            and new_kwargs.get("db_default")
-            and self.db_default_sql(old_field) == self.db_default_sql(new_field)
-        ):
-            old_kwargs.pop("db_default")
-            new_kwargs.pop("db_default")
-        if (
-            old_field.concrete
-            and new_field.concrete
-            and (self.quote_name(old_field.column) != self.quote_name(new_field.column))
-        ):
-            return True
-        if (
-            old_field.many_to_many
-            and new_field.many_to_many
-            and old_field.name != new_field.name
-        ):
-            return True
-        return (old_path, old_args, old_kwargs) != (new_path, new_args, new_kwargs)
+        return self.quote_name(old_field.column) != self.quote_name(
+            new_field.column
+        ) or (old_path, old_args, old_kwargs) != (new_path, new_args, new_kwargs)
 
     def _field_should_be_indexed(self, model, field):
         return field.db_index and not field.unique
@@ -1817,7 +1487,6 @@ class BaseDatabaseSchemaEditor:
             to_table=to_table,
             to_column=to_column,
             deferrable=deferrable,
-            on_delete_db=self._create_on_delete_sql(model, field),
         )
 
     def _fk_constraint_name(self, model, field, suffix):
@@ -1844,37 +1513,6 @@ class BaseDatabaseSchemaEditor:
         if deferrable == Deferrable.IMMEDIATE:
             return " DEFERRABLE INITIALLY IMMEDIATE"
 
-    def _unique_index_nulls_distinct_sql(self, nulls_distinct):
-        if nulls_distinct is False:
-            return " NULLS NOT DISTINCT"
-        elif nulls_distinct is True:
-            return " NULLS DISTINCT"
-        return ""
-
-    def _unique_supported(
-        self,
-        condition=None,
-        deferrable=None,
-        include=None,
-        expressions=None,
-        nulls_distinct=None,
-    ):
-        return (
-            (not condition or self.connection.features.supports_partial_indexes)
-            and (
-                not deferrable
-                or self.connection.features.supports_deferrable_unique_constraints
-            )
-            and (not include or self.connection.features.supports_covering_indexes)
-            and (
-                not expressions or self.connection.features.supports_expression_indexes
-            )
-            and (
-                nulls_distinct is None
-                or self.connection.features.supports_nulls_distinct_unique_constraints
-            )
-        )
-
     def _unique_sql(
         self,
         model,
@@ -1885,26 +1523,15 @@ class BaseDatabaseSchemaEditor:
         include=None,
         opclasses=None,
         expressions=None,
-        nulls_distinct=None,
     ):
-        if not self._unique_supported(
-            condition=condition,
-            deferrable=deferrable,
-            include=include,
-            expressions=expressions,
-            nulls_distinct=nulls_distinct,
+        if (
+            deferrable
+            and not self.connection.features.supports_deferrable_unique_constraints
         ):
             return None
-
-        if (
-            condition
-            or include
-            or opclasses
-            or expressions
-            or nulls_distinct is not None
-        ):
-            # Databases support conditional, covering, functional unique,
-            # and nulls distinct constraints via a unique index.
+        if condition or include or opclasses or expressions:
+            # Databases support conditional, covering, and functional unique
+            # constraints via a unique index.
             sql = self._create_unique_sql(
                 model,
                 fields,
@@ -1913,7 +1540,6 @@ class BaseDatabaseSchemaEditor:
                 include=include,
                 opclasses=opclasses,
                 expressions=expressions,
-                nulls_distinct=nulls_distinct,
             )
             if sql:
                 self.deferred_sql.append(sql)
@@ -1937,14 +1563,17 @@ class BaseDatabaseSchemaEditor:
         include=None,
         opclasses=None,
         expressions=None,
-        nulls_distinct=None,
     ):
-        if not self._unique_supported(
-            condition=condition,
-            deferrable=deferrable,
-            include=include,
-            expressions=expressions,
-            nulls_distinct=nulls_distinct,
+        if (
+            (
+                deferrable
+                and not self.connection.features.supports_deferrable_unique_constraints
+            )
+            or (condition and not self.connection.features.supports_partial_indexes)
+            or (include and not self.connection.features.supports_covering_indexes)
+            or (
+                expressions and not self.connection.features.supports_expression_indexes
+            )
         ):
             return None
 
@@ -1975,7 +1604,6 @@ class BaseDatabaseSchemaEditor:
             condition=self._index_condition_sql(condition),
             deferrable=self._deferrable_constraint_sql(deferrable),
             include=self._index_include_sql(model, include),
-            nulls_distinct=self._unique_index_nulls_distinct_sql(nulls_distinct),
         )
 
     def _unique_constraint_name(self, table, columns, quote=True):
@@ -1998,14 +1626,17 @@ class BaseDatabaseSchemaEditor:
         include=None,
         opclasses=None,
         expressions=None,
-        nulls_distinct=None,
     ):
-        if not self._unique_supported(
-            condition=condition,
-            deferrable=deferrable,
-            include=include,
-            expressions=expressions,
-            nulls_distinct=nulls_distinct,
+        if (
+            (
+                deferrable
+                and not self.connection.features.supports_deferrable_unique_constraints
+            )
+            or (condition and not self.connection.features.supports_partial_indexes)
+            or (include and not self.connection.features.supports_covering_indexes)
+            or (
+                expressions and not self.connection.features.supports_expression_indexes
+            )
         ):
             return None
         if condition or include or opclasses or expressions:
@@ -2021,8 +1652,6 @@ class BaseDatabaseSchemaEditor:
         }
 
     def _create_check_sql(self, model, name, check):
-        if not self.connection.features.supports_table_check_constraints:
-            return None
         return Statement(
             self.sql_create_check,
             table=Table(model._meta.db_table, self.quote_name),
@@ -2031,8 +1660,6 @@ class BaseDatabaseSchemaEditor:
         )
 
     def _delete_check_sql(self, model, name):
-        if not self.connection.features.supports_table_check_constraints:
-            return None
         return self._delete_constraint_sql(self.sql_delete_check, model, name)
 
     def _delete_constraint_sql(self, template, model, name):
@@ -2057,21 +1684,12 @@ class BaseDatabaseSchemaEditor:
         """Return all constraint names matching the columns and conditions."""
         if column_names is not None:
             column_names = [
-                (
-                    self.connection.introspection.identifier_converter(
-                        truncate_name(name, self.connection.ops.max_name_length())
-                    )
-                    if self.connection.features.truncates_names
-                    else self.connection.introspection.identifier_converter(name)
-                )
+                self.connection.introspection.identifier_converter(name)
                 for name in column_names
             ]
-        table_name = model._meta.db_table
-        if self.collect_sql:
-            table_name = self.collected_table_renames.get(table_name, table_name)
         with self.connection.cursor() as cursor:
             constraints = self.connection.introspection.get_constraints(
-                cursor, table_name
+                cursor, model._meta.db_table
             )
         result = []
         for name, infodict in constraints.items():
@@ -2091,11 +1709,6 @@ class BaseDatabaseSchemaEditor:
                 if not exclude or name not in exclude:
                     result.append(name)
         return result
-
-    def _pk_constraint_sql(self, columns):
-        return self.sql_pk_constraint % {
-            "columns": ", ".join(self.quote_name(column) for column in columns)
-        }
 
     def _delete_primary_key(self, model, strict=False):
         constraint_names = self._constraint_names(model, primary_key=True)
@@ -2125,8 +1738,8 @@ class BaseDatabaseSchemaEditor:
     def _delete_primary_key_sql(self, model, name):
         return self._delete_constraint_sql(self.sql_delete_pk, model, name)
 
-    def _collate_sql(self, collation, old_collation=None, table_name=None):
-        return "COLLATE " + self.quote_name(collation) if collation else ""
+    def _collate_sql(self, collation):
+        return "COLLATE " + self.quote_name(collation)
 
     def remove_procedure(self, procedure_name, param_types=()):
         sql = self.sql_delete_procedure % {

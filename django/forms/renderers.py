@@ -4,6 +4,7 @@ from pathlib import Path
 from django.conf import settings
 from django.template.backends.django import DjangoTemplates
 from django.template.loader import get_template
+from django.utils.functional import cached_property
 from django.utils.module_loading import import_string
 
 
@@ -14,11 +15,11 @@ def get_default_renderer():
 
 
 class BaseRenderer:
-    form_template_name = "django/forms/div.html"
-    formset_template_name = "django/forms/formsets/div.html"
-    field_template_name = "django/forms/field.html"
-
-    bound_field_class = None
+    # RemovedInDjango50Warning: When the deprecation ends, replace with
+    # form_template_name = "django/forms/div.html"
+    # formset_template_name = "django/forms/formsets/div.html"
+    form_template_name = "django/forms/default.html"
+    formset_template_name = "django/forms/formsets/default.html"
 
     def get_template(self, template_name):
         raise NotImplementedError("subclasses must implement get_template()")
@@ -32,7 +33,7 @@ class EngineMixin:
     def get_template(self, template_name):
         return self.engine.get_template(template_name)
 
-    @functools.cached_property
+    @cached_property
     def engine(self):
         return self.backend(
             {
@@ -59,11 +60,36 @@ class Jinja2(EngineMixin, BaseRenderer):
     django/forms/jinja2 and from apps' 'jinja2' directory.
     """
 
-    @functools.cached_property
+    @cached_property
     def backend(self):
         from django.template.backends.jinja2 import Jinja2
 
         return Jinja2
+
+
+class DjangoDivFormRenderer(DjangoTemplates):
+    """
+    Load Django templates from django/forms/templates and from apps'
+    'templates' directory and use the 'div.html' template to render forms and
+    formsets.
+    """
+
+    # RemovedInDjango50Warning Deprecate this class in 5.0 and remove in 6.0.
+
+    form_template_name = "django/forms/div.html"
+    formset_template_name = "django/forms/formsets/div.html"
+
+
+class Jinja2DivFormRenderer(Jinja2):
+    """
+    Load Jinja2 templates from the built-in widget templates in
+    django/forms/jinja2 and from apps' 'jinja2' directory.
+    """
+
+    # RemovedInDjango50Warning Deprecate this class in 5.0 and remove in 6.0.
+
+    form_template_name = "django/forms/div.html"
+    formset_template_name = "django/forms/formsets/div.html"
 
 
 class TemplatesSetting(BaseRenderer):

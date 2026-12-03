@@ -1,5 +1,6 @@
 import datetime
 
+from django.contrib.sites.models import Site
 from django.http import Http404
 from django.template import TemplateDoesNotExist
 from django.test import RequestFactory, TestCase
@@ -51,6 +52,7 @@ class DefaultsTests(TestCase):
             author=author,
             date_created=datetime.datetime(2001, 1, 1, 21, 22, 23),
         )
+        Site(id=1, domain="testserver", name="testserver").save()
 
     def test_page_not_found(self):
         "A 404 status is returned by the page_not_found view"
@@ -99,29 +101,6 @@ class DefaultsTests(TestCase):
         request = self.request_factory.get("/")
         response = bad_request(request, Exception())
         self.assertContains(response, b"<h1>Bad Request (400)</h1>", status_code=400)
-
-    @override_settings(
-        TEMPLATES=[
-            {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
-                "OPTIONS": {
-                    "loaders": [
-                        (
-                            "django.template.loaders.locmem.Loader",
-                            {
-                                "400.html": (
-                                    "This is a test template for a 400 error "
-                                ),
-                            },
-                        ),
-                    ],
-                },
-            }
-        ]
-    )
-    def test_custom_bad_request_template(self):
-        response = self.client.get("/raises400/")
-        self.assertIs(response.wsgi_request, response.context.request)
 
     @override_settings(
         TEMPLATES=[

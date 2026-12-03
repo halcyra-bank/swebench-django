@@ -1,13 +1,10 @@
 import uuid
-from functools import cached_property
 
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from django.db.models.query import ModelIterable
-from django.test import ignore_warnings
-from django.utils import functional
-from django.utils.deprecation import RemovedInDjango2029Warning
+from django.utils.functional import cached_property
 
 
 class Author(models.Model):
@@ -31,10 +28,6 @@ class AuthorWithAge(Author):
     age = models.IntegerField()
 
 
-class AuthorWithAgeChild(AuthorWithAge):
-    pass
-
-
 class FavoriteAuthors(models.Model):
     author = models.ForeignKey(
         Author, models.CASCADE, to_field="name", related_name="i_like"
@@ -42,7 +35,6 @@ class FavoriteAuthors(models.Model):
     likes_author = models.ForeignKey(
         Author, models.CASCADE, to_field="name", related_name="likes_me"
     )
-    is_active = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["id"]
@@ -223,19 +215,6 @@ class Comment(models.Model):
         ordering = ["id"]
 
 
-class ArticleCustomUUID(models.Model):
-    class CustomUUIDField(models.UUIDField):
-        def get_prep_value(self, value):
-            return str(value)
-
-        def get_db_prep_value(self, value, connection, prepared=False):
-            # Use prepared=False to ensure str -> UUID conversion is performed.
-            return super().get_db_prep_value(value, connection, prepared=False)
-
-    id = CustomUUIDField(primary_key=True, default=uuid.uuid4)
-    name = models.CharField(max_length=30)
-
-
 # Models for lookup ordering tests
 
 
@@ -276,13 +255,6 @@ class Person(models.Model):
     def cached_all_houses(self):
         return self.all_houses
 
-    # RemovedInDjango2029Warning: When the deprecation ends, remove.
-    with ignore_warnings(category=RemovedInDjango2029Warning):
-
-        @functional.cached_property
-        def django_cached_all_houses(self):
-            return self.all_houses
-
     class Meta:
         ordering = ["id"]
 
@@ -296,10 +268,6 @@ class Employee(models.Model):
 
     class Meta:
         ordering = ["id"]
-
-
-class SelfDirectedEmployee(Employee):
-    pass
 
 
 # Ticket #19607

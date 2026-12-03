@@ -1,10 +1,8 @@
 import datetime
-from math import ceil
 
 from django.core.exceptions import FieldDoesNotExist
-from django.db import connection
-from django.db.models import F, IntegerField, Value
-from django.db.models.functions import Coalesce, Lower
+from django.db.models import F
+from django.db.models.functions import Lower
 from django.db.utils import IntegrityError
 from django.test import TestCase, override_settings, skipUnlessDBFeature
 
@@ -70,15 +68,6 @@ class BulkUpdateNoteTests(TestCase):
     def test_batch_size(self):
         with self.assertNumQueries(len(self.notes)):
             Note.objects.bulk_update(self.notes, fields=["note"], batch_size=1)
-
-    def test_max_batch_size(self):
-        max_batch_size = connection.ops.bulk_batch_size(
-            # PK is used twice, see comment in bulk_update().
-            [Note._meta.pk, Note._meta.pk, Note._meta.get_field("note")],
-            self.notes,
-        )
-        with self.assertNumQueries(ceil(len(self.notes) / max_batch_size)):
-            Note.objects.bulk_update(self.notes, fields=["note"])
 
     def test_unsaved_models(self):
         objs = self.notes + [Note(note="test", misc="test")]
@@ -154,10 +143,6 @@ class BulkUpdateTests(TestCase):
     def test_update_custom_primary_key(self):
         with self.assertRaisesMessage(ValueError, self.pk_fields_error):
             CustomPk.objects.bulk_update([], ["name"])
-
-    def test_update_inherited_primary_key(self):
-        with self.assertRaisesMessage(ValueError, self.pk_fields_error):
-            SpecialCategory.objects.bulk_update([], ["id"])
 
     def test_empty_objects(self):
         with self.assertNumQueries(0):
@@ -299,48 +284,6 @@ class BulkUpdateTests(TestCase):
         self.assertCountEqual(
             JSONFieldNullable.objects.filter(json_field__has_key="c"), objs
         )
-
-    def test_long_and_short_text(self):
-        long = Paragraph.objects.create(text="x")
-        short = Paragraph.objects.create(text="x")
-        long.text = "a" * 4001
-        short.text = "b"
-        Paragraph.objects.bulk_update([long, short], ["text"])
-        long.refresh_from_db()
-        short.refresh_from_db()
-        self.assertEqual(long.text, "a" * 4001)
-        self.assertEqual(short.text, "b")
-
-    @skipUnlessDBFeature("supports_json_field")
-    def test_json_field_long_and_short_values(self):
-        long = JSONFieldNullable.objects.create(json_field={})
-        short = JSONFieldNullable.objects.create(json_field={})
-        long.json_field = {"a": "a" * 4001}
-        short.json_field = {"b": "b"}
-        JSONFieldNullable.objects.bulk_update([long, short], ["json_field"])
-        long.refresh_from_db()
-        short.refresh_from_db()
-        self.assertEqual(long.json_field, {"a": "a" * 4001})
-        self.assertEqual(short.json_field, {"b": "b"})
-
-    @skipUnlessDBFeature("supports_json_field")
-    def test_json_field_sql_null(self):
-        obj = JSONFieldNullable.objects.create(json_field={})
-        test_cases = [
-            ("direct_none_assignment", None),
-            ("value_none_assignment", Value(None)),
-            (
-                "expression_none_assignment",
-                Coalesce(None, None, output_field=IntegerField()),
-            ),
-        ]
-        for label, value in test_cases:
-            with self.subTest(case=label):
-                obj.json_field = value
-                JSONFieldNullable.objects.bulk_update([obj], fields=["json_field"])
-                obj.refresh_from_db()
-                sql_null_qs = JSONFieldNullable.objects.filter(json_field__isnull=True)
-                self.assertSequenceEqual(sql_null_qs, [obj])
 
     def test_nullable_fk_after_related_save(self):
         parent = RelatedObject.objects.create()

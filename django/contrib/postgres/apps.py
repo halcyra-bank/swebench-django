@@ -1,7 +1,8 @@
+from psycopg2.extras import DateRange, DateTimeRange, DateTimeTZRange, NumericRange
+
 from django.apps import AppConfig
 from django.core.signals import setting_changed
 from django.db import connections
-from django.db.backends.postgresql.psycopg_any import RANGE_TYPES
 from django.db.backends.signals import connection_created
 from django.db.migrations.writer import MigrationWriter
 from django.db.models import CharField, OrderBy, TextField
@@ -19,6 +20,8 @@ from .lookups import (
 )
 from .serializers import RangeSerializer
 from .signals import register_type_handlers
+
+RANGE_TYPES = (DateRange, DateTimeRange, DateTimeTZRange, NumericRange)
 
 
 def uninstall_if_needed(setting, value, enter, **kwargs):
@@ -65,11 +68,6 @@ class PostgresConfig(AppConfig):
                         3910: "django.contrib.postgres.fields.DateTimeRangeField",
                         3912: "django.contrib.postgres.fields.DateRangeField",
                         3926: "django.contrib.postgres.fields.BigIntegerRangeField",
-                        # PostgreSQL OIDs may vary depending on the
-                        # installation, especially for datatypes from
-                        # extensions, e.g. "hstore". In such cases, the
-                        # type_display attribute (psycopg 3.2+) should be used.
-                        "hstore": "django.contrib.postgres.fields.HStoreField",
                     }
                 )
                 if conn.connection is not None:

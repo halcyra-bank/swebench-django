@@ -1,11 +1,11 @@
-from playwright_tests import PlaywrightTestCase
-
 from django.core.exceptions import ValidationError
 from django.forms import FloatField, NumberInput
 from django.test import SimpleTestCase
-from django.test.utils import override_settings
+from django.test.selenium import SeleniumTestCase
+from django.test.utils import ignore_warnings, override_settings
 from django.urls import reverse
 from django.utils import formats, translation
+from django.utils.deprecation import RemovedInDjango50Warning
 
 from . import FormFieldAssertionsMixin
 
@@ -85,18 +85,6 @@ class FloatFieldTest(FormFieldAssertionsMixin, SimpleTestCase):
         self.assertEqual(-1.26, f.clean("-1.26"))
         self.assertEqual(f.step_size, 0.02)
 
-    def test_floatfield_step_size_min_value(self):
-        f = FloatField(step_size=0.02, min_value=0.01)
-        msg = (
-            "Ensure this value is a multiple of step size 0.02, starting from 0.01, "
-            "e.g. 0.01, 0.03, 0.05, and so on."
-        )
-        with self.assertRaisesMessage(ValidationError, msg):
-            f.clean("0.02")
-        self.assertEqual(f.clean("2.33"), 2.33)
-        self.assertEqual(f.clean("0.11"), 0.11)
-        self.assertEqual(f.step_size, 0.02)
-
     def test_floatfield_widget_attrs(self):
         f = FloatField(widget=NumberInput(attrs={"step": 0.01, "max": 1.0, "min": 0.0}))
         self.assertWidgetRendersTo(
@@ -123,29 +111,39 @@ class FloatFieldTest(FormFieldAssertionsMixin, SimpleTestCase):
             localized_n = formats.localize_input(n)  # -> '4,35' in French
             self.assertFalse(f.has_changed(n, localized_n))
 
-    @override_settings(DECIMAL_SEPARATOR=",")
-    def test_floatfield_support_decimal_separator(self):
-        with translation.override(None):
-            f = FloatField(localize=True)
-            self.assertEqual(f.clean("1001,10"), 1001.10)
-            self.assertEqual(f.clean("1001.10"), 1001.10)
+    # RemovedInDjango50Warning: When the deprecation ends, remove
+    # @ignore_warnings and USE_L10N=False. The test should remain because
+    # format-related settings will take precedence over locale-dictated
+    # formats.
+    @ignore_warnings(category=RemovedInDjango50Warning)
+    @override_settings(USE_L10N=False, DECIMAL_SEPARATOR=",")
+    def test_decimalfield_support_decimal_separator(self):
+        f = FloatField(localize=True)
+        self.assertEqual(f.clean("1001,10"), 1001.10)
+        self.assertEqual(f.clean("1001.10"), 1001.10)
 
+    # RemovedInDjango50Warning: When the deprecation ends, remove
+    # @ignore_warnings and USE_L10N=False. The test should remain because
+    # format-related settings will take precedence over locale-dictated
+    # formats.
+    @ignore_warnings(category=RemovedInDjango50Warning)
     @override_settings(
+        USE_L10N=False,
         DECIMAL_SEPARATOR=",",
         USE_THOUSAND_SEPARATOR=True,
         THOUSAND_SEPARATOR=".",
     )
-    def test_floatfield_support_thousands_separator(self):
-        with translation.override(None):
-            f = FloatField(localize=True)
-            self.assertEqual(f.clean("1.001,10"), 1001.10)
-            msg = "'Enter a number.'"
-            with self.assertRaisesMessage(ValidationError, msg):
-                f.clean("1,001.1")
+    def test_decimalfield_support_thousands_separator(self):
+        f = FloatField(localize=True)
+        self.assertEqual(f.clean("1.001,10"), 1001.10)
+        msg = "'Enter a number.'"
+        with self.assertRaisesMessage(ValidationError, msg):
+            f.clean("1,001.1")
 
 
 @override_settings(ROOT_URLCONF="forms_tests.urls")
-class FloatFieldHTMLTest(PlaywrightTestCase):
+class FloatFieldHTMLTest(SeleniumTestCase):
+
     available_apps = ["forms_tests"]
 
     def test_float_field_rendering_passes_client_side_validation(self):
@@ -153,8 +151,12 @@ class FloatFieldHTMLTest(PlaywrightTestCase):
         Rendered widget allows non-integer value with the client-side
         validation.
         """
-        self.page.goto(self.live_server_url + reverse("form_view"))
-        number_input = self.page.locator("#id_number")
-        number_input.fill("0.5")
-        self.expect(number_input).to_have_value("0.5")
-        self.expect(self.page.locator("#id_number:valid")).to_be_attached()
+        from selenium.webdriver.common.by import By
+
+        self.selenium.get(self.live_server_url + reverse("form_view"))
+        number_input = self.selenium.find_element(By.ID, "id_number")
+        number_input.send_keys("0.5")
+        is_valid = self.selenium.execute_script(
+            "return document.getElementById('id_number').checkValidity()"
+        )
+        self.assertTrue(is_valid)

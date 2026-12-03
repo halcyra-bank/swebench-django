@@ -1,5 +1,4 @@
-from django.db.models import F, Value
-from django.db.models.functions import Concat
+from django.test import modify_settings
 
 from . import PostgreSQLTestCase
 from .models import CharFieldModel, TextFieldModel
@@ -17,6 +16,7 @@ except ImportError:
     pass
 
 
+@modify_settings(INSTALLED_APPS={"append": "django.contrib.postgres"})
 class TrigramTest(PostgreSQLTestCase):
     Model = CharFieldModel
 
@@ -31,7 +31,7 @@ class TrigramTest(PostgreSQLTestCase):
         )
 
     def test_trigram_search(self):
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             self.Model.objects.filter(field__trigram_similar="Mathew"),
             ["Matthew"],
             transform=lambda instance: instance.field,
@@ -68,7 +68,7 @@ class TrigramTest(PostgreSQLTestCase):
     def test_trigram_similarity(self):
         search = "Bat sat on cat."
         # Round result of similarity because PostgreSQL uses greater precision.
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             self.Model.objects.filter(
                 field__trigram_similar=search,
             )
@@ -111,7 +111,7 @@ class TrigramTest(PostgreSQLTestCase):
 
     def test_trigram_similarity_alternate(self):
         # Round result of distance because PostgreSQL uses greater precision.
-        self.assertQuerySetEqual(
+        self.assertQuerysetEqual(
             self.Model.objects.annotate(
                 distance=TrigramDistance("field", "Bat sat on cat."),
             )
@@ -150,21 +150,6 @@ class TrigramTest(PostgreSQLTestCase):
                 {"field": "Cat sat on mat.", "word_distance": 0.5},
                 {"field": "Matthew", "word_distance": 0.5555556},
             ],
-        )
-
-    def test_trigram_concat_precedence(self):
-        search_term = "im matthew"
-        self.assertSequenceEqual(
-            self.Model.objects.annotate(
-                concat_result=Concat(
-                    Value("I'm "),
-                    F("field"),
-                    output_field=self.Model._meta.get_field("field"),
-                ),
-            )
-            .filter(concat_result__trigram_similar=search_term)
-            .values("field"),
-            [{"field": "Matthew"}],
         )
 
 

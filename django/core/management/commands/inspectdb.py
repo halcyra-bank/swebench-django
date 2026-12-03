@@ -4,7 +4,6 @@ import re
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DEFAULT_DB_ALIAS, connections
 from django.db.models.constants import LOOKUP_SEP
-from django.db.models.deletion import DatabaseOnDelete
 
 
 class Command(BaseCommand):
@@ -26,7 +25,6 @@ class Command(BaseCommand):
         parser.add_argument(
             "--database",
             default=DEFAULT_DB_ALIAS,
-            choices=tuple(connections),
             help=(
                 'Nominates a database to introspect. Defaults to using the "default" '
                 "database."
@@ -44,10 +42,10 @@ class Command(BaseCommand):
         )
 
     def handle(self, **options):
-        if connections[options["database"]].features.supports_inspectdb:
+        try:
             for line in self.handle_inspection(options):
                 self.stdout.write(line)
-        else:
+        except NotImplementedError:
             raise CommandError(
                 "Database inspection isn't supported for the currently selected "
                 "database backend."
@@ -57,6 +55,9 @@ class Command(BaseCommand):
         connection = connections[options["database"]]
         # 'table_name_filter' is a stealth option
         table_name_filter = options.get("table_name_filter")
+
+        def table2model(table_name):
+            return re.sub(r"[^a-zA-Z0-9]", "", table_name.title())
 
         with connection.cursor() as cursor:
             yield "# This is an auto-generated Django model module."
@@ -77,16 +78,18 @@ class Command(BaseCommand):
             )
             yield "from %s import models" % self.db_module
             known_models = []
+            table_info = connection.introspection.get_table_list(cursor)
+
             # Determine types of tables and/or views to be introspected.
             types = {"t"}
             if options["include_partitions"]:
                 types.add("p")
             if options["include_views"]:
                 types.add("v")
-            table_info = connection.introspection.get_table_list(cursor)
-            table_info = {info.name: info for info in table_info if info.type in types}
 
-            for table_name in options["table"] or sorted(name for name in table_info):
+            for table_name in options["table"] or sorted(
+                info.name for info in table_info if info.type in types
+            ):
                 if table_name_filter is not None and callable(table_name_filter):
                     if not table_name_filter(table_name):
                         continue
@@ -107,12 +110,9 @@ class Command(BaseCommand):
                         connection.introspection.get_primary_key_columns(
                             cursor, table_name
                         )
-                        or []
                     )
                     primary_key_column = (
-                        primary_key_columns[0]
-                        if len(primary_key_columns) == 1
-                        else None
+                        primary_key_columns[0] if primary_key_columns else None
                     )
                     unique_columns = [
                         c["columns"][0]
@@ -123,20 +123,16 @@ class Command(BaseCommand):
                         cursor, table_name
                     )
                 except Exception as e:
-                    yield "# Unable to inspect table %r" % table_name
-                    yield "# The error was: %r" % str(e)
+                    yield "# Unable to inspect table '%s'" % table_name
+                    yield "# The error was: %s" % e
                     continue
 
-                model_name = self.normalize_table_name(table_name)
                 yield ""
                 yield ""
-                yield "class %s(models.Model):" % model_name
-                known_models.append(model_name)
-
+                yield "class %s(models.Model):" % table2model(table_name)
+                known_models.append(table2model(table_name))
                 used_column_names = []  # Holds column names used in the table so far
                 column_to_field_name = {}  # Maps column names to names of model fields
-                field_lines = []
-                used_relations = set()  # Holds foreign relations used in the table.
                 for row in table_description:
                     comment_notes = (
                         []
@@ -157,13 +153,17 @@ class Command(BaseCommand):
                     # Add primary_key and unique, if necessary.
                     if column_name == primary_key_column:
                         extra_params["primary_key"] = True
+                        if len(primary_key_columns) > 1:
+                            comment_notes.append(
+                                "The composite primary key (%s) found, that is not "
+                                "supported. The first column is selected."
+                                % ", ".join(primary_key_columns)
+                            )
                     elif column_name in unique_columns:
                         extra_params["unique"] = True
 
                     if is_relation:
-                        ref_db_column, ref_db_table, db_on_delete = relations[
-                            column_name
-                        ]
+                        ref_db_column, ref_db_table = relations[column_name]
                         if extra_params.pop("unique", False) or extra_params.get(
                             "primary_key"
                         ):
@@ -180,23 +180,15 @@ class Command(BaseCommand):
                         rel_to = (
                             "self"
                             if ref_db_table == table_name
-                            else self.normalize_table_name(ref_db_table)
+                            else table2model(ref_db_table)
                         )
                         if rel_to in known_models:
                             field_type = "%s(%s" % (rel_type, rel_to)
                         else:
                             field_type = "%s('%s'" % (rel_type, rel_to)
-                        if rel_to in used_relations:
-                            extra_params["related_name"] = "%s_%s_set" % (
-                                model_name.lower(),
-                                att_name,
-                            )
-                        if db_on_delete and isinstance(db_on_delete, DatabaseOnDelete):
-                            extra_params["on_delete"] = f"models.{db_on_delete}"
-                        used_relations.add(rel_to)
                     else:
-                        # Calling `get_field_type` to get the field type string
-                        # and any additional parameters and notes.
+                        # Calling `get_field_type` to get the field type string and any
+                        # additional parameters and notes.
                         field_type, field_params, field_notes = self.get_field_type(
                             connection, table_name, row
                         )
@@ -205,8 +197,8 @@ class Command(BaseCommand):
 
                         field_type += "("
 
-                    # Don't output 'id = meta.AutoField(primary_key=True)',
-                    # because that's assumed if it doesn't exist.
+                    # Don't output 'id = meta.AutoField(primary_key=True)', because
+                    # that's assumed if it doesn't exist.
                     if att_name == "id" and extra_params == {"primary_key": True}:
                         if field_type == "AutoField(":
                             continue
@@ -217,8 +209,8 @@ class Command(BaseCommand):
                         ):
                             comment_notes.append("AutoField?")
 
-                    # Add 'null' and 'blank', if the 'null_ok' flag was present
-                    # in the table description.
+                    # Add 'null' and 'blank', if the 'null_ok' flag was present in the
+                    # table description.
                     if row.null_ok:  # If it's NULL...
                         extra_params["blank"] = True
                         extra_params["null"] = True
@@ -229,16 +221,8 @@ class Command(BaseCommand):
                         "" if "." in field_type else "models.",
                         field_type,
                     )
-                    on_delete_qualname = extra_params.pop("on_delete", None)
                     if field_type.startswith(("ForeignKey(", "OneToOneField(")):
-                        if on_delete_qualname:
-                            field_desc += f", {on_delete_qualname}"
-                        else:
-                            field_desc += ", models.DO_NOTHING"
-
-                    # Add comment.
-                    if connection.features.supports_comments and row.comment:
-                        extra_params["db_comment"] = row.comment
+                        field_desc += ", models.DO_NOTHING"
 
                     if extra_params:
                         if not field_desc.endswith("("):
@@ -249,32 +233,15 @@ class Command(BaseCommand):
                     field_desc += ")"
                     if comment_notes:
                         field_desc += "  # " + " ".join(comment_notes)
-                    field_lines.append("    %s" % field_desc)
-                if len(primary_key_columns) > 1:
-                    fields = ", ".join(
-                        [
-                            f"{column_to_field_name[col]!r}"
-                            for col in primary_key_columns
-                        ]
-                    )
-                    yield f"    pk = models.CompositePrimaryKey({fields})"
-                yield from field_lines
-                comment = None
-                if info := table_info.get(table_name):
-                    is_view = info.type == "v"
-                    is_partition = info.type == "p"
-                    if connection.features.supports_comments:
-                        comment = info.comment
-                else:
-                    is_view = False
-                    is_partition = False
+                    yield "    %s" % field_desc
+                is_view = any(
+                    info.name == table_name and info.type == "v" for info in table_info
+                )
+                is_partition = any(
+                    info.name == table_name and info.type == "p" for info in table_info
+                )
                 yield from self.get_meta(
-                    table_name,
-                    constraints,
-                    column_to_field_name,
-                    is_view,
-                    is_partition,
-                    comment,
+                    table_name, constraints, column_to_field_name, is_view, is_partition
                 )
 
     def normalize_col_name(self, col_name, used_column_names, is_relation):
@@ -290,7 +257,7 @@ class Command(BaseCommand):
 
         if is_relation:
             if new_name.endswith("_id"):
-                new_name = new_name.removesuffix("_id")
+                new_name = new_name[:-3]
             else:
                 field_params["db_column"] = col_name
 
@@ -302,8 +269,7 @@ class Command(BaseCommand):
             while new_name.find(LOOKUP_SEP) >= 0:
                 new_name = new_name.replace(LOOKUP_SEP, "_")
             if col_name.lower().find(LOOKUP_SEP) >= 0:
-                # Only add the comment if the double underscore was in the
-                # original name
+                # Only add the comment if the double underscore was in the original name
                 field_notes.append(
                     "Field renamed because it contained more than one '_' in a row."
                 )
@@ -338,10 +304,6 @@ class Command(BaseCommand):
 
         return new_name, field_params, field_notes
 
-    def normalize_table_name(self, table_name):
-        """Translate the table name to a Python-compatible model name."""
-        return re.sub(r"[^a-zA-Z0-9]", "", table_name.title())
-
     def get_field_type(self, connection, table_name, row):
         """
         Given the database connection, the table name, and the cursor row
@@ -358,33 +320,32 @@ class Command(BaseCommand):
             field_notes.append("This field type is a guess.")
 
         # Add max_length for all CharFields.
-        if field_type == "CharField" and row.display_size:
-            if (size := int(row.display_size)) and size > 0:
-                field_params["max_length"] = size
+        if field_type == "CharField" and row.internal_size:
+            field_params["max_length"] = int(row.internal_size)
 
         if field_type in {"CharField", "TextField"} and row.collation:
             field_params["db_collation"] = row.collation
 
-        if field_type == "DecimalField" and (
-            # This can generate DecimalFields with only one of max_digits and
-            # decimal_fields specified. This configuration would be incorrect,
-            # but nothing more correct could be generated.
-            row.precision is not None
-            or row.scale is not None
-        ):
-            field_params["max_digits"] = row.precision
-            field_params["decimal_places"] = row.scale
+        if field_type == "DecimalField":
+            if row.precision is None or row.scale is None:
+                field_notes.append(
+                    "max_digits and decimal_places have been guessed, as this "
+                    "database handles decimal fields as float"
+                )
+                field_params["max_digits"] = (
+                    row.precision if row.precision is not None else 10
+                )
+                field_params["decimal_places"] = (
+                    row.scale if row.scale is not None else 5
+                )
+            else:
+                field_params["max_digits"] = row.precision
+                field_params["decimal_places"] = row.scale
 
         return field_type, field_params, field_notes
 
     def get_meta(
-        self,
-        table_name,
-        constraints,
-        column_to_field_name,
-        is_view,
-        is_partition,
-        comment,
+        self, table_name, constraints, column_to_field_name, is_view, is_partition
     ):
         """
         Return a sequence comprising the lines of code necessary
@@ -401,7 +362,7 @@ class Command(BaseCommand):
                 columns = [
                     x for x in columns if x is not None and x in column_to_field_name
                 ]
-                if len(columns) > 1 and not params["primary_key"]:
+                if len(columns) > 1:
                     unique_together.append(
                         str(tuple(column_to_field_name[c] for c in columns))
                     )
@@ -422,6 +383,4 @@ class Command(BaseCommand):
         if unique_together:
             tup = "(" + ", ".join(unique_together) + ",)"
             meta += ["        unique_together = %s" % tup]
-        if comment:
-            meta += [f"        db_table_comment = {comment!r}"]
         return meta

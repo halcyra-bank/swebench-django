@@ -1,65 +1,9 @@
 import os
 import tempfile
-from os.path import abspath, curdir, dirname, join, normcase, sep
+from os.path import abspath, dirname, join, normcase, sep
 from pathlib import Path
 
 from django.core.exceptions import SuspiciousFileOperation
-from django.utils.version import PY315
-
-
-# PY315: Remove this vendored copy when Python 3.14 support ends.
-# Copied verbatim (minus `os.path` fixes) from:
-# https://github.com/python/cpython/pull/23901.
-def makedirs(name, mode=0o777, exist_ok=False, *, parent_mode=None):
-    """makedirs(name [, mode=0o777][, exist_ok=False][, parent_mode=None])
-
-    Super-mkdir; create a leaf directory and all intermediate ones.  Works like
-    mkdir, except that any intermediate path segment (not just the rightmost)
-    will be created if it does not exist. If the target directory already
-    exists, raise an OSError if exist_ok is False. Otherwise no exception is
-    raised.  If parent_mode is not None, it will be used as the mode for any
-    newly-created, intermediate-level directories. Otherwise, intermediate
-    directories are created with the default permissions (respecting umask).
-    This is recursive.
-
-    """
-    head, tail = os.path.split(name)
-    if not tail:
-        head, tail = os.path.split(head)
-    if head and tail and not os.path.exists(head):
-        try:
-            if parent_mode is not None:
-                makedirs(
-                    head, mode=parent_mode, exist_ok=exist_ok, parent_mode=parent_mode
-                )
-            else:
-                makedirs(head, exist_ok=exist_ok)
-        except FileExistsError:
-            # Defeats race condition when another thread created the path
-            pass
-        cdir = curdir
-        if isinstance(tail, bytes):
-            cdir = bytes(curdir, "ASCII")
-        if tail == cdir:  # xxx/newdir/. exists if xxx/newdir exists
-            return
-    try:
-        os.mkdir(name, mode)
-    except OSError:
-        # Cannot rely on checking for EEXIST, since the operating system
-        # could give priority to other errors like EACCES or EROFS
-        if not exist_ok or not os.path.isdir(name):
-            raise
-
-
-def safe_makedirs(name, mode=0o777, exist_ok=False):
-    """Create directories recursively with `mode` on each newly created level.
-
-    As with `os.makedirs()` and `os.mkdir()`, `mode` is combined with the
-    process's umask value.
-    """
-    # PY315: Use `os.makedirs()` unconditionally.
-    _makedirs = os.makedirs if PY315 else makedirs
-    _makedirs(name=name, mode=mode, exist_ok=exist_ok, parent_mode=mode)
 
 
 def safe_join(base, *paths):
@@ -67,8 +11,8 @@ def safe_join(base, *paths):
     Join one or more path components to the base path component intelligently.
     Return a normalized, absolute version of the final path.
 
-    Raise SuspiciousFileOperation if the final path isn't located inside of the
-    base path component.
+    Raise ValueError if the final path isn't located inside of the base path
+    component.
     """
     final_path = abspath(join(base, *paths))
     base_path = abspath(base)
@@ -78,8 +22,7 @@ def safe_join(base, *paths):
     #  a) The next character is the path separator (to prevent conditions like
     #     safe_join("/dir", "/../d"))
     #  b) The final path must be the same as the base path.
-    #  c) The base path must be the most root path (meaning either "/" or
-    #     "C:\\")
+    #  c) The base path must be the most root path (meaning either "/" or "C:\\")
     if (
         not normcase(final_path).startswith(normcase(base_path + sep))
         and normcase(final_path) != normcase(base_path)

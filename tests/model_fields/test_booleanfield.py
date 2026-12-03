@@ -1,10 +1,7 @@
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
-from django.db.models.utils import get_blank_choice_label
 from django.test import SimpleTestCase, TestCase
-from django.test.utils import ignore_warnings
-from django.utils.deprecation import RemovedInDjango2028Warning
 
 from .models import BooleanModel, FksToBooleans, NullBooleanModel
 
@@ -51,9 +48,7 @@ class BooleanFieldTests(TestCase):
         """
         choices = [(1, "Si"), (2, "No")]
         f = models.BooleanField(choices=choices)
-        self.assertEqual(
-            f.formfield().choices, [("", get_blank_choice_label())] + choices
-        )
+        self.assertEqual(f.formfield().choices, [("", "---------")] + choices)
 
     def test_nullbooleanfield_formfield(self):
         f = models.BooleanField(null=True)
@@ -93,14 +88,8 @@ class BooleanFieldTests(TestCase):
         self.assertIs(ma.nbf.nbfield, True)
 
         # select_related()
-        # RemovedInDjango2028Warning: when the deprecation ends, remove this
-        # part of the test.
-        with ignore_warnings(
-            category=RemovedInDjango2028Warning,
-            message="Calling select_related() with no arguments is deprecated.",
-        ):
-            mb = FksToBooleans.objects.select_related().get(pk=m1.id)
-            mc = FksToBooleans.objects.select_related().get(pk=m2.id)
+        mb = FksToBooleans.objects.select_related().get(pk=m1.id)
+        mc = FksToBooleans.objects.select_related().get(pk=m2.id)
         self.assertIs(mb.bf.bfield, True)
         self.assertIs(mb.nbf.nbfield, True)
         self.assertIs(mc.bf.bfield, False)

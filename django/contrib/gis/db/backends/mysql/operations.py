@@ -1,5 +1,3 @@
-from functools import cached_property
-
 from django.contrib.gis.db import models
 from django.contrib.gis.db.backends.base.adapter import WKTAdapter
 from django.contrib.gis.db.backends.base.operations import BaseSpatialOperations
@@ -8,6 +6,7 @@ from django.contrib.gis.geos.geometry import GEOSGeometryBase
 from django.contrib.gis.geos.prototypes.io import wkb_r
 from django.contrib.gis.measure import Distance
 from django.db.backends.mysql.operations import DatabaseOperations
+from django.utils.functional import cached_property
 
 
 class MySQLOperations(BaseSpatialOperations, DatabaseOperations):
@@ -33,11 +32,6 @@ class MySQLOperations(BaseSpatialOperations, DatabaseOperations):
         return self.geom_func_prefix + "GeomFromText"
 
     @cached_property
-    def collect(self):
-        if self.connection.features.supports_collect_aggr:
-            return self.geom_func_prefix + "Collect"
-
-    @cached_property
     def gis_operators(self):
         operators = {
             "bbcontains": SpatialOperator(
@@ -46,7 +40,6 @@ class MySQLOperations(BaseSpatialOperations, DatabaseOperations):
             "bboverlaps": SpatialOperator(func="MBROverlaps"),  # ...
             "contained": SpatialOperator(func="MBRWithin"),  # ...
             "contains": SpatialOperator(func="ST_Contains"),
-            "coveredby": SpatialOperator(func="MBRCoveredBy"),
             "crosses": SpatialOperator(func="ST_Crosses"),
             "disjoint": SpatialOperator(func="ST_Disjoint"),
             "equals": SpatialOperator(func="ST_Equals"),
@@ -59,30 +52,15 @@ class MySQLOperations(BaseSpatialOperations, DatabaseOperations):
         }
         if self.connection.mysql_is_mariadb:
             operators["relate"] = SpatialOperator(func="ST_Relate")
-            if self.connection.mysql_version < (12, 0, 1):
-                del operators["coveredby"]
-        else:
-            operators["covers"] = SpatialOperator(func="MBRCovers")
         return operators
 
-    @cached_property
-    def disallowed_aggregates(self):
-        disallowed_aggregates = [
-            models.Extent,
-            models.Extent3D,
-            models.MakeLine,
-            models.Union,
-        ]
-        is_mariadb = self.connection.mysql_is_mariadb
-        if is_mariadb:
-            if self.connection.mysql_version < (12, 0, 1):
-                disallowed_aggregates.insert(0, models.Collect)
-        return tuple(disallowed_aggregates)
-
-    function_names = {
-        "FromWKB": "ST_GeomFromWKB",
-        "FromWKT": "ST_GeomFromText",
-    }
+    disallowed_aggregates = (
+        models.Collect,
+        models.Extent,
+        models.Extent3D,
+        models.MakeLine,
+        models.Union,
+    )
 
     @cached_property
     def unsupported_functions(self):
@@ -92,18 +70,14 @@ class MySQLOperations(BaseSpatialOperations, DatabaseOperations):
             "AsSVG",
             "Azimuth",
             "BoundingCircle",
-            "ClosestPoint",
             "ForcePolygonCW",
             "GeometryDistance",
-            "IsEmpty",
             "LineLocatePoint",
             "MakeValid",
             "MemSize",
-            "NumDimensions",
             "Perimeter",
             "PointOnSurface",
             "Reverse",
-            "Rotate",
             "Scale",
             "SnapToGrid",
             "Transform",
@@ -111,8 +85,9 @@ class MySQLOperations(BaseSpatialOperations, DatabaseOperations):
         }
         if self.connection.mysql_is_mariadb:
             unsupported.remove("PointOnSurface")
-            if self.connection.mysql_version < (12, 0, 1):
-                unsupported.update({"GeoHash", "IsValid"})
+            unsupported.update({"GeoHash", "IsValid"})
+        elif self.connection.mysql_version < (5, 7, 5):
+            unsupported.update({"AsGeoJSON", "GeoHash", "IsValid"})
         return unsupported
 
     def geo_db_type(self, f):
@@ -142,14 +117,9 @@ class MySQLOperations(BaseSpatialOperations, DatabaseOperations):
 
         def converter(value, expression, connection):
             if value is not None:
-                geom = GEOSGeometryBase(
-                    read(memoryview(value), max_geom_collections=None), geom_class
-                )
+                geom = GEOSGeometryBase(read(memoryview(value)), geom_class)
                 if srid:
                     geom.srid = srid
                 return geom
 
         return converter
-
-    def spatial_aggregate_name(self, agg_name):
-        return getattr(self, agg_name.lower())

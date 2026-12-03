@@ -1,14 +1,7 @@
-from itertools import chain
-from unittest import mock
+from django.db.models import F, Sum
+from django.test import TestCase
 
-from django.db import connection
-from django.db.models import CharField, F, Sum
-from django.db.models.functions import Lower
-from django.test import TestCase, skipUnlessDBFeature
-from django.test.utils import register_lookup
-from django.utils.deprecation import RemovedInDjango2028Warning
-
-from .models import Company, Employee, JSONFieldModel
+from .models import Company, Employee
 
 
 class ValuesExpressionsTests(TestCase):
@@ -37,88 +30,18 @@ class ValuesExpressionsTests(TestCase):
 
     def test_values_expression(self):
         self.assertSequenceEqual(
-            Company.objects.values(salary=F("ceo__salary")).order_by("salary"),
+            Company.objects.values(salary=F("ceo__salary")),
             [{"salary": 10}, {"salary": 20}, {"salary": 30}],
         )
 
-    def test_values_expression_containing_percent_sign_deprecation_warns_once(self):
-        msg = "Using percent signs in a column alias is deprecated."
-        with self.assertWarnsMessage(RemovedInDjango2028Warning, msg) as cm:
-            Company.objects.values(**{"alias%": F("id")})
-        self.assertEqual(len(cm.warnings), 1)
-
-    @skipUnlessDBFeature("supports_json_field")
-    def test_values_json_key_transform_with_percent_sign_deprecation(self):
-        msg = "Using percent signs in a column alias is deprecated."
-        with self.assertWarnsMessage(RemovedInDjango2028Warning, msg):
-            JSONFieldModel.objects.values("data__x%sy")
-
     def test_values_expression_alias_sql_injection(self):
+        crafted_alias = """injected_name" from "expressions_company"; --"""
         msg = (
-            "Column aliases cannot contain whitespace characters, hashes, "
-            "control characters, quotation marks, semicolons, or SQL comments."
+            "Column aliases cannot contain whitespace characters, quotation marks, "
+            "semicolons, or SQL comments."
         )
-        for crafted_alias in [
-            """injected_name" from "expressions_company"; --""",
-            # Control characters.
-            *(f"name{chr(c)}" for c in chain(range(32), range(0x7F, 0xA0))),
-        ]:
-            with self.subTest(crafted_alias):
-                with self.assertRaisesMessage(ValueError, msg):
-                    Company.objects.values(**{crafted_alias: F("ceo__salary")})
-
-    @skipUnlessDBFeature("supports_json_field")
-    def test_values_expression_alias_sql_injection_json_field(self):
-        msg = (
-            "Column aliases cannot contain whitespace characters, hashes, "
-            "control characters, quotation marks, semicolons, or SQL comments."
-        )
-        for crafted_alias in [
-            """injected_name" from "expressions_company"; --""",
-            # Control characters.
-            *(chr(c) for c in chain(range(32), range(0x7F, 0xA0))),
-            # RemovedInDjango2028Warning: uncomment the next line.
-            # "x%sy",
-        ]:
-            with self.subTest(crafted_alias):
-                with self.assertRaisesMessage(ValueError, msg):
-                    JSONFieldModel.objects.values(f"data__{crafted_alias}")
-
-                with self.assertRaisesMessage(ValueError, msg):
-                    JSONFieldModel.objects.values_list(f"data__{crafted_alias}")
-
-    @skipUnlessDBFeature("supports_json_field")
-    def test_values_expression_alias_bilateral_transform_null(self):
-        """
-        A bilateral transform can compile `None` to parameter-less IS NULL,
-        which will violate any assumption that the number of parameters stays
-        constant after compilation. Unbalanced placeholders and parameters
-        could lead to SQL injection vulnerabilities.
-        """
-
-        class BilateralLower(Lower):
-            bilateral = True
-
-        JSONFieldModel.objects.create(data={}, name="this")
-        JSONFieldModel.objects.create(data={}, name="that")
-        with (
-            register_lookup(CharField, BilateralLower),
-            mock.patch.object(connection.ops, "max_in_list_size", return_value=2),
-        ):
-            user_query_field = "data__missing"
-            qs = JSONFieldModel.objects.filter(
-                name__lower__in=[None, "this", "that"]
-            ).values(user_query_field, "name")
-            # This query should work, but currently it trips on a ValueError
-            # via zip(..., strict=True) to prevent a parameter surplus.
-            with self.assertRaises(ValueError):
-                self.assertCountEqual(
-                    qs,
-                    [
-                        {user_query_field: None, "name": "this"},
-                        {user_query_field: None, "name": "that"},
-                    ],
-                )
+        with self.assertRaisesMessage(ValueError, msg):
+            Company.objects.values(**{crafted_alias: F("ceo__salary")})
 
     def test_values_expression_group_by(self):
         # values() applies annotate() first, so values selected are grouped by

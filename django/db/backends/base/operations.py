@@ -1,20 +1,13 @@
 import datetime
 import decimal
-import json
 from importlib import import_module
-from itertools import chain
 
 import sqlparse
-from sqlparse.exceptions import SQLParseError
 
 from django.conf import settings
-from django.db import NotSupportedError, models, transaction
-from django.db.models import Exists, ExpressionWrapper, Lookup
-from django.db.models.expressions import Col, RawSQL
-from django.db.models.fields.composite import CompositePrimaryKey
-from django.db.models.sql.where import WhereNode
+from django.db import NotSupportedError, transaction
+from django.db.backends import utils
 from django.utils import timezone
-from django.utils.duration import duration_microseconds
 from django.utils.encoding import force_str
 
 
@@ -65,9 +58,6 @@ class BaseDatabaseOperations:
         self.connection = connection
         self._cache = None
 
-    def __del__(self):
-        del self.connection
-
     def autoinc_sql(self, table, column):
         """
         Return any SQL needed to support auto-incrementing primary keys, or
@@ -83,17 +73,7 @@ class BaseDatabaseOperations:
         are the fields going to be inserted in the batch, the objs contains
         all the objects to be inserted.
         """
-        if self.connection.features.max_query_params is None or not fields:
-            return len(objs)
-
-        return self.connection.features.max_query_params // len(
-            list(
-                chain.from_iterable(
-                    field.fields if isinstance(field, CompositePrimaryKey) else [field]
-                    for field in fields
-                )
-            )
-        )
+        return len(objs)
 
     def format_for_duration_arithmetic(self, sql):
         raise NotImplementedError(
@@ -120,7 +100,7 @@ class BaseDatabaseOperations:
         """
         return "%s"
 
-    def date_extract_sql(self, lookup_type, sql, params):
+    def date_extract_sql(self, lookup_type, field_name):
         """
         Given a lookup_type of 'year', 'month', or 'day', return the SQL that
         extracts a value from the given date field field_name.
@@ -130,7 +110,7 @@ class BaseDatabaseOperations:
             "method"
         )
 
-    def date_trunc_sql(self, lookup_type, sql, params, tzname=None):
+    def date_trunc_sql(self, lookup_type, field_name, tzname=None):
         """
         Given a lookup_type of 'year', 'month', or 'day', return the SQL that
         truncates the given date or datetime field field_name to a date object
@@ -144,7 +124,7 @@ class BaseDatabaseOperations:
             "method."
         )
 
-    def datetime_cast_date_sql(self, sql, params, tzname):
+    def datetime_cast_date_sql(self, field_name, tzname):
         """
         Return the SQL to cast a datetime value to date value.
         """
@@ -153,7 +133,7 @@ class BaseDatabaseOperations:
             "datetime_cast_date_sql() method."
         )
 
-    def datetime_cast_time_sql(self, sql, params, tzname):
+    def datetime_cast_time_sql(self, field_name, tzname):
         """
         Return the SQL to cast a datetime value to time value.
         """
@@ -162,7 +142,7 @@ class BaseDatabaseOperations:
             "datetime_cast_time_sql() method"
         )
 
-    def datetime_extract_sql(self, lookup_type, sql, params, tzname):
+    def datetime_extract_sql(self, lookup_type, field_name, tzname):
         """
         Given a lookup_type of 'year', 'month', 'day', 'hour', 'minute', or
         'second', return the SQL that extracts a value from the given
@@ -173,7 +153,7 @@ class BaseDatabaseOperations:
             "method"
         )
 
-    def datetime_trunc_sql(self, lookup_type, sql, params, tzname):
+    def datetime_trunc_sql(self, lookup_type, field_name, tzname):
         """
         Given a lookup_type of 'year', 'month', 'day', 'hour', 'minute', or
         'second', return the SQL that truncates the given datetime field
@@ -184,7 +164,7 @@ class BaseDatabaseOperations:
             "method"
         )
 
-    def time_trunc_sql(self, lookup_type, sql, params, tzname=None):
+    def time_trunc_sql(self, lookup_type, field_name, tzname=None):
         """
         Given a lookup_type of 'hour', 'minute' or 'second', return the SQL
         that truncates the given time or datetime field field_name to a time
@@ -197,12 +177,12 @@ class BaseDatabaseOperations:
             "subclasses of BaseDatabaseOperations may require a time_trunc_sql() method"
         )
 
-    def time_extract_sql(self, lookup_type, sql, params):
+    def time_extract_sql(self, lookup_type, field_name):
         """
         Given a lookup_type of 'hour', 'minute', or 'second', return the SQL
         that extracts a value from the given time field field_name.
         """
-        return self.date_extract_sql(lookup_type, sql, params)
+        return self.date_extract_sql(lookup_type, field_name)
 
     def deferrable_sql(self):
         """
@@ -224,12 +204,21 @@ class BaseDatabaseOperations:
         else:
             return ["DISTINCT"], []
 
-    def force_group_by(self):
+    def fetch_returned_insert_columns(self, cursor, returning_params):
         """
-        Return a GROUP BY clause to use with a HAVING clause when no grouping
-        is specified.
+        Given a cursor object that has just performed an INSERT...RETURNING
+        statement into a table, return the newly created data.
         """
-        return []
+        return cursor.fetchone()
+
+    def field_cast_sql(self, db_type, internal_type):
+        """
+        Given a column type (e.g. 'BLOB', 'VARCHAR') and an internal type
+        (e.g. 'GenericIPAddressField'), return the SQL to cast it before using
+        it in a WHERE statement. The resulting string should contain a '%s'
+        placeholder for the column being searched against.
+        """
+        return "%s"
 
     def force_no_ordering(self):
         """
@@ -269,21 +258,6 @@ class BaseDatabaseOperations:
             if sql
         )
 
-    def fk_on_delete_sql(self, operation):
-        """
-        Return the SQL to make an ON DELETE statement.
-        """
-        if operation in ["CASCADE", "SET NULL", "SET DEFAULT"]:
-            return f" ON DELETE {operation}"
-        if operation == "":
-            return ""
-        raise NotImplementedError(f"ON DELETE {operation} is not supported.")
-
-    def bulk_insert_sql(self, fields, placeholder_rows):
-        placeholder_rows_sql = (", ".join(row) for row in placeholder_rows)
-        values_sql = ", ".join([f"({sql})" for sql in placeholder_rows_sql])
-        return f"VALUES {values_sql}"
-
     def last_executed_query(self, cursor, sql, params):
         """
         Return a string of the query last executed by the given cursor, with
@@ -294,7 +268,6 @@ class BaseDatabaseOperations:
         exists for database backends to provide a better implementation
         according to their own quoting schemes.
         """
-
         # Convert params to contain string values.
         def to_string(s):
             return force_str(s, strings_only=True, errors="replace")
@@ -377,31 +350,13 @@ class BaseDatabaseOperations:
         """
         return value
 
-    def returning_columns(self, fields):
+    def return_insert_columns(self, fields):
         """
-        For backends that support returning columns as part of an insert or
-        update query, return the SQL and params to append to the query.
-        The returned fragment should contain a format string to hold the
-        appropriate column.
+        For backends that support returning columns as part of an insert query,
+        return the SQL and params to append to the INSERT query. The returned
+        fragment should contain a format string to hold the appropriate column.
         """
-        if not fields:
-            return "", ()
-        columns = [
-            "%s.%s"
-            % (
-                self.quote_name(field.model._meta.db_table),
-                self.quote_name(field.column),
-            )
-            for field in fields
-        ]
-        return "RETURNING %s" % ", ".join(columns), ()
-
-    def fetch_returned_rows(self, cursor, returning_params):
-        """
-        Given a cursor object for a DML query with a RETURNING statement,
-        return the selected returning rows of tuples.
-        """
-        return cursor.fetchall()
+        pass
 
     def compiler(self, compiler_name):
         """
@@ -569,9 +524,6 @@ class BaseDatabaseOperations:
         else:
             return value
 
-    def adapt_integerfield_value(self, value, internal_type):
-        return value
-
     def adapt_datefield_value(self, value):
         """
         Transform a date value to an object compatible with what is expected
@@ -583,22 +535,16 @@ class BaseDatabaseOperations:
 
     def adapt_datetimefield_value(self, value):
         """
-        Transform a datetime value to an object compatible with what is
-        expected by the backend driver for datetime columns.
+        Transform a datetime value to an object compatible with what is expected
+        by the backend driver for datetime columns.
         """
         if value is None:
             return None
-        return str(value)
+        # Expression values are adapted by the database.
+        if hasattr(value, "resolve_expression"):
+            return value
 
-    def adapt_durationfield_value(self, value):
-        """
-        Transform a timedelta value into an object compatible with what is
-        expected by the backend driver for duration columns (by default,
-        an integer of microseconds).
-        """
-        if value is None:
-            return None
-        return duration_microseconds(value)
+        return str(value)
 
     def adapt_timefield_value(self, value):
         """
@@ -607,6 +553,10 @@ class BaseDatabaseOperations:
         """
         if value is None:
             return None
+        # Expression values are adapted by the database.
+        if hasattr(value, "resolve_expression"):
+            return value
+
         if timezone.is_aware(value):
             raise ValueError("Django does not support timezone-aware times.")
         return str(value)
@@ -616,7 +566,7 @@ class BaseDatabaseOperations:
         Transform a decimal.Decimal value to an object compatible with what is
         expected by the backend driver for decimal (numeric) columns.
         """
-        return value
+        return utils.format_number(value, max_digits, decimal_places)
 
     def adapt_ipaddressfield_value(self, value):
         """
@@ -624,9 +574,6 @@ class BaseDatabaseOperations:
         type for the backend driver.
         """
         return value or None
-
-    def adapt_json_value(self, value, encoder):
-        return json.dumps(value, cls=encoder)
 
     def year_lookup_bounds_for_date_field(self, value, iso_year=False):
         """
@@ -687,25 +634,6 @@ class BaseDatabaseOperations:
         if value is not None:
             return datetime.timedelta(0, 0, value)
 
-    def convert_trunc_expression(self, value, expression):
-        if isinstance(expression.output_field, models.DateTimeField):
-            if not settings.USE_TZ:
-                pass
-            elif value is not None:
-                value = value.replace(tzinfo=None)
-                value = timezone.make_aware(value, expression.tzinfo)
-            elif not self.connection.features.has_zoneinfo_database:
-                raise ValueError(
-                    "Database returned an invalid datetime value. Are time "
-                    "zone definitions for your database installed?"
-                )
-        elif isinstance(value, datetime.datetime):
-            if isinstance(expression.output_field, models.DateField):
-                value = value.date()
-            elif isinstance(expression.output_field, models.TimeField):
-                value = value.time()
-        return value
-
     def check_expression_support(self, expression):
         """
         Check that the backend supports the provided expression.
@@ -719,25 +647,10 @@ class BaseDatabaseOperations:
 
     def conditional_expression_supported_in_where_clause(self, expression):
         """
-        Return True, if the conditional expression is directly supported in the
-        WHERE clause.
+        Return True, if the conditional expression is supported in the WHERE
+        clause.
         """
-        # If the backend supports native boolean field it can accept any
-        # direct conditional expression usage.
-        if self.connection.features.has_native_boolean_field:
-            return True
-        # Most backends support direct EXISTS and lookups usage.
-        if isinstance(expression, (Exists, Lookup, WhereNode)):
-            return True
-        # Nested expression wrappers should be unwrapped.
-        if isinstance(expression, ExpressionWrapper) and expression.conditional:
-            return self.conditional_expression_supported_in_where_clause(
-                expression.expression
-            )
-        # Trust that direct usage of RawSQL can be used by itself.
-        if isinstance(expression, RawSQL) and expression.conditional:
-            return True
-        return False
+        return True
 
     def combine_expression(self, connector, sub_expressions):
         """
@@ -752,14 +665,12 @@ class BaseDatabaseOperations:
     def combine_duration_expression(self, connector, sub_expressions):
         return self.combine_expression(connector, sub_expressions)
 
-    def binary_placeholder_sql(self, value, compiler):
+    def binary_placeholder_sql(self, value):
         """
         Some backends require special syntax to insert binary content (MySQL
         for example uses '_binary %s').
         """
-        if hasattr(value, "as_sql"):
-            return compiler.compile(value)
-        return "%s", (value,)
+        return "%s"
 
     def modify_insert_params(self, placeholder, params):
         """
@@ -785,50 +696,42 @@ class BaseDatabaseOperations:
             "This backend does not support %s subtraction." % internal_type
         )
 
-    def window_frame_value(self, value):
-        if isinstance(value, int):
-            if value == 0:
+    def window_frame_start(self, start):
+        if isinstance(start, int):
+            if start < 0:
+                return "%d %s" % (abs(start), self.PRECEDING)
+            elif start == 0:
                 return self.CURRENT_ROW
-            elif value < 0:
-                return "%d %s" % (abs(value), self.PRECEDING)
-            else:
-                return "%d %s" % (value, self.FOLLOWING)
+        elif start is None:
+            return self.UNBOUNDED_PRECEDING
+        raise ValueError(
+            "start argument must be a negative integer, zero, or None, but got '%s'."
+            % start
+        )
+
+    def window_frame_end(self, end):
+        if isinstance(end, int):
+            if end == 0:
+                return self.CURRENT_ROW
+            elif end > 0:
+                return "%d %s" % (end, self.FOLLOWING)
+        elif end is None:
+            return self.UNBOUNDED_FOLLOWING
+        raise ValueError(
+            "end argument must be a positive integer, zero, or None, but got '%s'."
+            % end
+        )
 
     def window_frame_rows_start_end(self, start=None, end=None):
         """
         Return SQL for start and end points in an OVER clause window frame.
         """
-        if isinstance(start, int) and isinstance(end, int) and start > end:
-            raise ValueError("start cannot be greater than end.")
-        if start is not None and not isinstance(start, int):
-            raise ValueError(
-                f"start argument must be an integer, zero, or None, but got '{start}'."
-            )
-        if end is not None and not isinstance(end, int):
-            raise ValueError(
-                f"end argument must be an integer, zero, or None, but got '{end}'."
-            )
-        start_ = self.window_frame_value(start) or self.UNBOUNDED_PRECEDING
-        end_ = self.window_frame_value(end) or self.UNBOUNDED_FOLLOWING
-        return start_, end_
+        if not self.connection.features.supports_over_clause:
+            raise NotSupportedError("This backend does not support window expressions.")
+        return self.window_frame_start(start), self.window_frame_end(end)
 
     def window_frame_range_start_end(self, start=None, end=None):
-        if (start is not None and not isinstance(start, int)) or (
-            isinstance(start, int) and start > 0
-        ):
-            raise ValueError(
-                "start argument must be a negative integer, zero, or None, "
-                "but got '%s'." % start
-            )
-        if (end is not None and not isinstance(end, int)) or (
-            isinstance(end, int) and end < 0
-        ):
-            raise ValueError(
-                "end argument must be a positive integer, zero, or None, but got '%s'."
-                % end
-            )
-        start_ = self.window_frame_value(start) or self.UNBOUNDED_PRECEDING
-        end_ = self.window_frame_value(end) or self.UNBOUNDED_FOLLOWING
+        start_, end_ = self.window_frame_rows_start_end(start, end)
         features = self.connection.features
         if features.only_supports_unbounded_with_preceding_and_following and (
             (start and start < 0) or (end and end > 0)
@@ -865,46 +768,3 @@ class BaseDatabaseOperations:
 
     def on_conflict_suffix_sql(self, fields, on_conflict, update_fields, unique_fields):
         return ""
-
-    def prepare_join_on_clause(self, lhs_table, lhs_field, rhs_table, rhs_field):
-        lhs_expr = Col(lhs_table, lhs_field)
-        rhs_expr = Col(rhs_table, rhs_field)
-
-        return lhs_expr, rhs_expr
-
-    def format_debug_sql(self, sql):
-        # Hook for backends (e.g. NoSQL) to customize formatting.
-        try:
-            return sqlparse.format(sql, reindent=True, keyword_case="upper")
-        except SQLParseError:
-            # Fallback to unformatted sql.
-            return sql
-
-    def format_json_path_numeric_index(self, num):
-        """
-        Hook for backends to customize array indexing in JSON paths.
-        """
-        return "[%s]" % num
-
-    def compile_json_path(self, key_transforms, include_root=True):
-        """
-        Hook for backends to customize all aspects of JSON path construction.
-        """
-        path = ["$"] if include_root else []
-        for key_transform in key_transforms:
-            try:
-                num = int(key_transform)
-            except ValueError:  # Non-integer.
-                path.append(".")
-                path.append(json.dumps(key_transform))
-            else:
-                if (
-                    num < 0
-                    and not self.connection.features.supports_json_negative_indexing
-                ):
-                    raise NotSupportedError(
-                        "Using negative JSON array indices is not supported on this "
-                        "database backend."
-                    )
-                path.append(self.format_json_path_numeric_index(num))
-        return "".join(path)

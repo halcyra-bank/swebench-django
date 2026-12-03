@@ -236,13 +236,6 @@ class TestGetObjectFeed(TestRss2Feed):
         return "Title: %s" % item.title
 
 
-class TestFeedWithStylesheets(TestRss2Feed):
-    stylesheets = [
-        "/stylesheet1.xsl",
-        feedgenerator.Stylesheet("/stylesheet2.xsl"),
-    ]
-
-
 class NaiveDatesFeed(TestAtomFeed):
     """
     A feed with naive (non-timezone-aware) dates.
@@ -321,9 +314,3 @@ class TestMultipleEnclosureAtomFeed(TestAtomFeed):
             feedgenerator.Enclosure("http://example.com/hello.png", "0", "image/png"),
             feedgenerator.Enclosure("http://example.com/goodbye.png", "0", "image/png"),
         ]
-
-
-class TestInvalidAtomFeed(TestAtomFeed):
-    def item_categories(self):
-        # This control character is not serializable.
-        return ["\x00"]

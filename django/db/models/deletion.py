@@ -1,9 +1,9 @@
 from collections import Counter, defaultdict
-from functools import partial, reduce
+from functools import partial
 from itertools import chain
-from operator import attrgetter, or_
+from operator import attrgetter
 
-from django.db import IntegrityError, connections, models, transaction
+from django.db import IntegrityError, connections, transaction
 from django.db.models import query_utils, signals, sql
 
 
@@ -60,17 +60,12 @@ def SET(value):
         def set_on_delete(collector, field, sub_objs, using):
             collector.add_field_update(field, value, sub_objs)
 
-        set_on_delete.lazy_sub_objs = True
-
     set_on_delete.deconstruct = lambda: ("django.db.models.SET", (value,), {})
     return set_on_delete
 
 
 def SET_NULL(collector, field, sub_objs, using):
     collector.add_field_update(field, None, sub_objs)
-
-
-SET_NULL.lazy_sub_objs = True
 
 
 def SET_DEFAULT(collector, field, sub_objs, using):
@@ -81,32 +76,9 @@ def DO_NOTHING(collector, field, sub_objs, using):
     pass
 
 
-class DatabaseOnDelete:
-    def __init__(self, operation, name, forced_collector=None):
-        self.operation = operation
-        self.forced_collector = forced_collector
-        self.__name__ = name
-
-    __call__ = DO_NOTHING
-
-    def on_delete_sql(self, schema_editor):
-        return schema_editor.connection.ops.fk_on_delete_sql(self.operation)
-
-    def __str__(self):
-        return self.__name__
-
-
-DB_CASCADE = DatabaseOnDelete("CASCADE", "DB_CASCADE", CASCADE)
-DB_SET_DEFAULT = DatabaseOnDelete("SET DEFAULT", "DB_SET_DEFAULT")
-DB_SET_NULL = DatabaseOnDelete("SET NULL", "DB_SET_NULL")
-
-SKIP_COLLECTION = frozenset([DO_NOTHING, DB_CASCADE, DB_SET_DEFAULT, DB_SET_NULL])
-
-
 def get_candidate_relations_to_delete(opts):
-    # The candidate relations are the ones that come from N-1 and 1-1
-    # relations. N-N  (i.e., many-to-many) relations aren't candidates for
-    # deletion.
+    # The candidate relations are the ones that come from N-1 and 1-1 relations.
+    # N-N  (i.e., many-to-many) relations aren't candidates for deletion.
     return (
         f
         for f in opts.get_fields(include_hidden=True)
@@ -115,16 +87,14 @@ def get_candidate_relations_to_delete(opts):
 
 
 class Collector:
-    def __init__(self, using, origin=None, force_collection=False):
+    def __init__(self, using, origin=None):
         self.using = using
         # A Model or QuerySet object.
         self.origin = origin
-        # Force collecting objects for deletion on the Python-level.
-        self.force_collection = force_collection
         # Initially, {model: {instances}}, later values become lists.
         self.data = defaultdict(set)
-        # {(field, value): [instances, …]}
-        self.field_updates = defaultdict(list)
+        # {model: {(field, value): {instances}}}
+        self.field_updates = defaultdict(partial(defaultdict, set))
         # {model: {field: {instances}}}
         self.restricted_objects = defaultdict(partial(defaultdict, set))
         # fast_deletes is a list of queryset-likes that can be deleted without
@@ -140,7 +110,7 @@ class Collector:
 
     def add(self, objs, source=None, nullable=False, reverse_dependency=False):
         """
-        Add 'objs' to the collection of objects to be deleted. If the call is
+        Add 'objs' to the collection of objects to be deleted.  If the call is
         the result of a cascade, 'source' should be the model that caused it,
         and 'nullable' should be set to True if the relation can be null.
 
@@ -175,7 +145,10 @@ class Collector:
         Schedule a field update. 'objs' must be a homogeneous iterable
         collection of model instances (e.g. a QuerySet).
         """
-        self.field_updates[field, value].append(objs)
+        if not objs:
+            return
+        model = objs[0].__class__
+        self.field_updates[model][field, value].update(objs)
 
     def add_restricted_objects(self, field, objs):
         if objs:
@@ -218,8 +191,6 @@ class Collector:
         skipping parent -> child -> parent chain preventing fast delete of
         the child.
         """
-        if self.force_collection:
-            return False
         if from_field and from_field.remote_field.on_delete is not CASCADE:
             return False
         if hasattr(objs, "_meta"):
@@ -241,7 +212,7 @@ class Collector:
             and
             # Foreign keys pointing to this model.
             all(
-                related.field.remote_field.on_delete in SKIP_COLLECTION
+                related.field.remote_field.on_delete is DO_NOTHING
                 for related in get_candidate_relations_to_delete(opts)
             )
             and (
@@ -257,8 +228,9 @@ class Collector:
         """
         Return the objs in suitably sized batches for the used connection.
         """
+        field_names = [field.name for field in fields]
         conn_batch_size = max(
-            connections[self.using].ops.bulk_batch_size(fields, objs), 1
+            connections[self.using].ops.bulk_batch_size(field_names, objs), 1
         )
         if len(objs) > conn_batch_size:
             return [
@@ -281,8 +253,8 @@ class Collector:
     ):
         """
         Add 'objs' to the collection of objects to be deleted as well as all
-        parent instances. 'objs' must be a homogeneous iterable collection of
-        model instances (e.g. a QuerySet). If 'collect_related' is True,
+        parent instances.  'objs' must be a homogeneous iterable collection of
+        model instances (e.g. a QuerySet).  If 'collect_related' is True,
         related objects will be handled by their respective on_delete handler.
 
         If the call is the result of a cascade, 'source' should be the model
@@ -331,24 +303,17 @@ class Collector:
         if not collect_related:
             return
 
+        if keep_parents:
+            parents = set(model._meta.get_parent_list())
         model_fast_deletes = defaultdict(list)
         protected_objects = defaultdict(list)
         for related in get_candidate_relations_to_delete(model._meta):
             # Preserve parent reverse relationships if keep_parents=True.
-            if (
-                keep_parents
-                and related.model._meta.concrete_model in model._meta.all_parents
-            ):
+            if keep_parents and related.model in parents:
                 continue
             field = related.field
-            on_delete = field.remote_field.on_delete
-            if on_delete in SKIP_COLLECTION:
-                if self.force_collection and (
-                    forced_on_delete := getattr(on_delete, "forced_collector", None)
-                ):
-                    on_delete = forced_on_delete
-                else:
-                    continue
+            if field.remote_field.on_delete == DO_NOTHING:
+                continue
             related_model = related.related_model
             if self.can_fast_delete(related_model, from_field=field):
                 model_fast_deletes[related_model].append(field)
@@ -375,9 +340,9 @@ class Collector:
                         )
                     )
                     sub_objs = sub_objs.only(*tuple(referenced_fields))
-                if getattr(on_delete, "lazy_sub_objs", False) or sub_objs:
+                if sub_objs:
                     try:
-                        on_delete(self, field, sub_objs, self.using)
+                        field.remote_field.on_delete(self, field, sub_objs, self.using)
                     except ProtectedError as error:
                         key = "'%s.%s'" % (field.model.__name__, field.name)
                         protected_objects[key] += error.protected_objects
@@ -434,9 +399,9 @@ class Collector:
         """
         Get a QuerySet of the related model to objs via related fields.
         """
-        predicate = query_utils.Q.create(
-            [(f"{related_field.name}__in", objs) for related_field in related_fields],
-            connector=query_utils.Q.OR,
+        predicate = query_utils.Q(
+            *((f"{related_field.name}__in", objs) for related_field in related_fields),
+            _connector=query_utils.Q.OR,
         )
         return related_model._base_manager.using(self.using).filter(predicate)
 
@@ -469,8 +434,8 @@ class Collector:
             self.data[model] = sorted(instances, key=attrgetter("pk"))
 
         # if possible, bring the models in an order suitable for databases that
-        # don't support transactions or cannot defer constraint checks until
-        # the end of a transaction.
+        # don't support transactions or cannot defer constraint checks until the
+        # end of a transaction.
         self.sort()
         # number of objects deleted for each model label
         deleted_counter = Counter()
@@ -504,25 +469,11 @@ class Collector:
                     deleted_counter[qs.model._meta.label] += count
 
             # update fields
-            for (field, value), instances_list in self.field_updates.items():
-                updates = []
-                objs = []
-                for instances in instances_list:
-                    if (
-                        isinstance(instances, models.QuerySet)
-                        and instances._result_cache is None
-                    ):
-                        updates.append(instances)
-                    else:
-                        objs.extend(instances)
-                if updates:
-                    combined_updates = reduce(or_, updates)
-                    combined_updates.update(**{field.name: value})
-                if objs:
-                    model = objs[0].__class__
+            for model, instances_for_fieldvalues in self.field_updates.items():
+                for (field, value), instances in instances_for_fieldvalues.items():
                     query = sql.UpdateQuery(model)
                     query.update_batch(
-                        list({obj.pk for obj in objs}), {field.name: value}, self.using
+                        [obj.pk for obj in instances], {field.name: value}, self.using
                     )
 
             # reverse instance collections
@@ -546,6 +497,11 @@ class Collector:
                             origin=self.origin,
                         )
 
+        # update collected instances
+        for instances_for_fieldvalues in self.field_updates.values():
+            for (field, value), instances in instances_for_fieldvalues.items():
+                for obj in instances:
+                    setattr(obj, field.attname, value)
         for model, instances in self.data.items():
             for instance in instances:
                 setattr(instance, model._meta.pk.attname, None)

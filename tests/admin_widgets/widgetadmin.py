@@ -13,7 +13,6 @@ from .models import (
     Profile,
     ReleaseEvent,
     School,
-    Student,
     User,
     VideoStream,
 )
@@ -49,11 +48,6 @@ class AlbumAdmin(admin.ModelAdmin):
 
 
 class SchoolAdmin(admin.ModelAdmin):
-    fields = (
-        "students",
-        "alumni",
-        "name",
-    )
     filter_vertical = ("students",)
     filter_horizontal = ("alumni",)
 
@@ -78,6 +72,5 @@ site.register(Bee)
 site.register(Advisor)
 
 site.register(School, SchoolAdmin)
-site.register(Student)
 
 site.register(Profile)

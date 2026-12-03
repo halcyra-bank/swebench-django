@@ -50,32 +50,3 @@ def create_namedtuple_class(*names):
         (namedtuple("Row", names),),
         {"__reduce__": __reduce__, "__slots__": ()},
     )
-
-
-class AltersData:
-    """
-    Make subclasses preserve the alters_data attribute on overridden methods.
-    """
-
-    def __init_subclass__(cls, **kwargs):
-        for fn_name, fn in vars(cls).items():
-            if callable(fn) and not hasattr(fn, "alters_data"):
-                for base in cls.__bases__:
-                    if base_fn := getattr(base, fn_name, None):
-                        if hasattr(base_fn, "alters_data"):
-                            fn.alters_data = base_fn.alters_data
-                        break
-
-        super().__init_subclass__(**kwargs)
-
-
-# RemovedInDjango2028Warning: At the end of the deprecation, remove this
-# function and use .fields.BLANK_CHOICE_LABEL directly instead.
-def get_blank_choice_label():
-    from django.conf import settings
-
-    from .fields import BLANK_CHOICE_DASH, BLANK_CHOICE_LABEL
-
-    if settings.USE_BLANK_CHOICE_DASH:
-        return BLANK_CHOICE_DASH[0][1]
-    return BLANK_CHOICE_LABEL

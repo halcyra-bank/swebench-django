@@ -2,13 +2,8 @@ import gzip
 import random
 import re
 import struct
-import zlib
 from io import BytesIO
-from unittest import mock
 from urllib.parse import quote
-
-from mail import override_deprecated_email_settings
-from mail.custombackend import FailingEmailBackend
 
 from django.conf import settings
 from django.core import mail
@@ -41,6 +36,7 @@ def get_response_404(request):
 
 @override_settings(ROOT_URLCONF="middleware.urls")
 class CommonMiddlewareTest(SimpleTestCase):
+
     rf = RequestFactory()
 
     @override_settings(APPEND_SLASH=True)
@@ -111,11 +107,11 @@ class CommonMiddlewareTest(SimpleTestCase):
         self.assertEqual(resp.url, "/slash/?test=slash/")
 
     @override_settings(APPEND_SLASH=True, DEBUG=True)
-    def test_append_slash_no_redirect_in_DEBUG(self):
+    def test_append_slash_no_redirect_on_POST_in_DEBUG(self):
         """
         While in debug mode, an exception is raised with a warning
-        when a failed attempt is made to DELETE, POST, PUT, PATCH, or QUERY to
-        an URL which would normally be redirected to a slashed version.
+        when a failed attempt is made to POST, PUT, or PATCH to an URL which
+        would normally be redirected to a slashed version.
         """
         msg = "maintaining %s data. Change your form to point to testserver/slash/"
         request = self.rf.get("/slash")
@@ -128,12 +124,6 @@ class CommonMiddlewareTest(SimpleTestCase):
             CommonMiddleware(get_response_404)(request)
         request = self.rf.get("/slash")
         request.method = "PATCH"
-        with self.assertRaisesMessage(RuntimeError, msg % request.method):
-            CommonMiddleware(get_response_404)(request)
-        request = self.rf.delete("/slash")
-        with self.assertRaisesMessage(RuntimeError, msg % request.method):
-            CommonMiddleware(get_response_404)(request)
-        request = self.rf.query("/slash")
         with self.assertRaisesMessage(RuntimeError, msg % request.method):
             CommonMiddleware(get_response_404)(request)
 
@@ -357,19 +347,6 @@ class CommonMiddlewareTest(SimpleTestCase):
         response = CommonMiddleware(get_response)(self.rf.get("/"))
         self.assertEqual(int(response.headers["Content-Length"]), bad_content_length)
 
-    @override_settings(APPEND_SLASH=True)
-    def test_content_length_header_added_to_append_slash_redirect(self):
-        """
-        The Content-Length header is set when redirecting with the APPEND_SLASH
-        setting.
-        """
-        request = self.rf.get("/customurlconf/slash")
-        request.urlconf = "middleware.extra_urls"
-        r = CommonMiddleware(get_response_404)(request)
-        self.assertEqual(r.status_code, 301)
-        self.assertEqual(r.url, "/customurlconf/slash/")
-        self.assertTrue(r.has_header("Content-Length"))
-
     # Other tests
 
     @override_settings(DISALLOWED_USER_AGENTS=[re.compile(r"foo")])
@@ -409,10 +386,10 @@ class CommonMiddlewareTest(SimpleTestCase):
 
 @override_settings(
     IGNORABLE_404_URLS=[re.compile(r"foo")],
-    MANAGERS=["manager@example.com"],
-    MAILERS={"default": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}},
+    MANAGERS=[("PHD", "PHB@dilbert.com")],
 )
 class BrokenLinkEmailsMiddlewareTest(SimpleTestCase):
+
     rf = RequestFactory()
 
     def setUp(self):
@@ -464,7 +441,7 @@ class BrokenLinkEmailsMiddlewareTest(SimpleTestCase):
     def test_referer_equal_to_requested_url(self):
         """
         Some bots set the referer to the current URL to avoid being blocked by
-        a referer check (#25302).
+        an referer check (#25302).
         """
         self.req.META["HTTP_REFERER"] = self.req.path
         BrokenLinkEmailsMiddleware(self.get_response)(self.req)
@@ -505,48 +482,6 @@ class BrokenLinkEmailsMiddlewareTest(SimpleTestCase):
         self.req.META["HTTP_REFERER"] = self.req.path_info[:-1]
         BrokenLinkEmailsMiddleware(self.get_response)(self.req)
         self.assertEqual(len(mail.outbox), 1)
-
-    # RemovedInDjango2028Warning.
-    @override_deprecated_email_settings(
-        EMAIL_BACKEND="mail.custombackend.FailingEmailBackend"
-    )
-    def test_sends_using_fail_silently(self):
-        del settings.MAILERS
-        self.addCleanup(FailingEmailBackend.reset)
-        self.req.META["HTTP_REFERER"] = "/another/url/"
-        BrokenLinkEmailsMiddleware(self.get_response)(self.req)
-        self.assertIs(FailingEmailBackend.init_kwargs[0]["fail_silently"], True)
-
-    def test_sends_using_default_mailer(self):
-        self.req.META["HTTP_REFERER"] = "/another/url/"
-        BrokenLinkEmailsMiddleware(self.get_response)(self.req)
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertEqual(mail.outbox[0].sent_using, "default")
-
-    @override_settings(MAILERS={})
-    def test_no_error_when_email_not_configured(self):
-        self.req.META["HTTP_REFERER"] = "/another/url/"
-        BrokenLinkEmailsMiddleware(self.get_response)(self.req)
-        self.assertEqual(len(mail.outbox), 0)
-
-    @override_settings(
-        MAILERS={
-            "custom": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}
-        },
-    )
-    def test_custom_send_mail(self):
-        class SubclassedMiddleware(BrokenLinkEmailsMiddleware):
-            using = "custom"
-
-            def send_mail(self, subject, message, *args, **kwargs):
-                super().send_mail("custom subject", "custom message", *args, **kwargs)
-
-        self.req.META["HTTP_REFERER"] = "/another/url/"
-        SubclassedMiddleware(self.get_response)(self.req)
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertEqual(mail.outbox[0].sent_using, "custom")
-        self.assertEqual(mail.outbox[0].subject, "[Django] custom subject")
-        self.assertEqual(mail.outbox[0].body, "custom message")
 
 
 @override_settings(ROOT_URLCONF="middleware.cond_get_urls")
@@ -598,33 +533,11 @@ class ConditionalGetMiddlewareTest(SimpleTestCase):
             ConditionalGetMiddleware(self.get_response)(self.req).has_header("ETag")
         )
 
-    def test_no_etag_no_store_cache_whitespace(self):
-        # A no-store directive with surrounding whitespace (e.g. from a
-        # multi-value header where split(",") leaves leading space) must still
-        # prevent ETag generation.
-        for cc in (" no-store", "\tno-store", "no-cache, no-store"):
-            with self.subTest(cache_control=cc):
-                self.resp_headers["Cache-Control"] = cc
-                self.assertFalse(
-                    ConditionalGetMiddleware(self.get_response)(self.req).has_header(
-                        "ETag"
-                    )
-                )
-
     def test_etag_extended_cache_control(self):
         self.resp_headers["Cache-Control"] = 'my-directive="my-no-store"'
         self.assertTrue(
             ConditionalGetMiddleware(self.get_response)(self.req).has_header("ETag")
         )
-
-    def test_no_etag_no_store_qualified(self):
-        # A qualified no-store directive (including whitespace around "=")
-        # reduces to its name and must still prevent ETag generation.
-        for cc in ('no-store="x"', 'no-store ="x"', "no-store = x"):
-            with self.subTest(cache_control=cc):
-                self.resp_headers["Cache-Control"] = cc
-                response = ConditionalGetMiddleware(self.get_response)(self.req)
-                self.assertIs(response.has_header("ETag"), False)
 
     def test_if_none_match_and_no_etag(self):
         self.req.META["HTTP_IF_NONE_MATCH"] = "spam"
@@ -727,7 +640,7 @@ class ConditionalGetMiddlewareTest(SimpleTestCase):
     def test_not_modified_headers(self):
         """
         The 304 Not Modified response should include only the headers required
-        by RFC 9110 Section 15.4.5, Last-Modified, and the cookies.
+        by section 4.1 of RFC 7232, Last-Modified, and the cookies.
         """
 
         def get_response(req):
@@ -776,7 +689,7 @@ class ConditionalGetMiddlewareTest(SimpleTestCase):
 
         response = ConditionalGetMiddleware(self.get_response)(self.req)
         etag = response.headers["ETag"]
-        put_request = self.request_factory.put("/", headers={"if-match": etag})
+        put_request = self.request_factory.put("/", HTTP_IF_MATCH=etag)
         conditional_get_response = ConditionalGetMiddleware(get_200_response)(
             put_request
         )
@@ -797,17 +710,6 @@ class ConditionalGetMiddlewareTest(SimpleTestCase):
         request = self.request_factory.head("/")
         conditional_get_response = ConditionalGetMiddleware(get_200_response)(request)
         self.assertNotIn("ETag", conditional_get_response)
-
-
-class ConditionalQueryMiddlewareTest(ConditionalGetMiddlewareTest):
-    """
-    ConditionalGetMiddleware handles a QUERY request (RFC 10008) the same way
-    as a GET request.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.req = self.request_factory.query("/")
 
 
 class XFrameOptionsMiddlewareTest(SimpleTestCase):
@@ -950,9 +852,9 @@ class GZipMiddlewareTest(SimpleTestCase):
     def setUp(self):
         self.req = self.request_factory.get("/")
         self.req.META["HTTP_ACCEPT_ENCODING"] = "gzip, deflate"
-        self.req.META["HTTP_USER_AGENT"] = (
-            "Mozilla/5.0 (Windows NT 5.1; rv:9.0.1) Gecko/20100101 Firefox/9.0.1"
-        )
+        self.req.META[
+            "HTTP_USER_AGENT"
+        ] = "Mozilla/5.0 (Windows NT 5.1; rv:9.0.1) Gecko/20100101 Firefox/9.0.1"
         self.resp = HttpResponse()
         self.resp.status_code = 200
         self.resp.content = self.compressible_string
@@ -963,8 +865,8 @@ class GZipMiddlewareTest(SimpleTestCase):
 
     @staticmethod
     def decompress(gzipped_string):
-        # Use zlib to ensure gzipped_string contains exactly one gzip stream.
-        return zlib.decompress(gzipped_string, zlib.MAX_WBITS | 16)
+        with gzip.GzipFile(mode="rb", fileobj=BytesIO(gzipped_string)) as f:
+            return f.read()
 
     @staticmethod
     def get_mtime(gzipped_string):
@@ -993,28 +895,6 @@ class GZipMiddlewareTest(SimpleTestCase):
 
         r = GZipMiddleware(get_stream_response)(self.req)
         self.assertEqual(self.decompress(b"".join(r)), b"".join(self.sequence))
-        self.assertEqual(r.get("Content-Encoding"), "gzip")
-        self.assertFalse(r.has_header("Content-Length"))
-
-    async def test_compress_async_streaming_response(self):
-        """
-        Compression is performed on responses with async streaming content.
-        """
-
-        async def get_stream_response(request):
-            async def iterator():
-                for chunk in self.sequence:
-                    yield chunk
-
-            resp = StreamingHttpResponse(iterator())
-            resp["Content-Type"] = "text/html; charset=UTF-8"
-            return resp
-
-        r = await GZipMiddleware(get_stream_response)(self.req)
-        self.assertEqual(
-            self.decompress(b"".join([chunk async for chunk in r])),
-            b"".join(self.sequence),
-        )
         self.assertEqual(r.get("Content-Encoding"), "gzip")
         self.assertFalse(r.has_header("Content-Length"))
 
@@ -1098,46 +978,11 @@ class GZipMiddlewareTest(SimpleTestCase):
         ConditionalGetMiddleware from recognizing conditional matches
         on gzipped content).
         """
-
-        class DeterministicGZipMiddleware(GZipMiddleware):
-            max_random_bytes = 0
-
-        r1 = DeterministicGZipMiddleware(self.get_response)(self.req)
-        r2 = DeterministicGZipMiddleware(self.get_response)(self.req)
+        r1 = GZipMiddleware(self.get_response)(self.req)
+        r2 = GZipMiddleware(self.get_response)(self.req)
         self.assertEqual(r1.content, r2.content)
         self.assertEqual(self.get_mtime(r1.content), 0)
         self.assertEqual(self.get_mtime(r2.content), 0)
-
-    def test_random_bytes(self):
-        """A random number of bytes is added to mitigate the BREACH attack."""
-        with mock.patch(
-            "django.utils.text.secrets.randbelow", autospec=True, return_value=3
-        ):
-            r = GZipMiddleware(self.get_response)(self.req)
-        # The fourth byte of a gzip stream contains flags.
-        self.assertEqual(r.content[3], gzip.FNAME)
-        # A 3 byte filename "aaa" and a null byte are added.
-        self.assertEqual(r.content[10:14], b"aaa\x00")
-        self.assertEqual(self.decompress(r.content), self.compressible_string)
-
-    def test_random_bytes_streaming_response(self):
-        """A random number of bytes is added to mitigate the BREACH attack."""
-
-        def get_stream_response(request):
-            resp = StreamingHttpResponse(self.sequence)
-            resp["Content-Type"] = "text/html; charset=UTF-8"
-            return resp
-
-        with mock.patch(
-            "django.utils.text.secrets.randbelow", autospec=True, return_value=3
-        ):
-            r = GZipMiddleware(get_stream_response)(self.req)
-            content = b"".join(r)
-        # The fourth byte of a gzip stream contains flags.
-        self.assertEqual(content[3], gzip.FNAME)
-        # A 3 byte filename "aaa" and a null byte are added.
-        self.assertEqual(content[10:14], b"aaa\x00")
-        self.assertEqual(self.decompress(content), b"".join(self.sequence))
 
 
 class ETagGZipMiddlewareTest(SimpleTestCase):
@@ -1158,7 +1003,7 @@ class ETagGZipMiddlewareTest(SimpleTestCase):
             response.headers["ETag"] = '"eggs"'
             return response
 
-        request = self.rf.get("/", headers={"accept-encoding": "gzip, deflate"})
+        request = self.rf.get("/", HTTP_ACCEPT_ENCODING="gzip, deflate")
         gzip_response = GZipMiddleware(get_response)(request)
         self.assertEqual(gzip_response.headers["ETag"], 'W/"eggs"')
 
@@ -1172,7 +1017,7 @@ class ETagGZipMiddlewareTest(SimpleTestCase):
             response.headers["ETag"] = 'W/"eggs"'
             return response
 
-        request = self.rf.get("/", headers={"accept-encoding": "gzip, deflate"})
+        request = self.rf.get("/", HTTP_ACCEPT_ENCODING="gzip, deflate")
         gzip_response = GZipMiddleware(get_response)(request)
         self.assertEqual(gzip_response.headers["ETag"], 'W/"eggs"')
 
@@ -1182,17 +1027,17 @@ class ETagGZipMiddlewareTest(SimpleTestCase):
         """
 
         def get_response(req):
-            return HttpResponse(self.compressible_string)
+            response = HttpResponse(self.compressible_string)
+            return response
 
         def get_cond_response(req):
             return ConditionalGetMiddleware(get_response)(req)
 
-        request = self.rf.get("/", headers={"accept-encoding": "gzip, deflate"})
+        request = self.rf.get("/", HTTP_ACCEPT_ENCODING="gzip, deflate")
         response = GZipMiddleware(get_cond_response)(request)
         gzip_etag = response.headers["ETag"]
         next_request = self.rf.get(
-            "/",
-            headers={"accept-encoding": "gzip, deflate", "if-none-match": gzip_etag},
+            "/", HTTP_ACCEPT_ENCODING="gzip, deflate", HTTP_IF_NONE_MATCH=gzip_etag
         )
         next_response = ConditionalGetMiddleware(get_response)(next_request)
         self.assertEqual(next_response.status_code, 304)

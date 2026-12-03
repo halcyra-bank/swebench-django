@@ -1,9 +1,8 @@
 import glob
-import locale
 import os
 import re
 import sys
-from functools import cached_property, total_ordering
+from functools import total_ordering
 from itertools import dropwhile
 from pathlib import Path
 
@@ -19,6 +18,8 @@ from django.core.management.utils import (
     popen_wrapper,
 )
 from django.utils.encoding import DEFAULT_LOCALE_ENCODING
+from django.utils.functional import cached_property
+from django.utils.jslex import prepare_js_for_gettext
 from django.utils.regex_helper import _lazy_re_compile
 from django.utils.text import get_text_list
 from django.utils.translation import templatize
@@ -34,13 +35,13 @@ def check_programs(*programs):
     for program in programs:
         if find_command(program) is None:
             raise CommandError(
-                f"Can't find {program}. Make sure you have GNU gettext tools "
-                "0.19 or newer installed."
+                "Can't find %s. Make sure you have GNU gettext tools 0.15 or "
+                "newer installed." % program
             )
 
 
 def is_valid_locale(locale):
-    return re.match(r"^[a-z]+$", locale) or re.match(r"^[a-z]+_[A-Z0-9].*$", locale)
+    return re.match(r"^[a-z]+$", locale) or re.match(r"^[a-z]+_[A-Z].*$", locale)
 
 
 @total_ordering
@@ -79,7 +80,9 @@ class BuildFile:
 
     @cached_property
     def is_templatized(self):
-        if self.domain == "django":
+        if self.domain == "djangojs":
+            return self.command.gettext_version < (0, 18, 3)
+        elif self.domain == "django":
             file_ext = os.path.splitext(self.translatable.file)[1]
             return file_ext != ".py"
         return False
@@ -96,7 +99,11 @@ class BuildFile:
         """
         if not self.is_templatized:
             return self.path
-        filename = f"{self.translatable.file}.py"
+        extension = {
+            "djangojs": "c",
+            "django": "py",
+        }.get(self.domain)
+        filename = "%s.%s" % (self.translatable.file, extension)
         return os.path.join(self.translatable.dirpath, filename)
 
     def preprocess(self):
@@ -110,7 +117,9 @@ class BuildFile:
         with open(self.path, encoding="utf-8") as fp:
             src_data = fp.read()
 
-        if self.domain == "django":
+        if self.domain == "djangojs":
+            content = prepare_js_for_gettext(src_data)
+        elif self.domain == "django":
             content = templatize(src_data, origin=self.path[2:])
 
         with open(self.work_path, "w", encoding="utf-8") as fp:
@@ -208,7 +217,6 @@ class Command(BaseCommand):
     translatable_file_class = TranslatableFile
     build_file_class = BuildFile
 
-    requires_settings = False
     requires_system_checks = []
 
     msgmerge_options = ["-q", "--backup=none", "--previous", "--update"]
@@ -298,7 +306,7 @@ class Command(BaseCommand):
             nargs="?",
             help=(
                 "Controls '#: filename:line' lines. If the option is 'full' "
-                "(the default if not given), the lines include both file name "
+                "(the default if not given), the lines  include both file name "
                 "and line number. If it's 'file', the line number is omitted. If "
                 "it's 'never', the lines are suppressed (same as --no-location). "
                 "--add-location requires gettext 0.19 or newer."
@@ -341,6 +349,11 @@ class Command(BaseCommand):
             self.msgattrib_options = self.msgattrib_options[:] + ["--no-location"]
             self.xgettext_options = self.xgettext_options[:] + ["--no-location"]
         if options["add_location"]:
+            if self.gettext_version < (0, 19):
+                raise CommandError(
+                    "The --add-location option requires gettext 0.19 or later. "
+                    "You have %s." % ".".join(str(x) for x in self.gettext_version)
+                )
             arg_add_location = "--add-location=%s" % options["add_location"]
             self.msgmerge_options = self.msgmerge_options[:] + [arg_add_location]
             self.msguniq_options = self.msguniq_options[:] + [arg_add_location]
@@ -379,19 +392,13 @@ class Command(BaseCommand):
         if os.path.isdir(os.path.join("conf", "locale")):
             self.locale_paths = [os.path.abspath(os.path.join("conf", "locale"))]
             self.default_locale_path = self.locale_paths[0]
-            self.ignore_patterns.append("views/templates/i18n_catalog.js")
             self.invoked_for_django = True
         else:
             if self.settings_available:
-                for path in settings.LOCALE_PATHS:
-                    locale_path = os.path.abspath(path)
-                    if locale_path not in self.locale_paths:
-                        self.locale_paths.append(locale_path)
+                self.locale_paths.extend(settings.LOCALE_PATHS)
             # Allow to run makemessages inside an app dir
             if os.path.isdir("locale"):
-                locale_path = os.path.abspath("locale")
-                if locale_path not in self.locale_paths:
-                    self.locale_paths.append(locale_path)
+                self.locale_paths.append(os.path.abspath("locale"))
             if self.locale_paths:
                 self.default_locale_path = self.locale_paths[0]
                 os.makedirs(self.default_locale_path, exist_ok=True)
@@ -426,11 +433,9 @@ class Command(BaseCommand):
             for locale in locales:
                 if not is_valid_locale(locale):
                     # Try to guess what valid locale it could be
-                    # Valid examples are: en_GB, shi_Latn_MA and
-                    # nl_NL-x-informal
+                    # Valid examples are: en_GB, shi_Latn_MA and nl_NL-x-informal
 
-                    # Search for characters followed by a non character (i.e.
-                    # separator)
+                    # Search for characters followed by a non character (i.e. separator)
                     match = re.match(
                         r"^(?P<language>[a-zA-Z]+)"
                         r"(?P<separator>[^a-zA-Z])"
@@ -440,17 +445,11 @@ class Command(BaseCommand):
                     if match:
                         locale_parts = match.groupdict()
                         language = locale_parts["language"].lower()
-                        territory, x, private = locale_parts["territory"].partition(
-                            "-x-"
+                        territory = (
+                            locale_parts["territory"][:2].upper()
+                            + locale_parts["territory"][2:]
                         )
-                        # Two-letter subtags are region codes (e.g. GB), which
-                        # are uppercased. Others, such as scripts (e.g. Hans),
-                        # are title-cased.
-                        if len(territory) == 2:
-                            territory = territory.upper()
-                        else:
-                            territory = territory.title()
-                        proposed_locale = f"{language}_{territory}" + x + private
+                        proposed_locale = f"{language}_{territory}"
                     else:
                         # It could be a language in uppercase
                         proposed_locale = locale.lower()
@@ -478,9 +477,8 @@ class Command(BaseCommand):
 
     @cached_property
     def gettext_version(self):
-        # Gettext tools will output system-encoded bytestrings instead of
-        # UTF-8, when looking up the version. It's especially a problem on
-        # Windows.
+        # Gettext tools will output system-encoded bytestrings instead of UTF-8,
+        # when looking up the version. It's especially a problem on Windows.
         out, err, status = popen_wrapper(
             ["xgettext", "--version"],
             stdout_encoding=DEFAULT_LOCALE_ENCODING,
@@ -513,7 +511,7 @@ class Command(BaseCommand):
             potfile = os.path.join(path, "%s.pot" % self.domain)
             if not os.path.exists(potfile):
                 continue
-            args = ["msguniq", *self.msguniq_options, potfile]
+            args = ["msguniq"] + self.msguniq_options + [potfile]
             msgs, errors, status = popen_wrapper(args)
             if errors:
                 if status != STATUS_OK:
@@ -563,10 +561,9 @@ class Command(BaseCommand):
                         self.stdout.write("ignoring directory %s" % dirname)
                 elif dirname == "locale":
                     dirnames.remove(dirname)
-                    locale_dir = os.path.join(os.path.abspath(dirpath), dirname)
-                    if locale_dir in self.locale_paths:
-                        self.locale_paths.remove(locale_dir)
-                    self.locale_paths.insert(0, locale_dir)
+                    self.locale_paths.insert(
+                        0, os.path.join(os.path.abspath(dirpath), dirname)
+                    )
             for filename in filenames:
                 file_path = os.path.normpath(os.path.join(dirpath, filename))
                 file_ext = os.path.splitext(filename)[1]
@@ -638,11 +635,12 @@ class Command(BaseCommand):
             build_files.append(build_file)
 
         if self.domain == "djangojs":
+            is_templatized = build_file.is_templatized
             args = [
                 "xgettext",
                 "-d",
                 self.domain,
-                "--language=JavaScript",
+                "--language=%s" % ("C" if is_templatized else "JavaScript",),
                 "--keyword=gettext_noop",
                 "--keyword=gettext_lazy",
                 "--keyword=ngettext_lazy:1,2",
@@ -669,14 +667,8 @@ class Command(BaseCommand):
             return
 
         input_files = [bf.work_path for bf in build_files]
-        # xgettext opens the listed paths as raw bytes, which Windows reads
-        # in the ANSI code page regardless of Python's UTF-8 mode.
-        if os.name == "nt":
-            files_list = "\n".join(input_files).encode(locale.getencoding())
-        else:
-            files_list = b"\n".join(os.fsencode(path) for path in input_files)
-        with NamedTemporaryFile(mode="w+b") as input_files_list:
-            input_files_list.write(files_list)
+        with NamedTemporaryFile(mode="w+") as input_files_list:
+            input_files_list.write("\n".join(input_files))
             input_files_list.flush()
             args.extend(["--files-from", input_files_list.name])
             args.extend(self.xgettext_options)
@@ -724,7 +716,7 @@ class Command(BaseCommand):
         pofile = os.path.join(basedir, "%s.po" % self.domain)
 
         if os.path.exists(pofile):
-            args = ["msgmerge", *self.msgmerge_options, pofile, potfile]
+            args = ["msgmerge"] + self.msgmerge_options + [pofile, potfile]
             _, errors, status = popen_wrapper(args)
             if errors:
                 if status != STATUS_OK:
@@ -747,7 +739,7 @@ class Command(BaseCommand):
             fp.write(msgs)
 
         if self.no_obsolete:
-            args = ["msgattrib", *self.msgattrib_options, "-o", pofile, pofile]
+            args = ["msgattrib"] + self.msgattrib_options + ["-o", pofile, pofile]
             msgs, errors, status = popen_wrapper(args)
             if errors:
                 if status != STATUS_OK:

@@ -18,6 +18,7 @@ class CurrentTranslation(models.ForeignObject):
 
 
 class ArticleTranslation(models.Model):
+
     article = models.ForeignKey("indexes.Article", models.CASCADE)
     article_no_constraint = models.ForeignKey(
         "indexes.Article", models.CASCADE, db_constraint=False, related_name="+"
@@ -37,7 +38,9 @@ class Article(models.Model):
     )
 
     class Meta:
-        indexes = [models.Index(fields=["headline", "pub_date"])]
+        index_together = [
+            ["headline", "pub_date"],
+        ]
 
 
 class IndexedArticle(models.Model):

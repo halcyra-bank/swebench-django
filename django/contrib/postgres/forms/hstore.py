@@ -20,7 +20,7 @@ class HStoreField(forms.CharField):
 
     def prepare_value(self, value):
         if isinstance(value, dict):
-            return json.dumps(value, ensure_ascii=False)
+            return json.dumps(value)
         return value
 
     def to_python(self, value):
@@ -29,7 +29,7 @@ class HStoreField(forms.CharField):
         if not isinstance(value, dict):
             try:
                 value = json.loads(value)
-            except (json.JSONDecodeError, RecursionError):
+            except json.JSONDecodeError:
                 raise ValidationError(
                     self.error_messages["invalid_json"],
                     code="invalid_json",

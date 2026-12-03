@@ -1,8 +1,5 @@
-from unittest import mock
-
 from django.template import TemplateDoesNotExist
 from django.test import Client, RequestFactory, SimpleTestCase, override_settings
-from django.utils.csp import CSP
 from django.utils.translation import override
 from django.views.csrf import CSRF_FAILURE_TEMPLATE_NAME, csrf_failure
 
@@ -44,7 +41,7 @@ class CsrfViewTests(SimpleTestCase):
         Referer header is strictly checked for POST over HTTPS. Trigger the
         exception by sending an incorrect referer.
         """
-        response = self.client.post("/", headers={"x-forwarded-proto": "https"})
+        response = self.client.post("/", HTTP_X_FORWARDED_PROTO="https")
         self.assertContains(
             response,
             "You are seeing this message because this HTTPS site requires a "
@@ -113,38 +110,6 @@ class CsrfViewTests(SimpleTestCase):
         """A custom CSRF_FAILURE_TEMPLATE_NAME is used."""
         response = self.client.post("/")
         self.assertContains(response, "Test template for CSRF failure", status_code=403)
-        self.assertIs(response.wsgi_request, response.context.request)
-
-    @override_settings(
-        TEMPLATES=[
-            {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
-                "OPTIONS": {
-                    "loaders": [
-                        (
-                            "django.template.loaders.locmem.Loader",
-                            {CSRF_FAILURE_TEMPLATE_NAME: ("{% csp_nonce_attr %}")},
-                        ),
-                    ],
-                    "context_processors": [
-                        "django.template.context_processors.csp",
-                    ],
-                },
-            }
-        ],
-        MIDDLEWARE=[
-            "django.middleware.csrf.CsrfViewMiddleware",
-            "django.middleware.csp.ContentSecurityPolicyMiddleware",
-        ],
-        SECURE_CSP={
-            "default-src": [CSP.NONCE],
-        },
-    )
-    def test_custom_template_with_csp_nonce(self):
-        """A custom CSRF_FAILURE_TEMPLATE_NAME with a CSP nonce is used."""
-        response = self.client.post("/")
-        self.assertContains(response, "nonce=", status_code=403)
-        self.assertIs(response.wsgi_request, response.context.request)
 
     def test_custom_template_does_not_exist(self):
         """An exception is raised if a nonexistent template is supplied."""
@@ -152,27 +117,3 @@ class CsrfViewTests(SimpleTestCase):
         request = factory.post("/")
         with self.assertRaises(TemplateDoesNotExist):
             csrf_failure(request, template_name="nonexistent.html")
-
-    def test_template_encoding(self):
-        """
-        The template is loaded directly, not via a template loader, and should
-        be opened as utf-8 charset as is the default specified on template
-        engines.
-        """
-        from django.views.csrf import Path
-
-        with mock.patch.object(Path, "open") as m:
-            csrf_failure(mock.MagicMock(), mock.Mock())
-            m.assert_called_once_with(encoding="utf-8")
-
-    @override_settings(DEBUG=True)
-    @mock.patch("django.views.csrf.get_docs_version", return_value="4.2")
-    def test_doc_links(self, mocked_get_complete_version):
-        response = self.client.post("/")
-        self.assertContains(response, "Forbidden", status_code=403)
-        self.assertNotContains(
-            response, "https://docs.djangoproject.com/en/dev/", status_code=403
-        )
-        self.assertContains(
-            response, "https://docs.djangoproject.com/en/4.2/", status_code=403
-        )

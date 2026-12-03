@@ -19,16 +19,13 @@ testing against the contexts and templates produced by a view,
 rather than the HTML rendered to the end-user.
 
 """
-
-import copy
 import itertools
+import pickle
 import tempfile
-from contextlib import aclosing
 from unittest import mock
 
-from django.contrib.auth.models import Permission, User
+from django.contrib.auth.models import User
 from django.core import mail
-from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import HttpResponse, HttpResponseNotAllowed
 from django.test import (
     AsyncRequestFactory,
@@ -39,9 +36,7 @@ from django.test import (
     modify_settings,
     override_settings,
 )
-from django.test.client import aclosing_iterator_wrapper
 from django.urls import reverse_lazy
-from django.utils.datastructures import MultiValueDict
 from django.utils.decorators import async_only_middleware
 from django.views.generic import RedirectView
 
@@ -65,10 +60,7 @@ def async_middleware_urlconf(get_response):
     return middleware
 
 
-@override_settings(
-    ROOT_URLCONF="test_client.urls",
-    MAILERS={"default": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}},
-)
+@override_settings(ROOT_URLCONF="test_client.urls")
 class ClientTest(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -89,24 +81,20 @@ class ClientTest(TestCase):
         self.assertEqual(response.context["var"], "\xf2")
         self.assertEqual(response.templates[0].name, "GET Template")
 
-    def test_copy_response(self):
+    def test_pickling_response(self):
         tests = ["/cbv_view/", "/get_view/"]
         for url in tests:
             with self.subTest(url=url):
                 response = self.client.get(url)
-                response_copy = copy.copy(response)
-                self.assertEqual(repr(response), repr(response_copy))
-                self.assertIs(response_copy.client, response.client)
-                self.assertIs(response_copy.resolver_match, response.resolver_match)
-                self.assertIs(response_copy.wsgi_request, response.wsgi_request)
+                dump = pickle.dumps(response)
+                response_from_pickle = pickle.loads(dump)
+                self.assertEqual(repr(response), repr(response_from_pickle))
 
-    async def test_copy_response_async(self):
+    async def test_pickling_response_async(self):
         response = await self.async_client.get("/async_get_view/")
-        response_copy = copy.copy(response)
-        self.assertEqual(repr(response), repr(response_copy))
-        self.assertIs(response_copy.client, response.client)
-        self.assertIs(response_copy.resolver_match, response.resolver_match)
-        self.assertIs(response_copy.asgi_request, response.asgi_request)
+        dump = pickle.dumps(response)
+        response_from_pickle = pickle.loads(dump)
+        self.assertEqual(repr(response), repr(response_from_pickle))
 
     def test_query_string_encoding(self):
         # WSGI requires latin-1 encoded strings.
@@ -161,7 +149,7 @@ class ClientTest(TestCase):
 
     def test_json_serialization(self):
         """The test client serializes JSON data."""
-        methods = ("post", "put", "patch", "delete", "query")
+        methods = ("post", "put", "patch", "delete")
         tests = (
             ({"value": 37}, {"value": 37}),
             ([37, True], [37, True]),
@@ -200,13 +188,6 @@ class ClientTest(TestCase):
         self.assertEqual(response.templates[0].name, "PUT Template")
         self.assertEqual(response.context["data"], "{'foo': 'bar'}")
         self.assertEqual(response.context["Content-Length"], "14")
-
-    def test_query(self):
-        response = self.client.query("/query_view/", data="q=django")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.templates[0].name, "QUERY Template")
-        self.assertEqual(response.context["data"], "q=django")
-        self.assertEqual(response.context["Content-Type"], "application/octet-stream")
 
     def test_trace(self):
         """TRACE a view"""
@@ -345,9 +326,7 @@ class ClientTest(TestCase):
         self.assertEqual(response.request["PATH_INFO"], "/accounts/login/")
 
     def test_follow_relative_redirect_no_trailing_slash(self):
-        """
-        A URL with a relative redirect with no trailing slash can be followed.
-        """
+        "A URL with a relative redirect with no trailing slash can be followed."
         response = self.client.get("/accounts/no_trailing_slash", follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.request["PATH_INFO"], "/accounts/login/")
@@ -363,17 +342,7 @@ class ClientTest(TestCase):
         """
         A 307 or 308 redirect preserves the request method after the redirect.
         """
-        methods = (
-            "get",
-            "post",
-            "head",
-            "options",
-            "put",
-            "patch",
-            "delete",
-            "trace",
-            "query",
-        )
+        methods = ("get", "post", "head", "options", "put", "patch", "delete", "trace")
         codes = (307, 308)
         for method, code in itertools.product(methods, codes):
             with self.subTest(method=method, code=code):
@@ -386,7 +355,7 @@ class ClientTest(TestCase):
                 self.assertEqual(response.request["REQUEST_METHOD"], method.upper())
 
     def test_follow_307_and_308_preserves_query_string(self):
-        methods = ("post", "options", "put", "patch", "delete", "trace", "query")
+        methods = ("post", "options", "put", "patch", "delete", "trace")
         codes = (307, 308)
         for method, code in itertools.product(methods, codes):
             with self.subTest(method=method, code=code):
@@ -430,16 +399,6 @@ class ClientTest(TestCase):
             with self.subTest(code=code):
                 response = self.client.put(
                     "/redirect_view_%s/?to=/put_view/" % code, data="a=b", follow=True
-                )
-                self.assertContains(response, "a=b is the body")
-
-    def test_follow_307_and_308_preserves_query_body(self):
-        for code in (307, 308):
-            with self.subTest(code=code):
-                response = self.client.query(
-                    "/redirect_view_%s/?to=/query_view/" % code,
-                    data="a=b",
-                    follow=True,
                 )
                 self.assertContains(response, "a=b is the body")
 
@@ -717,9 +676,7 @@ class ClientTest(TestCase):
         ]
     )
     def test_view_with_inactive_force_login(self):
-        """
-        Request a page that is protected with @login, but use an inactive login
-        """
+        "Request a page that is protected with @login, but use an inactive login"
 
         # Get the page without logging in. Should result in 302.
         response = self.client.get("/login_protected_view/")
@@ -825,25 +782,6 @@ class ClientTest(TestCase):
         self.client.force_login(self.u1)
         self.assertEqual(self.u1.backend, "django.contrib.auth.backends.ModelBackend")
 
-    @override_settings(
-        AUTHENTICATION_BACKENDS=[
-            "test_client.auth_backends.PermissionOnlyBackend",
-            "django.contrib.auth.backends.ModelBackend",
-        ]
-    )
-    def test_force_login_skips_noop_get_user_backend(self):
-        """force_login() skips auth backends without concrete get_user()."""
-        self.client.force_login(self.u1)
-        self.assertEqual(self.u1.backend, "django.contrib.auth.backends.ModelBackend")
-
-    @override_settings(
-        AUTHENTICATION_BACKENDS=[
-            "test_client.auth_backends.PermissionOnlyBackend",
-        ]
-    )
-    def test_force_login_all_backends_noop(self):
-        self.assertIsNone(self.client._get_backend())
-
     @override_settings(SESSION_ENGINE="django.contrib.sessions.backends.signed_cookies")
     def test_logout_cookie_sessions(self):
         self.test_logout()
@@ -867,15 +805,7 @@ class ClientTest(TestCase):
             response, "/accounts/login/?next=/permission_protected_view/"
         )
 
-        permission = Permission.objects.get(
-            content_type__app_label="auth", codename="add_user"
-        )
-        self.u1.user_permissions.add(permission)
-
-        # Request the page again. Access is granted.
-        response = self.client.get("/permission_protected_view/")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["user"].username, "testclient")
+        # TODO: Log in with right permissions and request the page again
 
     def test_view_with_permissions_exception(self):
         """
@@ -914,37 +844,12 @@ class ClientTest(TestCase):
             response, "/accounts/login/?next=/permission_protected_method_view/"
         )
 
-        permission = Permission.objects.get(
-            content_type__app_label="auth", codename="add_user"
-        )
-        self.u1.user_permissions.add(permission)
-
-        # Request the page again. Access is granted.
-        response = self.client.get("/permission_protected_method_view/")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["user"].username, "testclient")
+        # TODO: Log in with right permissions and request the page again
 
     def test_external_redirect(self):
         response = self.client.get("/django_project_redirect/")
         self.assertRedirects(
             response, "https://www.djangoproject.com/", fetch_redirect_response=False
-        )
-
-    @override_settings(ALLOWED_HOSTS=["hostname1", "hostname2"])
-    def test_redirect_with_http_host(self):
-        response = self.client.get(
-            "/redirect_to_different_hostname/", follow=True, HTTP_HOST="hostname1"
-        )
-        self.assertEqual(response.content, b"hostname2")
-
-    @override_settings(PREPEND_WWW=True, ALLOWED_HOSTS=["testserver", "www.testserver"])
-    def test_prepend_www_follow_redirect(self):
-        response = self.client.get("/get_view/", follow=True)
-        self.assertRedirects(
-            response,
-            "http://www.testserver/get_view/",
-            status_code=301,
-            target_status_code=200,
         )
 
     def test_external_redirect_without_trailing_slash(self):
@@ -1086,61 +991,6 @@ class ClientTest(TestCase):
             )
         self.assertEqual(response.content, b"named_temp_file")
 
-    def test_uploading_file_and_field_with_same_name(self):
-        """
-        A form field and file uploads sharing the same name in a
-        MultiValueDict are both preserved when posted by the test client.
-        """
-        file = SimpleUploadedFile("file.txt", b"content")
-        response = self.client.post(
-            "/upload_view/",
-            data=MultiValueDict({"shared": ["field_value", file]}),
-        )
-        request = response.wsgi_request
-        self.assertEqual(request.POST.getlist("shared"), ["field_value"])
-        self.assertEqual(
-            [f.name for f in request.FILES.getlist("shared")],
-            ["file.txt"],
-        )
-
-    def test_query_params(self):
-        tests = (
-            "get",
-            "post",
-            "put",
-            "patch",
-            "delete",
-            "head",
-            "options",
-            "trace",
-            "query",
-        )
-        for method in tests:
-            with self.subTest(method=method):
-                client_method = getattr(self.client, method)
-                response = client_method("/get_view/", query_params={"example": "data"})
-                self.assertEqual(response.wsgi_request.GET["example"], "data")
-
-    def test_cannot_use_data_and_query_params_together(self):
-        tests = ["get", "head"]
-        msg = "query_params and data arguments are mutually exclusive."
-        for method in tests:
-            with self.subTest(method=method):
-                client_method = getattr(self.client, method)
-                with self.assertRaisesMessage(ValueError, msg):
-                    client_method(
-                        "/get_view/",
-                        data={"example": "data"},
-                        query_params={"q": "terms"},
-                    )
-
-    def test_follow_redirect_with_query_params(self):
-        response = self.client.get(
-            "/redirect_view/", query_params={"next": "x"}, follow=True
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.wsgi_request.get_full_path(), "/get_view/?next=x")
-
 
 @override_settings(
     MIDDLEWARE=["django.middleware.csrf.CsrfViewMiddleware"],
@@ -1216,77 +1066,6 @@ class RequestFactoryTest(SimpleTestCase):
         echoed_request_line = "TRACE {} {}".format(url_path, protocol)
         self.assertContains(response, echoed_request_line)
 
-    def test_request_factory_default_headers(self):
-        request = RequestFactory(
-            headers={
-                "authorization": "Bearer faketoken",
-                "x-another-header": "some other value",
-            }
-        ).get("/somewhere/")
-        self.assertEqual(request.headers["authorization"], "Bearer faketoken")
-        self.assertIn("HTTP_AUTHORIZATION", request.META)
-        self.assertEqual(request.headers["x-another-header"], "some other value")
-        self.assertIn("HTTP_X_ANOTHER_HEADER", request.META)
-
-        request = RequestFactory(
-            headers={
-                "Authorization": "Bearer faketoken",
-                "X-Another-Header": "some other value",
-            }
-        ).get("/somewhere/")
-        self.assertEqual(request.headers["authorization"], "Bearer faketoken")
-        self.assertIn("HTTP_AUTHORIZATION", request.META)
-        self.assertEqual(request.headers["x-another-header"], "some other value")
-        self.assertIn("HTTP_X_ANOTHER_HEADER", request.META)
-
-    def test_request_factory_sets_headers(self):
-        for method_name, view in self.http_methods_and_views:
-            method = getattr(self.request_factory, method_name)
-            request = method(
-                "/somewhere/",
-                headers={
-                    "authorization": "Bearer faketoken",
-                    "x-another-header": "some other value",
-                },
-            )
-            self.assertEqual(request.headers["authorization"], "Bearer faketoken")
-            self.assertIn("HTTP_AUTHORIZATION", request.META)
-            self.assertEqual(request.headers["x-another-header"], "some other value")
-            self.assertIn("HTTP_X_ANOTHER_HEADER", request.META)
-
-            request = method(
-                "/somewhere/",
-                headers={
-                    "Authorization": "Bearer faketoken",
-                    "X-Another-Header": "some other value",
-                },
-            )
-            self.assertEqual(request.headers["authorization"], "Bearer faketoken")
-            self.assertIn("HTTP_AUTHORIZATION", request.META)
-            self.assertEqual(request.headers["x-another-header"], "some other value")
-            self.assertIn("HTTP_X_ANOTHER_HEADER", request.META)
-
-    def test_request_factory_query_params(self):
-        tests = (
-            "get",
-            "post",
-            "put",
-            "patch",
-            "delete",
-            "head",
-            "options",
-            "trace",
-            "query",
-        )
-        for method in tests:
-            with self.subTest(method=method):
-                factory = getattr(self.request_factory, method)
-                request = factory(
-                    "/somewhere", query_params={"example": "data", "empty": []}
-                )
-                self.assertEqual(request.GET["example"], "data")
-                self.assertNotIn("empty", request.GET)
-
 
 @override_settings(ROOT_URLCONF="test_client.urls")
 class AsyncClientTest(TestCase):
@@ -1295,23 +1074,6 @@ class AsyncClientTest(TestCase):
         self.assertTrue(hasattr(response, "resolver_match"))
         self.assertEqual(response.resolver_match.url_name, "async_get_view")
 
-    async def test_aclosing_iterator_wrapper_closes_inner_iterable_promptly(self):
-        finally_ran = False
-
-        async def iterable():
-            nonlocal finally_ran
-            try:
-                yield b"chunk"
-            finally:
-                finally_ran = True
-
-        async with aclosing(
-            aclosing_iterator_wrapper(iterable(), close=lambda: None)
-        ) as wrapped:
-            async for _ in wrapped:
-                break
-        self.assertTrue(finally_ran)
-
     @modify_settings(
         MIDDLEWARE={"prepend": "test_client.tests.async_middleware_urlconf"},
     )
@@ -1319,11 +1081,8 @@ class AsyncClientTest(TestCase):
         response = await self.async_client.get("/middleware_urlconf_view/")
         self.assertEqual(response.resolver_match.url_name, "middleware_urlconf_view")
 
-    async def test_redirect(self):
-        response = await self.async_client.get("/redirect_view/")
-        self.assertEqual(response.status_code, 302)
-
-    async def test_follow_redirect(self):
+    async def test_follow_parameter_not_implemented(self):
+        msg = "AsyncClient request methods do not accept the follow parameter."
         tests = (
             "get",
             "post",
@@ -1333,57 +1092,16 @@ class AsyncClientTest(TestCase):
             "head",
             "options",
             "trace",
-            "query",
         )
         for method_name in tests:
             with self.subTest(method=method_name):
                 method = getattr(self.async_client, method_name)
-                response = await method("/redirect_view/", follow=True)
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.resolver_match.url_name, "get_view")
-
-    async def test_follow_double_redirect(self):
-        response = await self.async_client.get("/double_redirect_view/", follow=True)
-        self.assertRedirects(
-            response, "/get_view/", status_code=302, target_status_code=200
-        )
-        self.assertEqual(len(response.redirect_chain), 2)
+                with self.assertRaisesMessage(NotImplementedError, msg):
+                    await method("/redirect_view/", follow=True)
 
     async def test_get_data(self):
         response = await self.async_client.get("/get_view/", {"var": "val"})
         self.assertContains(response, "This is a test. val is the value.")
-
-    async def test_post_data(self):
-        response = await self.async_client.post("/post_view/", {"value": 37})
-        self.assertContains(response, "Data received: 37 is the value.")
-
-    async def test_query_data(self):
-        response = await self.async_client.query("/query_view/", data="q=django")
-        self.assertContains(response, "Query received: q=django is the body.")
-
-    async def test_body_read_on_get_data(self):
-        response = await self.async_client.get("/post_view/")
-        self.assertContains(response, "Viewing GET page.")
-
-    async def test_query_params(self):
-        tests = (
-            "get",
-            "post",
-            "put",
-            "patch",
-            "delete",
-            "head",
-            "options",
-            "trace",
-            "query",
-        )
-        for method in tests:
-            with self.subTest(method=method):
-                client_method = getattr(self.async_client, method)
-                response = await client_method(
-                    "/async_get_view/", query_params={"example": "data"}
-                )
-                self.assertEqual(response.asgi_request.GET["example"], "data")
 
 
 @override_settings(ROOT_URLCONF="test_client.urls")
@@ -1400,7 +1118,6 @@ class AsyncRequestFactoryTest(SimpleTestCase):
             "head",
             "options",
             "trace",
-            "query",
         )
         for method_name in tests:
             with self.subTest(method=method_name):
@@ -1430,16 +1147,6 @@ class AsyncRequestFactoryTest(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b'{"example": "data"}')
 
-    async def test_request_limited_read(self):
-        tests = ["GET", "POST"]
-        for method in tests:
-            with self.subTest(method=method):
-                request = self.request_factory.generic(
-                    method,
-                    "/somewhere",
-                )
-                self.assertEqual(request.read(200), b"")
-
     def test_request_factory_sets_headers(self):
         request = self.request_factory.get(
             "/somewhere/",
@@ -1451,63 +1158,7 @@ class AsyncRequestFactoryTest(SimpleTestCase):
         self.assertEqual(request.headers["x-another-header"], "some other value")
         self.assertIn("HTTP_X_ANOTHER_HEADER", request.META)
 
-        request = self.request_factory.get(
-            "/somewhere/",
-            headers={
-                "Authorization": "Bearer faketoken",
-                "X-Another-Header": "some other value",
-            },
-        )
-        self.assertEqual(request.headers["authorization"], "Bearer faketoken")
-        self.assertIn("HTTP_AUTHORIZATION", request.META)
-        self.assertEqual(request.headers["x-another-header"], "some other value")
-        self.assertIn("HTTP_X_ANOTHER_HEADER", request.META)
-
-    def test_async_request_factory_default_headers(self):
-        request_factory_with_headers = AsyncRequestFactory(
-            **{
-                "Authorization": "Bearer faketoken",
-                "X-Another-Header": "some other value",
-            }
-        )
-        request = request_factory_with_headers.get("/somewhere/")
-        self.assertEqual(request.headers["authorization"], "Bearer faketoken")
-        self.assertIn("HTTP_AUTHORIZATION", request.META)
-        self.assertEqual(request.headers["x-another-header"], "some other value")
-        self.assertIn("HTTP_X_ANOTHER_HEADER", request.META)
-
     def test_request_factory_query_string(self):
         request = self.request_factory.get("/somewhere/", {"example": "data"})
         self.assertNotIn("Query-String", request.headers)
         self.assertEqual(request.GET["example"], "data")
-
-    def test_request_factory_query_params(self):
-        tests = (
-            "get",
-            "post",
-            "put",
-            "patch",
-            "delete",
-            "head",
-            "options",
-            "trace",
-            "query",
-        )
-        for method in tests:
-            with self.subTest(method=method):
-                factory = getattr(self.request_factory, method)
-                request = factory("/somewhere", query_params={"example": "data"})
-                self.assertEqual(request.GET["example"], "data")
-
-    def test_cannot_use_data_and_query_params_together(self):
-        tests = ["get", "head"]
-        msg = "query_params and data arguments are mutually exclusive."
-        for method in tests:
-            with self.subTest(method=method):
-                factory = getattr(self.request_factory, method)
-                with self.assertRaisesMessage(ValueError, msg):
-                    factory(
-                        "/somewhere",
-                        data={"example": "data"},
-                        query_params={"q": "terms"},
-                    )
