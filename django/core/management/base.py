@@ -1,8 +1,7 @@
 """
 Base classes for writing management commands (named commands which can
-be executed through ``django`` or ``manage.py``).
+be executed through ``django-admin`` or ``manage.py``).
 """
-
 import argparse
 import os
 import sys
@@ -15,7 +14,6 @@ from django.core import checks
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.color import color_style, no_style
 from django.db import DEFAULT_DB_ALIAS, connections
-from django.utils.version import PY314, PY315
 
 ALL_CHECKS = "__all__"
 
@@ -58,11 +56,6 @@ class CommandParser(ArgumentParser):
     ):
         self.missing_args_message = missing_args_message
         self.called_from_command_line = called_from_command_line
-        if PY314:
-            if not PY315:
-                kwargs.setdefault("suggest_on_error", True)
-            if os.environ.get("DJANGO_COLORS") == "nocolor" or "--no-color" in sys.argv:
-                kwargs.setdefault("color", False)
         super().__init__(**kwargs)
 
     def parse_args(self, args=None, namespace=None):
@@ -148,7 +141,7 @@ class DjangoHelpFormatter(HelpFormatter):
         super().add_arguments(self._reordered_actions(actions))
 
 
-class OutputWrapper:
+class OutputWrapper(TextIOBase):
     """
     Wrapper around stdout/stderr
     """
@@ -187,9 +180,6 @@ class OutputWrapper:
         self._out.write(style_func(msg))
 
 
-TextIOBase.register(OutputWrapper)
-
-
 class BaseCommand:
     """
     The base class from which all management commands ultimately
@@ -204,7 +194,7 @@ class BaseCommand:
     the command-parsing and -execution behavior, the normal flow works
     as follows:
 
-    1. ``django`` or ``manage.py`` loads the command class
+    1. ``django-admin`` or ``manage.py`` loads the command class
        and calls its ``run_from_argv()`` method.
 
     2. The ``run_from_argv()`` method calls ``create_parser()`` to get
@@ -220,7 +210,7 @@ class BaseCommand:
        SQL statements, will be wrapped in ``BEGIN`` and ``COMMIT``.
 
     4. If ``handle()`` or ``execute()`` raised any exception (e.g.
-       ``CommandError``), ``run_from_argv()`` will instead print an error
+       ``CommandError``), ``run_from_argv()`` will  instead print an error
        message to ``stderr``.
 
     Thus, the ``handle()`` method is typically the starting point for
@@ -244,10 +234,6 @@ class BaseCommand:
     ``requires_migrations_checks``
         A boolean; if ``True``, the command prints a warning if the set of
         migrations on disk don't match the migrations in the database.
-
-    ``requires_settings``
-        A boolean; if ``False``, an ``ImportError`` from a missing settings
-        module is suppressed.
 
     ``requires_system_checks``
         A list or tuple of tags, e.g. [Tags.staticfiles, Tags.models]. System
@@ -273,7 +259,6 @@ class BaseCommand:
     _called_from_command_line = False
     output_transaction = False  # Whether to wrap the output in a "BEGIN; COMMIT;"
     requires_migrations_checks = False
-    requires_settings = True
     requires_system_checks = "__all__"
     # Arguments, common to all commands, which aren't defined by the argument
     # parser.
@@ -359,7 +344,7 @@ class BaseCommand:
             parser,
             "--traceback",
             action="store_true",
-            help="Display a full stack trace on CommandError exceptions.",
+            help="Raise on CommandError exceptions.",
         )
         self.add_base_argument(
             parser,
@@ -464,8 +449,10 @@ class BaseCommand:
             self.stderr = OutputWrapper(options["stderr"])
 
         if self.requires_system_checks and not options["skip_checks"]:
-            check_kwargs = self.get_check_kwargs(options)
-            self.check(**check_kwargs)
+            if self.requires_system_checks == ALL_CHECKS:
+                self.check()
+            else:
+                self.check(tags=self.requires_system_checks)
         if self.requires_migrations_checks:
             self.check_migrations()
         output = self.handle(*args, **options)
@@ -479,11 +466,6 @@ class BaseCommand:
                 )
             self.stdout.write(output)
         return output
-
-    def get_check_kwargs(self, options):
-        if self.requires_system_checks == ALL_CHECKS:
-            return {}
-        return {"tags": self.requires_system_checks}
 
     def check(
         self,
@@ -546,11 +528,9 @@ class BaseCommand:
                 if issues:
                     visible_issue_count += len(issues)
                     formatted = (
-                        (
-                            self.style.ERROR(str(e))
-                            if e.is_serious()
-                            else self.style.WARNING(str(e))
-                        )
+                        self.style.ERROR(str(e))
+                        if e.is_serious()
+                        else self.style.WARNING(str(e))
                         for e in issues
                     )
                     formatted = "\n".join(sorted(formatted))
@@ -563,15 +543,11 @@ class BaseCommand:
             if visible_issue_count:
                 footer += "\n"
             footer += "System check identified %s (%s silenced)." % (
-                (
-                    "no issues"
-                    if visible_issue_count == 0
-                    else (
-                        "1 issue"
-                        if visible_issue_count == 1
-                        else "%s issues" % visible_issue_count
-                    )
-                ),
+                "no issues"
+                if visible_issue_count == 0
+                else "1 issue"
+                if visible_issue_count == 1
+                else "%s issues" % visible_issue_count,
                 len(all_issues) - visible_issue_count,
             )
 
@@ -689,13 +665,7 @@ class LabelCommand(BaseCommand):
     """
 
     label = "label"
-    missing_args_message = "Enter at least one %s."
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-
-        if self.missing_args_message == LabelCommand.missing_args_message:
-            self.missing_args_message = self.missing_args_message % self.label
+    missing_args_message = "Enter at least one %s." % label
 
     def add_arguments(self, parser):
         parser.add_argument("args", metavar=self.label, nargs="+")

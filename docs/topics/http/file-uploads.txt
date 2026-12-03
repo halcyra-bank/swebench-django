@@ -1,5 +1,5 @@
 ============
-File uploads
+File Uploads
 ============
 
 .. currentmodule:: django.core.files.uploadedfile
@@ -67,9 +67,8 @@ described in :ref:`binding-uploaded-files`. This would look something like:
             form = UploadFileForm()
         return render(request, "upload.html", {"form": form})
 
-Notice that we have to pass :attr:`request.FILES
-<django.http.HttpRequest.FILES>` into the form's constructor; this is how file
-data gets bound into a form.
+Notice that we have to pass :attr:`request.FILES <django.http.HttpRequest.FILES>`
+into the form's constructor; this is how file data gets bound into a form.
 
 Here's a common way you might handle an uploaded file::
 
@@ -145,27 +144,11 @@ a :class:`~django.core.files.File` like object to the
             instance = ModelWithFileField(file_field=content_file)
             instance.save()
 
-.. _uploading_multiple_files:
-
 Uploading multiple files
 ------------------------
 
-..
-    Tests in tests.forms_tests.field_tests.test_filefield.MultipleFileFieldTest
-    should be updated after any changes in the following snippets.
-
-If you want to upload multiple files using one form field, create a subclass
-of the field's widget and set its ``allow_multiple_selected`` class attribute
-to ``True``.
-
-In order for such files to be all validated by your form (and have the value of
-the field include them all), you will also have to subclass ``FileField``. See
-below for an example.
-
-.. admonition:: Multiple file field
-
-    Django is likely to have a proper multiple file field support at some point
-    in the future.
+If you want to upload multiple files using one form field, set the ``multiple``
+HTML attribute of field's widget:
 
 .. code-block:: python
     :caption: ``forms.py``
@@ -173,28 +156,12 @@ below for an example.
     from django import forms
 
 
-    class MultipleFileInput(forms.ClearableFileInput):
-        allow_multiple_selected = True
-
-
-    class MultipleFileField(forms.FileField):
-        def __init__(self, *args, **kwargs):
-            kwargs.setdefault("widget", MultipleFileInput())
-            super().__init__(*args, **kwargs)
-
-        def clean(self, data, initial=None):
-            single_file_clean = super().clean
-            if isinstance(data, (list, tuple)):
-                result = [single_file_clean(d, initial) for d in data]
-            else:
-                result = [single_file_clean(data, initial)]
-            return result
-
-
     class FileFieldForm(forms.Form):
-        file_field = MultipleFileField()
+        file_field = forms.FileField(
+            widget=forms.ClearableFileInput(attrs={"multiple": True})
+        )
 
-Then override the ``form_valid()`` method of your
+Then override the ``post`` method of your
 :class:`~django.views.generic.edit.FormView` subclass to handle multiple file
 uploads:
 
@@ -210,20 +177,16 @@ uploads:
         template_name = "upload.html"  # Replace with your template.
         success_url = "..."  # Replace with your URL or reverse().
 
-        def form_valid(self, form):
-            files = form.cleaned_data["file_field"]
-            for f in files:
-                ...  # Do something with each file.
-            return super().form_valid(form)
-
-.. warning::
-
-   This will allow you to handle multiple files at the form level only. Be
-   aware that you cannot use it to put multiple files on a single model
-   instance (in a single field), for example, even if the custom widget is used
-   with a form field related to a model ``FileField``.
-
-.. _file-upload-handlers:
+        def post(self, request, *args, **kwargs):
+            form_class = self.get_form_class()
+            form = self.get_form(form_class)
+            files = request.FILES.getlist("file_field")
+            if form.is_valid():
+                for f in files:
+                    ...  # Do something with each file.
+                return self.form_valid(form)
+            else:
+                return self.form_invalid(form)
 
 Upload Handlers
 ===============
@@ -262,8 +225,8 @@ involves only a read from memory and a write to disk and thus is very fast.
 However, if an uploaded file is too large, Django will write the uploaded file
 to a temporary file stored in your system's temporary directory. On a Unix-like
 platform this means you can expect Django to generate a file called something
-like ``/tmp/tmpzfp6I6.upload``. If an upload is large enough, you can watch
-this file grow in size as Django streams the data onto disk.
+like ``/tmp/tmpzfp6I6.upload``. If an upload is large enough, you can watch this
+file grow in size as Django streams the data onto disk.
 
 These specifics -- 2.5 megabytes; ``/tmp``; etc. -- are "reasonable defaults"
 which can be customized as described in the next section.
@@ -286,15 +249,14 @@ handlers given by :setting:`FILE_UPLOAD_HANDLERS`, but you can modify the list
 as you would any other list.
 
 For instance, suppose you've written a ``ProgressBarUploadHandler`` that
-provides feedback on upload progress to some sort of AJAX widget. You'd add
-this handler to your upload handlers like this::
+provides feedback on upload progress to some sort of AJAX widget. You'd add this
+handler to your upload handlers like this::
 
     request.upload_handlers.insert(0, ProgressBarUploadHandler(request))
 
-Using ``list.insert()``, as shown above, ensures that the progress bar handler
-is placed at the beginning of the list. Since upload handlers are executed in
-order, this placement guarantees that the progress bar handler runs before the
-default handlers, allowing it to track progress across the entire upload.
+You'd probably want to use ``list.insert()`` in this case (instead of
+``append()``) because a progress bar handler would need to run *before* any
+other handlers. Remember, the upload handlers are processed in order.
 
 If you want to replace the upload handlers completely, you can assign a new
 list::
@@ -317,9 +279,9 @@ list::
     :class:`~django.middleware.csrf.CsrfViewMiddleware` which is enabled by
     default. This means you will need to use
     :func:`~django.views.decorators.csrf.csrf_exempt` on your view to allow you
-    to change the upload handlers. You will then need to use
+    to change the upload handlers.  You will then need to use
     :func:`~django.views.decorators.csrf.csrf_protect` on the function that
-    actually processes the request. Note that this means that the handlers may
+    actually processes the request.  Note that this means that the handlers may
     start receiving the file upload before the CSRF checks have been done.
     Example code::
 
@@ -334,8 +296,7 @@ list::
 
         @csrf_protect
         def _upload_file_view(request):
-            # Process request
-            ...
+            ...  # Process request
 
     If you are using a class-based view, you will need to use
     :func:`~django.views.decorators.csrf.csrf_exempt` on its
@@ -356,5 +317,4 @@ list::
 
             @method_decorator(csrf_protect)
             def post(self, request, *args, **kwargs):
-                # Process request
-                ...
+                ...  # Process request

@@ -11,6 +11,7 @@ graft django
 graft docs
 graft extras
 graft js_tests
+graft scripts
 graft tests
+global-exclude __pycache__
 global-exclude *.py[co]
-prune scripts

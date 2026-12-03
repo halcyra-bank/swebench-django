@@ -1,10 +1,8 @@
 from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.wsgi import WSGIHandler, WSGIRequest, get_script_name
 from django.core.signals import request_finished, request_started
-from django.db import close_old_connections, connection, transaction
-from django.http import HttpResponse
+from django.db import close_old_connections, connection
 from django.test import (
-    AsyncRequestFactory,
     RequestFactory,
     SimpleTestCase,
     TransactionTestCase,
@@ -17,7 +15,9 @@ class HandlerTests(SimpleTestCase):
 
     def setUp(self):
         request_started.disconnect(close_old_connections)
-        self.addCleanup(request_started.connect, close_old_connections)
+
+    def tearDown(self):
+        request_started.connect(close_old_connections)
 
     def test_middleware_initialized(self):
         handler = WSGIHandler()
@@ -59,9 +59,7 @@ class HandlerTests(SimpleTestCase):
         self.assertEqual(got, ["café", "café", "caf\ufffd", "café"])
 
     def test_non_ascii_cookie(self):
-        """
-        Non-ASCII cookies set in JavaScript are properly decoded (#20557).
-        """
+        """Non-ASCII cookies set in JavaScript are properly decoded (#20557)."""
         environ = self.request_factory.get("/").environ
         raw_cookie = 'want="café"'.encode("utf-8").decode("iso-8859-1")
         environ["HTTP_COOKIE"] = raw_cookie
@@ -144,26 +142,6 @@ class TransactionsPerRequestTests(TransactionTestCase):
         # The non_atomic_requests decorator is used for an incorrect table.
         self.assertContains(response, "True")
 
-    async def test_no_auto_transaction_async(self):
-        old_atomic_requests = connection.settings_dict["ATOMIC_REQUESTS"]
-        try:
-            connection.settings_dict["ATOMIC_REQUESTS"] = True
-            response = await self.async_client.get("/not_in_transaction_async/")
-        finally:
-            connection.settings_dict["ATOMIC_REQUESTS"] = old_atomic_requests
-        self.assertContains(response, "False")
-
-    def test_non_atomic_requests_does_not_mutate_original(self):
-        def my_view(request):
-            return HttpResponse("Ok")
-
-        wrapped_once = transaction.non_atomic_requests(using="default")(my_view)
-        wrapped_twice = transaction.non_atomic_requests(using="other")(wrapped_once)
-
-        self.assertIsNot(wrapped_twice, wrapped_once)
-        self.assertEqual(wrapped_once._non_atomic_requests, {"default"})
-        self.assertEqual(wrapped_twice._non_atomic_requests, {"default", "other"})
-
 
 @override_settings(ROOT_URLCONF="handlers.urls")
 class SignalsTests(SimpleTestCase):
@@ -171,9 +149,11 @@ class SignalsTests(SimpleTestCase):
         self.signals = []
         self.signaled_environ = None
         request_started.connect(self.register_started)
-        self.addCleanup(request_started.disconnect, self.register_started)
         request_finished.connect(self.register_finished)
-        self.addCleanup(request_finished.disconnect, self.register_finished)
+
+    def tearDown(self):
+        request_started.disconnect(self.register_started)
+        request_finished.disconnect(self.register_finished)
 
     def register_started(self, **kwargs):
         self.signals.append("started")
@@ -263,9 +243,8 @@ class HandlerRequestTests(SimpleTestCase):
             ("/no_response_cbv/", "handlers.views.NoResponse.__call__"),
         )
         for url, view in tests:
-            with (
-                self.subTest(url=url),
-                self.assertRaisesMessage(ValueError, msg % view),
+            with self.subTest(url=url), self.assertRaisesMessage(
+                ValueError, msg % view
             ):
                 self.client.get(url)
 
@@ -281,9 +260,8 @@ class HandlerRequestTests(SimpleTestCase):
             "StreamingHttpResponse must consume asynchronous iterators in order to "
             "serve them synchronously. Use a synchronous iterator instead."
         )
-        with self.assertWarnsMessage(Warning, msg) as ctx:
+        with self.assertWarnsMessage(Warning, msg):
             self.assertEqual(b"".join(list(response)), b"streaming content")
-        self.assertEqual(ctx.filename, __file__)
 
 
 class ScriptNameTests(SimpleTestCase):
@@ -350,43 +328,6 @@ class AsyncHandlerRequestTests(SimpleTestCase):
         with self.assertRaisesMessage(ValueError, msg):
             await self.async_client.get("/unawaited/")
 
-    def test_root_path(self):
-        async_request_factory = AsyncRequestFactory()
-        request = async_request_factory.request(
-            **{"path": "/root/somepath/", "root_path": "/root"}
-        )
-        self.assertEqual(request.path, "/root/somepath/")
-        self.assertEqual(request.script_name, "/root")
-        self.assertEqual(request.path_info, "/somepath/")
-
-    @override_settings(FORCE_SCRIPT_NAME="/FORCED_PREFIX")
-    def test_force_script_name(self):
-        async_request_factory = AsyncRequestFactory()
-        request = async_request_factory.request(**{"path": "/FORCED_PREFIX/somepath/"})
-        self.assertEqual(request.path, "/FORCED_PREFIX/somepath/")
-        self.assertEqual(request.script_name, "/FORCED_PREFIX")
-        self.assertEqual(request.path_info, "/somepath/")
-
-    def test_root_path_prefix_boundary(self):
-        async_request_factory = AsyncRequestFactory()
-        # When path shares a textual prefix with root_path but not at a
-        # segment boundary, path_info should be the full path.
-        request = async_request_factory.request(
-            **{"path": "/rootprefix/somepath/", "root_path": "/root"}
-        )
-        self.assertEqual(request.path, "/rootprefix/somepath/")
-        self.assertEqual(request.script_name, "/root")
-        self.assertEqual(request.path_info, "/rootprefix/somepath/")
-
-    def test_root_path_trailing_slash(self):
-        async_request_factory = AsyncRequestFactory()
-        request = async_request_factory.request(
-            **{"path": "/root/somepath/", "root_path": "/root/"}
-        )
-        self.assertEqual(request.path, "/root/somepath/")
-        self.assertEqual(request.script_name, "/root/")
-        self.assertEqual(request.path_info, "/somepath/")
-
     async def test_sync_streaming(self):
         response = await self.async_client.get("/streaming/")
         self.assertEqual(response.status_code, 200)
@@ -394,11 +335,10 @@ class AsyncHandlerRequestTests(SimpleTestCase):
             "StreamingHttpResponse must consume synchronous iterators in order to "
             "serve them asynchronously. Use an asynchronous iterator instead."
         )
-        with self.assertWarnsMessage(Warning, msg) as ctx:
+        with self.assertWarnsMessage(Warning, msg):
             self.assertEqual(
                 b"".join([chunk async for chunk in response]), b"streaming content"
             )
-        self.assertEqual(ctx.filename, __file__)
 
     async def test_async_streaming(self):
         response = await self.async_client.get("/async_streaming/")

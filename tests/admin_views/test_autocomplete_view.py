@@ -2,10 +2,8 @@ import datetime
 import json
 from contextlib import contextmanager
 
-from playwright_tests import AdminPlaywrightTestCase
-
 from django.contrib import admin
-from django.contrib.admin.exceptions import NotRegistered
+from django.contrib.admin.tests import AdminSeleniumTestCase
 from django.contrib.admin.views.autocomplete import AutocompleteJsonView
 from django.contrib.auth.models import Permission, User
 from django.contrib.contenttypes.models import ContentType
@@ -63,11 +61,8 @@ site.register(Toy, autocomplete_fields=["child"])
 
 @contextmanager
 def model_admin(model, model_admin, admin_site=site):
-    try:
-        org_admin = admin_site.get_model_admin(model)
-    except NotRegistered:
-        org_admin = None
-    else:
+    org_admin = admin_site._registry.get(model)
+    if org_admin:
         admin_site.unregister(model)
     admin_site.register(model, model_admin)
     try:
@@ -103,7 +98,7 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
         request.user = self.superuser
         response = AutocompleteJsonView.as_view(**self.as_view_args)(request)
         self.assertEqual(response.status_code, 200)
-        data = json.loads(response.text)
+        data = json.loads(response.content.decode("utf-8"))
         self.assertEqual(
             data,
             {
@@ -121,7 +116,7 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
         request.user = self.superuser
         response = AutocompleteJsonView.as_view(**self.as_view_args)(request)
         self.assertEqual(response.status_code, 200)
-        data = json.loads(response.text)
+        data = json.loads(response.content.decode("utf-8"))
         self.assertEqual(
             data,
             {
@@ -151,7 +146,7 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
         request.user = self.superuser
         response = AutocompleteJsonView.as_view(**self.as_view_args)(request)
         self.assertEqual(response.status_code, 200)
-        data = json.loads(response.text)
+        data = json.loads(response.content.decode("utf-8"))
         self.assertEqual(
             data,
             {
@@ -185,7 +180,7 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
                 request.user = self.superuser
                 response = AutocompleteJsonView.as_view(**self.as_view_args)(request)
                 self.assertEqual(response.status_code, 200)
-                data = json.loads(response.text)
+                data = json.loads(response.content.decode("utf-8"))
                 self.assertEqual(
                     data,
                     {
@@ -206,7 +201,7 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
         request.user = self.superuser
         response = AutocompleteJsonView.as_view(**self.as_view_args)(request)
         self.assertEqual(response.status_code, 200)
-        data = json.loads(response.text)
+        data = json.loads(response.content.decode("utf-8"))
         self.assertEqual(
             data,
             {
@@ -251,7 +246,7 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
         request.user = self.superuser
         response = AutocompleteJsonView.as_view(**self.as_view_args)(request)
         self.assertEqual(response.status_code, 200)
-        data = json.loads(response.text)
+        data = json.loads(response.content.decode("utf-8"))
         self.assertEqual(
             data,
             {
@@ -307,7 +302,7 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
         with model_admin(Question, DistinctQuestionAdmin):
             response = AutocompleteJsonView.as_view(**self.as_view_args)(request)
         self.assertEqual(response.status_code, 200)
-        data = json.loads(response.text)
+        data = json.loads(response.content.decode("utf-8"))
         self.assertEqual(len(data["results"]), 3)
 
     def test_missing_search_fields(self):
@@ -336,13 +331,13 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
         with model_admin(Question, PKOrderingQuestionAdmin):
             response = AutocompleteJsonView.as_view(**self.as_view_args)(request)
         self.assertEqual(response.status_code, 200)
-        data = json.loads(response.text)
+        data = json.loads(response.content.decode("utf-8"))
         self.assertEqual(
             data,
             {
                 "results": [
                     {"id": str(q.pk), "text": q.question}
-                    for q in Question.objects.order_by("pk")[:PAGINATOR_SIZE]
+                    for q in Question.objects.all()[:PAGINATOR_SIZE]
                 ],
                 "pagination": {"more": True},
             },
@@ -353,13 +348,13 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
         with model_admin(Question, PKOrderingQuestionAdmin):
             response = AutocompleteJsonView.as_view(**self.as_view_args)(request)
         self.assertEqual(response.status_code, 200)
-        data = json.loads(response.text)
+        data = json.loads(response.content.decode("utf-8"))
         self.assertEqual(
             data,
             {
                 "results": [
                     {"id": str(q.pk), "text": q.question}
-                    for q in Question.objects.order_by("pk")[PAGINATOR_SIZE:]
+                    for q in Question.objects.all()[PAGINATOR_SIZE:]
                 ],
                 "pagination": {"more": False},
             },
@@ -381,7 +376,7 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
             request
         )
         self.assertEqual(response.status_code, 200)
-        data = json.loads(response.text)
+        data = json.loads(response.content.decode("utf-8"))
         self.assertEqual(
             data,
             {
@@ -395,8 +390,8 @@ class AutocompleteJsonViewTests(AdminViewBasicTestCase):
 
 
 @override_settings(ROOT_URLCONF="admin_views.urls")
-class PlaywrightTests(AdminPlaywrightTestCase):
-    available_apps = ["admin_views"] + AdminPlaywrightTestCase.available_apps
+class SeleniumTests(AdminSeleniumTestCase):
+    available_apps = ["admin_views"] + AdminSeleniumTestCase.available_apps
 
     def setUp(self):
         self.superuser = User.objects.create_superuser(
@@ -410,132 +405,167 @@ class PlaywrightTests(AdminPlaywrightTestCase):
             login_url=reverse("autocomplete_admin:index"),
         )
 
+    @contextmanager
+    def select2_ajax_wait(self, timeout=10):
+        from selenium.common.exceptions import NoSuchElementException
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.support import expected_conditions as ec
+
+        yield
+        with self.disable_implicit_wait():
+            try:
+                loading_element = self.selenium.find_element(
+                    By.CSS_SELECTOR, "li.select2-results__option.loading-results"
+                )
+            except NoSuchElementException:
+                pass
+            else:
+                self.wait_until(ec.staleness_of(loading_element), timeout=timeout)
+
     def test_select(self):
-        self.page.goto(
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.common.keys import Keys
+        from selenium.webdriver.support.ui import Select
+
+        self.selenium.get(
             self.live_server_url + reverse("autocomplete_admin:admin_views_answer_add")
         )
-        elem = self.page.locator(".select2-selection")
-        with self.page.expect_response(lambda r: "autocomplete" in r.url):
-            elem.click()  # Open the autocomplete dropdown.
-        results = self.page.locator(".select2-results")
-        self.expect(results).to_be_visible()
-        option = self.page.locator(".select2-results__option")
-        self.expect(option).to_have_text("No results found")
+        elem = self.selenium.find_element(By.CSS_SELECTOR, ".select2-selection")
+        elem.click()  # Open the autocomplete dropdown.
+        results = self.selenium.find_element(By.CSS_SELECTOR, ".select2-results")
+        self.assertTrue(results.is_displayed())
+        option = self.selenium.find_element(By.CSS_SELECTOR, ".select2-results__option")
+        self.assertEqual(option.text, "No results found")
         elem.click()  # Close the autocomplete dropdown.
         q1 = Question.objects.create(question="Who am I?")
         Question.objects.bulk_create(
             Question(question=str(i)) for i in range(PAGINATOR_SIZE + 10)
         )
-        with self.page.expect_response(lambda r: "autocomplete" in r.url):
-            elem.click()  # Reopen the dropdown now that some objects exist.
-        result_container = self.page.locator(".select2-results")
-        self.expect(result_container).to_be_visible()
-        # PAGINATOR_SIZE results and "Loading more results".
-        self.expect(result_container.locator(".select2-results__option")).to_have_count(
-            PAGINATOR_SIZE + 1
+        elem.click()  # Reopen the dropdown now that some objects exist.
+        result_container = self.selenium.find_element(
+            By.CSS_SELECTOR, ".select2-results"
         )
-        search = self.page.locator(".select2-search__field")
+        self.assertTrue(result_container.is_displayed())
+        # PAGINATOR_SIZE results and "Loading more results".
+        self.assertCountSeleniumElements(
+            ".select2-results__option",
+            PAGINATOR_SIZE + 1,
+            root_element=result_container,
+        )
+        search = self.selenium.find_element(By.CSS_SELECTOR, ".select2-search__field")
         # Load next page of results by scrolling to the bottom of the list.
-        for _ in range(PAGINATOR_SIZE + 1):
-            search.press("ArrowDown")
+        with self.select2_ajax_wait():
+            for _ in range(PAGINATOR_SIZE + 1):
+                search.send_keys(Keys.ARROW_DOWN)
         # All objects are now loaded.
-        self.expect(result_container.locator(".select2-results__option")).to_have_count(
-            PAGINATOR_SIZE + 11
+        self.assertCountSeleniumElements(
+            ".select2-results__option",
+            PAGINATOR_SIZE + 11,
+            root_element=result_container,
         )
         # Limit the results with the search field.
-        with self.page.expect_response(lambda r: "autocomplete" in r.url):
-            search.press_sequentially("Who")
+        with self.select2_ajax_wait():
+            search.send_keys("Who")
             # Ajax request is delayed.
-            self.expect(result_container).to_be_visible()
-            self.expect(
-                result_container.locator(".select2-results__option")
-            ).to_have_count(PAGINATOR_SIZE + 12)
-        self.expect(result_container).to_be_visible()
-        self.expect(result_container.locator(".select2-results__option")).to_have_count(
-            1
+            self.assertTrue(result_container.is_displayed())
+            self.assertCountSeleniumElements(
+                ".select2-results__option",
+                PAGINATOR_SIZE + 12,
+                root_element=result_container,
+            )
+        self.assertTrue(result_container.is_displayed())
+        self.assertCountSeleniumElements(
+            ".select2-results__option", 1, root_element=result_container
         )
         # Select the result.
-        search.press("Enter")
-        select = self.page.locator("#id_question")
-        self.expect(select).to_have_value(str(q1.pk))
+        search.send_keys(Keys.RETURN)
+        select = Select(self.selenium.find_element(By.ID, "id_question"))
+        self.assertEqual(
+            select.first_selected_option.get_attribute("value"), str(q1.pk)
+        )
 
     def test_select_multiple(self):
-        self.page.goto(
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.common.keys import Keys
+        from selenium.webdriver.support.ui import Select
+
+        self.selenium.get(
             self.live_server_url
             + reverse("autocomplete_admin:admin_views_question_add")
         )
-        elem = self.page.locator(".select2-selection")
-        with self.page.expect_response(lambda r: "autocomplete" in r.url):
-            elem.click()  # Open the autocomplete dropdown.
-        results = self.page.locator(".select2-results")
-        self.expect(results).to_be_visible()
-        option = self.page.locator(".select2-results__option")
-        self.expect(option).to_have_text("No results found")
+        elem = self.selenium.find_element(By.CSS_SELECTOR, ".select2-selection")
+        elem.click()  # Open the autocomplete dropdown.
+        results = self.selenium.find_element(By.CSS_SELECTOR, ".select2-results")
+        self.assertTrue(results.is_displayed())
+        option = self.selenium.find_element(By.CSS_SELECTOR, ".select2-results__option")
+        self.assertEqual(option.text, "No results found")
         elem.click()  # Close the autocomplete dropdown.
         Question.objects.create(question="Who am I?")
         Question.objects.bulk_create(
             Question(question=str(i)) for i in range(PAGINATOR_SIZE + 10)
         )
-        with self.page.expect_response(lambda r: "autocomplete" in r.url):
-            elem.click()  # Reopen the dropdown now that some objects exist.
-        result_container = self.page.locator(".select2-results")
-        self.expect(result_container).to_be_visible()
-        self.expect(result_container.locator(".select2-results__option")).to_have_count(
-            PAGINATOR_SIZE + 1
+        elem.click()  # Reopen the dropdown now that some objects exist.
+        result_container = self.selenium.find_element(
+            By.CSS_SELECTOR, ".select2-results"
         )
-        search = self.page.locator(".select2-search__field")
+        self.assertTrue(result_container.is_displayed())
+        self.assertCountSeleniumElements(
+            ".select2-results__option",
+            PAGINATOR_SIZE + 1,
+            root_element=result_container,
+        )
+        search = self.selenium.find_element(By.CSS_SELECTOR, ".select2-search__field")
         # Load next page of results by scrolling to the bottom of the list.
-        for _ in range(PAGINATOR_SIZE + 1):
-            search.press("ArrowDown")
-        self.expect(result_container.locator(".select2-results__option")).to_have_count(
-            PAGINATOR_SIZE + 11
+        with self.select2_ajax_wait():
+            for _ in range(PAGINATOR_SIZE + 1):
+                search.send_keys(Keys.ARROW_DOWN)
+        self.assertCountSeleniumElements(
+            ".select2-results__option", 31, root_element=result_container
         )
         # Limit the results with the search field.
-        with self.page.expect_response(lambda r: "autocomplete" in r.url):
-            search.press_sequentially("Who")
+        with self.select2_ajax_wait():
+            search.send_keys("Who")
             # Ajax request is delayed.
-            self.expect(result_container).to_be_visible()
-            self.expect(
-                result_container.locator(".select2-results__option")
-            ).to_have_count(PAGINATOR_SIZE + 12)
-        self.expect(result_container).to_be_visible()
-        self.expect(result_container.locator(".select2-results__option")).to_have_count(
-            1
+            self.assertTrue(result_container.is_displayed())
+            self.assertCountSeleniumElements(
+                ".select2-results__option", 32, root_element=result_container
+            )
+        self.assertTrue(result_container.is_displayed())
+
+        self.assertCountSeleniumElements(
+            ".select2-results__option", 1, root_element=result_container
         )
         # Select the result.
-        search.press("Enter")
-        self.expect(self.page.locator(".select2-results")).to_be_hidden()
-        # Reopen the dropdown.
-        with self.page.expect_response(lambda r: "autocomplete" in r.url):
-            elem.click()
-        result_container = self.page.locator(".select2-results")
-        self.expect(result_container).to_be_visible()
-        # Add the first result to the selection.
-        search.press("ArrowDown")
-        search.press("Enter")
-        self.expect(
-            self.page.locator("#id_related_questions option:checked")
-        ).to_have_count(2)
+        search.send_keys(Keys.RETURN)
+        # Reopen the dropdown and add the first result to the selection.
+        elem.click()
+        search.send_keys(Keys.ARROW_DOWN)
+        search.send_keys(Keys.RETURN)
+        select = Select(self.selenium.find_element(By.ID, "id_related_questions"))
+        self.assertEqual(len(select.all_selected_options), 2)
 
     def test_inline_add_another_widgets(self):
+        from selenium.webdriver.common.by import By
+
         def assertNoResults(row):
-            elem = row.locator(".select2-selection")
-            with self.page.expect_response(lambda r: "autocomplete" in r.url):
-                elem.click()  # Open the autocomplete dropdown.
-            results = self.page.locator(".select2-results")
-            self.expect(results).to_be_visible()
-            option = self.page.locator(".select2-results__option")
-            self.expect(option).to_have_text("No results found")
+            elem = row.find_element(By.CSS_SELECTOR, ".select2-selection")
+            elem.click()  # Open the autocomplete dropdown.
+            results = self.selenium.find_element(By.CSS_SELECTOR, ".select2-results")
+            self.assertTrue(results.is_displayed())
+            option = self.selenium.find_element(
+                By.CSS_SELECTOR, ".select2-results__option"
+            )
+            self.assertEqual(option.text, "No results found")
 
         # Autocomplete works in rows present when the page loads.
-        self.page.goto(
+        self.selenium.get(
             self.live_server_url + reverse("autocomplete_admin:admin_views_book_add")
         )
-        rows = self.page.locator(".dynamic-authorship_set")
-        self.expect(rows).to_have_count(3)
-        assertNoResults(rows.nth(0))
+        rows = self.selenium.find_elements(By.CSS_SELECTOR, ".dynamic-authorship_set")
+        self.assertEqual(len(rows), 3)
+        assertNoResults(rows[0])
         # Autocomplete works in rows added using the "Add another" button.
-        self.page.get_by_role("button", name="Add another Authorship").click()
-        rows = self.page.locator(".dynamic-authorship_set")
-        self.expect(rows).to_have_count(4)
-        assertNoResults(rows.last)
+        self.selenium.find_element(By.LINK_TEXT, "Add another Authorship").click()
+        rows = self.selenium.find_elements(By.CSS_SELECTOR, ".dynamic-authorship_set")
+        self.assertEqual(len(rows), 4)
+        assertNoResults(rows[-1])

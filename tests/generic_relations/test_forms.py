@@ -117,7 +117,8 @@ class GenericInlineFormsetTests(TestCase):
             <input type="hidden"
                 name="generic_relations-taggeditem-content_type-object_id-1-id"
                 id="id_generic_relations-taggeditem-content_type-object_id-1-id"></p>
-            """ % tagged_item_id,
+            """
+            % tagged_item_id,
         )
         lion = Animal.objects.create(common_name="Lion", latin_name="Panthera leo")
         formset = GenericFormSet(instance=lion, prefix="x")

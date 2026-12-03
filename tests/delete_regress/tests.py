@@ -51,16 +51,18 @@ class DeleteLockingTest(TransactionTestCase):
         # Create a second connection to the default database
         self.conn2 = connection.copy()
         self.conn2.set_autocommit(False)
+
+    def tearDown(self):
         # Close down the second connection.
-        self.addCleanup(self.conn2.close)
-        self.addCleanup(self.conn2.rollback)
+        self.conn2.rollback()
+        self.conn2.close()
 
     def test_concurrent_delete(self):
         """Concurrent deletes don't collide and lock the database (#9479)."""
         with transaction.atomic():
-            Book.objects.create(pagecount=100)
-            book = Book.objects.create(pagecount=200)
-            Book.objects.create(pagecount=300)
+            Book.objects.create(id=1, pagecount=100)
+            Book.objects.create(id=2, pagecount=200)
+            Book.objects.create(id=3, pagecount=300)
 
         with transaction.atomic():
             # Start a transaction on the main connection.
@@ -68,9 +70,7 @@ class DeleteLockingTest(TransactionTestCase):
 
             # Delete something using another database connection.
             with self.conn2.cursor() as cursor2:
-                cursor2.execute(
-                    "DELETE from delete_regress_book WHERE id = %s", [book.pk]
-                )
+                cursor2.execute("DELETE from delete_regress_book WHERE id = 1")
             self.conn2.commit()
 
             # In the same transaction on the main connection, perform a
@@ -117,7 +117,7 @@ class DeleteCascadeTests(TestCase):
         self.assertEqual(PlayedWithNote.objects.count(), 0)
 
     def test_15776(self):
-        policy = Policy.objects.create(policy_number="1234")
+        policy = Policy.objects.create(pk=1, policy_number="1234")
         version = Version.objects.create(policy=policy)
         location = Location.objects.create(version=version)
         Item.objects.create(version=version, location=location)
@@ -379,25 +379,22 @@ class DeleteTests(TestCase):
         child = Child.objects.create(name="Juan")
         Book.objects.create(pagecount=500, owner=child)
         PlayedWith.objects.create(child=child, toy=toy, date=datetime.date.today())
-        with self.assertNumQueries(1) as ctx:
-            Book.objects.filter(
-                Exists(
-                    Book.objects.filter(
-                        pk=OuterRef("pk"),
-                        owner__toys=toy.pk,
-                    ),
-                )
-            ).delete()
-
+        Book.objects.filter(
+            Exists(
+                Book.objects.filter(
+                    pk=OuterRef("pk"),
+                    owner__toys=toy.pk,
+                ),
+            )
+        ).delete()
         self.assertIs(Book.objects.exists(), False)
-        sql = ctx.captured_queries[0]["sql"].lower()
-        if connection.features.delete_can_self_reference_subquery:
-            self.assertEqual(sql.count("select"), 1)
 
 
 class DeleteDistinct(SimpleTestCase):
-    def test_disallowed_delete_distinct_on(self):
-        msg = "Cannot call delete() after .distinct(*fields)."
+    def test_disallowed_delete_distinct(self):
+        msg = "Cannot call delete() after .distinct()."
+        with self.assertRaisesMessage(TypeError, msg):
+            Book.objects.distinct().delete()
         with self.assertRaisesMessage(TypeError, msg):
             Book.objects.distinct("id").delete()
 
@@ -410,17 +407,9 @@ class SetQueryCountTests(TestCase):
         Item.objects.create(
             version=version,
             location=location,
+            location_default=location,
             location_value=location,
         )
-        # 2 UPDATEs for SET of item values and one for DELETE locations.
-        with self.assertNumQueries(3):
+        # 3 UPDATEs for SET of item values and one for DELETE locations.
+        with self.assertNumQueries(4):
             location.delete()
-
-
-class SetCallableCollectorDefaultTests(TestCase):
-    def test_set(self):
-        # Collector doesn't call callables used by models.SET and
-        # models.SET_DEFAULT if not necessary.
-        Toy.objects.create(name="test")
-        Toy.objects.all().delete()
-        self.assertSequenceEqual(Toy.objects.all(), [])

@@ -44,35 +44,38 @@ by using an environment variable, :envvar:`DJANGO_SETTINGS_MODULE`.
 
 The value of :envvar:`DJANGO_SETTINGS_MODULE` should be in Python path syntax,
 e.g. ``mysite.settings``. Note that the settings module should be on the
-Python :data:`sys.path`.
+Python `import search path`_.
 
+.. _import search path: https://diveinto.org/python3/your-first-python-program.html#importsearchpath
 
-The ``django`` CLI
-------------------
+The ``django-admin`` utility
+----------------------------
 
-When using :doc:`django </ref/django-admin>`, you can either set the
+When using :doc:`django-admin </ref/django-admin>`, you can either set the
 environment variable once, or explicitly pass in the settings module each time
-you run the CLI.
+you run the utility.
 
 Example (Unix Bash shell):
 
 .. code-block:: shell
 
     export DJANGO_SETTINGS_MODULE=mysite.settings
-    django runserver
+    django-admin runserver
 
 Example (Windows shell):
 
 .. code-block:: doscon
 
     set DJANGO_SETTINGS_MODULE=mysite.settings
-    django runserver
+    django-admin runserver
 
 Use the ``--settings`` command-line argument to specify the settings manually:
 
 .. code-block:: shell
 
-    django runserver --settings=mysite.settings
+    django-admin runserver --settings=mysite.settings
+
+.. _django-admin: ../django-admin/
 
 On the server (``mod_wsgi``)
 ----------------------------
@@ -110,7 +113,7 @@ Seeing which settings you've changed
 The command ``python manage.py diffsettings`` displays differences between the
 current settings file and Django's default settings.
 
-For more, see the :cli:`diffsettings` documentation.
+For more, see the :djadmin:`diffsettings` documentation.
 
 Using settings in Python code
 =============================
@@ -158,8 +161,7 @@ read it. This is especially important in a shared-hosting environment.
 Available settings
 ==================
 
-For a full list of available settings, see the
-:doc:`settings reference </ref/settings>`.
+For a full list of available settings, see the :doc:`settings reference </ref/settings>`.
 
 Creating your own settings
 ==========================
@@ -279,7 +281,7 @@ ORM to fetch some data -- there's one more step you'll need in addition to
 configuring settings.
 
 After you've either set :envvar:`DJANGO_SETTINGS_MODULE` or called
-``configure()``, you'll need to call :func:`django.setup` to load your
+``configure()``, you'll need to call :func:`django.setup()` to load your
 settings and populate Django's application registry. For example::
 
     import django
@@ -293,8 +295,8 @@ settings and populate Django's application registry. For example::
     from myapp import models
 
 Note that calling ``django.setup()`` is only necessary if your code is truly
-standalone. When invoked by your web server, or through the :doc:`django
-</ref/django-admin>` command, Django will handle this for you.
+standalone. When invoked by your web server, or through :doc:`django-admin
+</ref/django-admin>`, Django will handle this for you.
 
 .. admonition:: ``django.setup()`` may only be called once.
 

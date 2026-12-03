@@ -15,8 +15,7 @@ Bugfixes
 * Added a more helpful error message if you try to migrate an app without first
   creating the ``contenttypes`` table (:ticket:`22411`).
 
-* Modified migrations dependency algorithm to avoid possible infinite
-  recursion.
+* Modified migrations dependency algorithm to avoid possible infinite recursion.
 
 * Fixed a ``UnicodeDecodeError`` when the ``flush`` error message contained
   Unicode characters (:ticket:`22882`).
@@ -63,9 +62,9 @@ Bugfixes
 * Fixed renaming of models with a self-referential many-to-many field
   (``ManyToManyField('self')``) (:ticket:`23503`).
 
-* Added the :meth:`~django.contrib.admin.InlineModelAdmin.get_extra`,
-  :meth:`~django.contrib.admin.InlineModelAdmin.get_max_num`, and
-  :meth:`~django.contrib.admin.InlineModelAdmin.get_min_num` hooks to
+* Added the :meth:`~django.contrib.admin.InlineModelAdmin.get_extra()`,
+  :meth:`~django.contrib.admin.InlineModelAdmin.get_max_num()`, and
+  :meth:`~django.contrib.admin.InlineModelAdmin.get_min_num()` hooks to
   :class:`~django.contrib.contenttypes.admin.GenericInlineModelAdmin`
   (:ticket:`23539`).
 
@@ -108,7 +107,7 @@ Bugfixes
 * Made :func:`~django.utils.http.urlsafe_base64_decode` return the proper
   type (bytestring) on Python 3 (:ticket:`23333`).
 
-* :cli:`makemigrations` can now serialize timezone-aware values
+* :djadmin:`makemigrations` can now serialize timezone-aware values
   (:ticket:`23365`).
 
 * Added a prompt to the migrations questioner when removing the null constraint
@@ -128,11 +127,11 @@ Bugfixes
 * Made the Oracle test database creation drop the test user in the event of an
   unclean exit of a previous test run (:ticket:`23649`).
 
-* Fixed :cli:`makemigrations` to detect changes to
+* Fixed :djadmin:`makemigrations` to detect changes to
   :attr:`Meta.db_table <django.db.models.Options.db_table>` (:ticket:`23629`).
 
 * Fixed a regression when feeding the Django test client with an empty data
   string (:ticket:`21740`).
 
-* Fixed a regression in :cli:`makemessages` where static files were
+* Fixed a regression in :djadmin:`makemessages` where static files were
   unexpectedly ignored (:ticket:`23583`).

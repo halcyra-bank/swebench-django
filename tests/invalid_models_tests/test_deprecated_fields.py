@@ -3,7 +3,7 @@ from unittest import skipUnless
 from django.core import checks
 from django.db import connection, models
 from django.test import SimpleTestCase
-from django.test.utils import isolate_apps, modify_settings
+from django.test.utils import isolate_apps
 
 
 @isolate_apps("invalid_models_tests")
@@ -59,7 +59,7 @@ class DeprecatedFieldsTests(SimpleTestCase):
                 checks.Error(
                     "NullBooleanField is removed except for support in historical "
                     "migrations.",
-                    hint="Use BooleanField(null=True, blank=True) instead.",
+                    hint="Use BooleanField(null=True) instead.",
                     obj=NullBooleanFieldModel._meta.get_field("nb"),
                     id="fields.E903",
                 ),
@@ -87,7 +87,6 @@ class DeprecatedFieldsTests(SimpleTestCase):
         )
 
     @skipUnless(connection.vendor == "postgresql", "PostgreSQL specific SQL")
-    @modify_settings(INSTALLED_APPS={"append": "django.contrib.postgres"})
     def test_postgres_ci_fields_deprecated(self):
         from django.contrib.postgres.fields import (
             ArrayField,
@@ -105,42 +104,46 @@ class DeprecatedFieldsTests(SimpleTestCase):
         self.assertEqual(
             PostgresCIFieldsModel.check(),
             [
-                checks.Error(
-                    "django.contrib.postgres.fields.CICharField is removed except for "
-                    "support in historical migrations.",
+                checks.Warning(
+                    "django.contrib.postgres.fields.CICharField is deprecated. Support "
+                    "for it (except in historical migrations) will be removed in "
+                    "Django 5.1.",
                     hint=(
                         'Use CharField(db_collation="…") with a case-insensitive '
                         "non-deterministic collation instead."
                     ),
                     obj=PostgresCIFieldsModel._meta.get_field("ci_char"),
-                    id="fields.E905",
+                    id="fields.W905",
                 ),
-                checks.Error(
-                    "django.contrib.postgres.fields.CIEmailField is removed except for "
-                    "support in historical migrations.",
+                checks.Warning(
+                    "django.contrib.postgres.fields.CIEmailField is deprecated. "
+                    "Support for it (except in historical migrations) will be removed "
+                    "in Django 5.1.",
                     hint=(
                         'Use EmailField(db_collation="…") with a case-insensitive '
                         "non-deterministic collation instead."
                     ),
                     obj=PostgresCIFieldsModel._meta.get_field("ci_email"),
-                    id="fields.E906",
+                    id="fields.W906",
                 ),
-                checks.Error(
-                    "django.contrib.postgres.fields.CITextField is removed except for "
-                    "support in historical migrations.",
+                checks.Warning(
+                    "django.contrib.postgres.fields.CITextField is deprecated. Support "
+                    "for it (except in historical migrations) will be removed in "
+                    "Django 5.1.",
                     hint=(
                         'Use TextField(db_collation="…") with a case-insensitive '
                         "non-deterministic collation instead."
                     ),
                     obj=PostgresCIFieldsModel._meta.get_field("ci_text"),
-                    id="fields.E907",
+                    id="fields.W907",
                 ),
-                checks.Error(
-                    "Base field for array has errors:\n"
-                    "    django.contrib.postgres.fields.CITextField is removed except "
-                    "for support in historical migrations. (fields.E907)",
+                checks.Warning(
+                    "Base field for array has warnings:\n"
+                    "    django.contrib.postgres.fields.CITextField is deprecated. "
+                    "Support for it (except in historical migrations) will be removed "
+                    "in Django 5.1. (fields.W907)",
                     obj=PostgresCIFieldsModel._meta.get_field("array_ci_text"),
-                    id="postgres.E001",
+                    id="postgres.W004",
                 ),
             ],
         )

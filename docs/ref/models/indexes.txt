@@ -63,9 +63,10 @@ and the ``weight`` rounded to the nearest integer.
     error. This means that functions such as
     :class:`Concat() <django.db.models.functions.Concat>` aren't accepted.
 
-.. admonition:: MariaDB
+.. admonition:: MySQL and MariaDB
 
-    Functional indexes are unsupported and ignored with MariaDB.
+    Functional indexes are ignored with MySQL < 8.0.13 and MariaDB as neither
+    supports them.
 
 ``fields``
 ----------
@@ -80,6 +81,11 @@ field's name.
 
 For example ``Index(fields=['headline', '-pub_date'])`` would create SQL with
 ``(headline, pub_date DESC)``.
+
+.. admonition:: MySQL and MariaDB
+
+    Index ordering isn't supported on MySQL < 8.0.1 and MariaDB < 10.8. In that
+    case, a descending index is created as a normal index.
 
 ``name``
 --------
@@ -206,10 +212,11 @@ filtering.
 
 See the PostgreSQL documentation for more details about `covering indexes`_.
 
-.. admonition:: PostgreSQL-specific indexes
+.. admonition:: Restrictions on PostgreSQL
 
-    In addition to B-Tree indexes (via :class:`Index`), PostgreSQL also
-    supports :class:`~django.contrib.postgres.indexes.GistIndex` and
-    :class:`~django.contrib.postgres.indexes.SpGistIndex` indexes.
+    PostgreSQL supports covering B-Tree and :class:`GiST indexes
+    <django.contrib.postgres.indexes.GistIndex>`. PostgreSQL 14+ also supports
+    covering :class:`SP-GiST indexes
+    <django.contrib.postgres.indexes.SpGistIndex>`.
 
 .. _covering indexes: https://www.postgresql.org/docs/current/indexes-index-only-scans.html

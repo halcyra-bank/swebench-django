@@ -1,5 +1,4 @@
 import inspect
-from functools import cached_property
 from importlib import import_module
 from inspect import cleandoc
 from pathlib import Path
@@ -8,19 +7,20 @@ from django.apps import apps
 from django.contrib import admin
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.admindocs import utils
-from django.contrib.auth import get_permission_codename
-from django.core.exceptions import (
-    ImproperlyConfigured,
-    PermissionDenied,
+from django.contrib.admindocs.utils import (
+    remove_non_capturing_groups,
+    replace_metacharacters,
+    replace_named_groups,
+    replace_unnamed_groups,
 )
+from django.core.exceptions import ImproperlyConfigured, ViewDoesNotExist
 from django.db import models
 from django.http import Http404
 from django.template.engine import Engine
 from django.urls import get_mod_func, get_resolver, get_urlconf
-from django.urls.utils import extract_views_from_urlpatterns, simplify_regex
-from django.utils import functional
 from django.utils._os import safe_join
 from django.utils.decorators import method_decorator
+from django.utils.functional import cached_property
 from django.utils.inspect import (
     func_accepts_kwargs,
     func_accepts_var_args,
@@ -30,7 +30,7 @@ from django.utils.inspect import (
 from django.utils.translation import gettext as _
 from django.views.generic import TemplateView
 
-from .utils import get_view_name, strip_p_tags
+from .utils import get_view_name
 
 # Exclude methods starting with these strings from documentation
 MODEL_METHODS_EXCLUDE = ("_", "add_", "delete", "save", "set_")
@@ -195,31 +195,18 @@ class ViewDetailView(BaseAdminDocsView):
             **{
                 **kwargs,
                 "name": view,
-                "summary": strip_p_tags(title),
+                "summary": title,
                 "body": body,
                 "meta": metadata,
             }
         )
 
 
-def user_has_model_view_permission(user, opts):
-    """Based off ModelAdmin.has_view_permission."""
-    codename_view = get_permission_codename("view", opts)
-    codename_change = get_permission_codename("change", opts)
-    return user.has_perm("%s.%s" % (opts.app_label, codename_view)) or user.has_perm(
-        "%s.%s" % (opts.app_label, codename_change)
-    )
-
-
 class ModelIndexView(BaseAdminDocsView):
     template_name = "admin_doc/model_index.html"
 
     def get_context_data(self, **kwargs):
-        m_list = [
-            m._meta
-            for m in apps.get_models()
-            if user_has_model_view_permission(self.request.user, m._meta)
-        ]
+        m_list = [m._meta for m in apps.get_models()]
         return super().get_context_data(**{**kwargs, "models": m_list})
 
 
@@ -241,8 +228,6 @@ class ModelDetailView(BaseAdminDocsView):
             )
 
         opts = model._meta
-        if not user_has_model_view_permission(self.request.user, opts):
-            raise PermissionDenied
 
         title, body, metadata = utils.parse_docstring(model.__doc__)
         title = title and utils.parse_rst(title, "model", _("model:") + model_name)
@@ -311,12 +296,8 @@ class ModelDetailView(BaseAdminDocsView):
         methods = []
         # Gather model methods.
         for func_name, func in model.__dict__.items():
-            # Django's cached_property isn't a subclass of
-            # functools.cached_property.
-            # RemovedInDjango2029Warning: When the deprecation ends, remove
-            # functional.cached_property.
             if inspect.isfunction(func) or isinstance(
-                func, (cached_property, functional.cached_property, property)
+                func, (cached_property, property)
             ):
                 try:
                     for exclude in MODEL_METHODS_EXCLUDE:
@@ -333,11 +314,7 @@ class ModelDetailView(BaseAdminDocsView):
                 # Show properties, cached_properties, and methods without
                 # arguments as fields. Otherwise, show as a 'method with
                 # arguments'.
-                # RemovedInDjango2029Warning: When the deprecation ends,
-                # remove functional.cached_property.
-                if isinstance(
-                    func, (cached_property, functional.cached_property, property)
-                ):
+                if isinstance(func, (cached_property, property)):
                     fields.append(
                         {
                             "name": func_name,
@@ -382,7 +359,7 @@ class ModelDetailView(BaseAdminDocsView):
                 "app_label": rel.related_model._meta.app_label,
                 "object_name": rel.related_model._meta.object_name,
             }
-            accessor = rel.accessor_name
+            accessor = rel.get_accessor_name()
             fields.append(
                 {
                     "name": "%s.all" % accessor,
@@ -407,7 +384,7 @@ class ModelDetailView(BaseAdminDocsView):
             **{
                 **kwargs,
                 "name": opts.label,
-                "summary": strip_p_tags(title),
+                "summary": title,
                 "description": body,
                 "fields": fields,
                 "methods": methods,
@@ -427,13 +404,8 @@ class TemplateDetailView(BaseAdminDocsView):
             # Non-trivial TEMPLATES settings aren't supported (#24125).
             pass
         else:
-            directories = list(default_engine.dirs)
-            for loader in default_engine.template_loaders:
-                if hasattr(loader, "get_dirs"):
-                    for dir_ in loader.get_dirs():
-                        if dir_ not in directories:
-                            directories.append(dir_)
-            for index, directory in enumerate(directories):
+            # This doesn't account for template loaders (#24128).
+            for index, directory in enumerate(default_engine.dirs):
                 template_file = Path(safe_join(directory, template))
                 if template_file.exists():
                     template_contents = template_file.read_text()
@@ -478,3 +450,49 @@ def get_readable_field_data_type(field):
     the values of field.__dict__ before being output.
     """
     return field.description % field.__dict__
+
+
+def extract_views_from_urlpatterns(urlpatterns, base="", namespace=None):
+    """
+    Return a list of views from a list of urlpatterns.
+
+    Each object in the returned list is a four-tuple:
+    (view_func, regex, namespace, name)
+    """
+    views = []
+    for p in urlpatterns:
+        if hasattr(p, "url_patterns"):
+            try:
+                patterns = p.url_patterns
+            except ImportError:
+                continue
+            views.extend(
+                extract_views_from_urlpatterns(
+                    patterns,
+                    base + str(p.pattern),
+                    (namespace or []) + (p.namespace and [p.namespace] or []),
+                )
+            )
+        elif hasattr(p, "callback"):
+            try:
+                views.append((p.callback, base + str(p.pattern), namespace, p.name))
+            except ViewDoesNotExist:
+                continue
+        else:
+            raise TypeError(_("%s does not appear to be a urlpattern object") % p)
+    return views
+
+
+def simplify_regex(pattern):
+    r"""
+    Clean up urlpattern regexes into something more readable by humans. For
+    example, turn "^(?P<sport_slug>\w+)/athletes/(?P<athlete_slug>\w+)/$"
+    into "/<sport_slug>/athletes/<athlete_slug>/".
+    """
+    pattern = remove_non_capturing_groups(pattern)
+    pattern = replace_named_groups(pattern)
+    pattern = replace_unnamed_groups(pattern)
+    pattern = replace_metacharacters(pattern)
+    if not pattern.startswith("/"):
+        pattern = "/" + pattern
+    return pattern

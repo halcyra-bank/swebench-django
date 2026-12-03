@@ -1,24 +1,20 @@
 import sys
 import unittest
 
-from playwright_tests import screenshot_cases
-
 from django.conf import settings
 from django.contrib import admin
 from django.contrib.admindocs import utils, views
-from django.contrib.admindocs.views import get_return_data_type
-from django.contrib.auth.models import Permission, User
-from django.contrib.contenttypes.models import ContentType
+from django.contrib.admindocs.views import get_return_data_type, simplify_regex
 from django.contrib.sites.models import Site
 from django.db import models
 from django.db.models import fields
-from django.test import modify_settings, override_settings
+from django.test import SimpleTestCase, modify_settings, override_settings
 from django.test.utils import captured_stderr
 from django.urls import include, path, reverse
 from django.utils.functional import SimpleLazyObject
 
 from .models import Company, Person
-from .tests import AdminDocsPlaywrightTestCase, AdminDocsTestCase, TestDataMixin
+from .tests import AdminDocsTestCase, TestDataMixin
 
 
 @unittest.skipUnless(utils.docutils_is_available, "no docutils installed.")
@@ -31,7 +27,7 @@ class AdminDocViewTests(TestDataMixin, AdminDocsTestCase):
         self.assertContains(response, "<h1>Documentation</h1>", html=True)
         self.assertContains(
             response,
-            '<div id="site-name"><a href="/admin/">Django administration</a></div>',
+            '<h1 id="site-name"><a href="/admin/">Django administration</a></h1>',
         )
         self.client.logout()
         response = self.client.get(reverse("django-admindocs-docroot"), follow=True)
@@ -93,18 +89,6 @@ class AdminDocViewTests(TestDataMixin, AdminDocsTestCase):
         # View docstring
         self.assertContains(response, "Base view for admindocs views.")
 
-    def testview_docstring_links(self):
-        summary = (
-            '<h2 class="subhead">This is a view for '
-            '<a class="reference external" href="/admindocs/models/myapp.company/">'
-            "myapp.Company</a></h2>"
-        )
-        url = reverse(
-            "django-admindocs-views-detail", args=["admin_docs.views.CompanyView"]
-        )
-        response = self.client.get(url)
-        self.assertContains(response, summary, html=True)
-
     @override_settings(ROOT_URLCONF="admin_docs.namespace_urls")
     def test_namespaced_view_detail(self):
         url = reverse(
@@ -154,12 +138,6 @@ class AdminDocViewTests(TestDataMixin, AdminDocsTestCase):
             html=True,
         )
 
-    def test_template_detail_loader(self):
-        response = self.client.get(
-            reverse("django-admindocs-templates", args=["view_for_loader_test.html"])
-        )
-        self.assertContains(response, "view_for_loader_test.html</code></li>")
-
     def test_missing_docutils(self):
         utils.docutils_is_available = False
         try:
@@ -170,12 +148,12 @@ class AdminDocViewTests(TestDataMixin, AdminDocsTestCase):
                 '<a href="https://docutils.sourceforge.io/">docutils</a> '
                 "library.</h3>"
                 "<p>Please ask your administrators to install "
-                '<a href="https://pypi.org/project/docutils/">docutils</a>.</p>',
+                '<a href="https://docutils.sourceforge.io/">docutils</a>.</p>',
                 html=True,
             )
             self.assertContains(
                 response,
-                '<div id="site-name"><a href="/admin/">Django administration</a></div>',
+                '<h1 id="site-name"><a href="/admin/">Django administration</a></h1>',
             )
         finally:
             utils.docutils_is_available = True
@@ -262,20 +240,6 @@ class TestModelDetailView(TestDataMixin, AdminDocsTestCase):
                 reverse("django-admindocs-models-detail", args=["admin_docs", "Person"])
             )
 
-    def test_table_headers(self):
-        tests = [
-            ("Method", 1),
-            ("Arguments", 1),
-            ("Description", 2),
-            ("Field", 1),
-            ("Type", 1),
-            ("Method", 1),
-        ]
-        for table_header, count in tests:
-            self.assertContains(
-                self.response, f'<th scope="col">{table_header}</th>', count=count
-            )
-
     def test_method_excludes(self):
         """
         Methods that begin with strings defined in
@@ -296,8 +260,6 @@ class TestModelDetailView(TestDataMixin, AdminDocsTestCase):
         self.assertContains(self.response, "<h3>Methods with arguments</h3>")
         self.assertContains(self.response, "<td>rename_company</td>")
         self.assertContains(self.response, "<td>dummy_function</td>")
-        self.assertContains(self.response, "<td>dummy_function_keyword_only_arg</td>")
-        self.assertContains(self.response, "<td>all_kinds_arg_function</td>")
         self.assertContains(self.response, "<td>suffix_company_name</td>")
 
     def test_methods_with_arguments_display_arguments(self):
@@ -305,7 +267,6 @@ class TestModelDetailView(TestDataMixin, AdminDocsTestCase):
         Methods with arguments should have their arguments displayed.
         """
         self.assertContains(self.response, "<td>new_name</td>")
-        self.assertContains(self.response, "<td>keyword_only_arg</td>")
 
     def test_methods_with_arguments_display_arguments_default_value(self):
         """
@@ -321,7 +282,6 @@ class TestModelDetailView(TestDataMixin, AdminDocsTestCase):
         self.assertContains(
             self.response, "<td>baz, rox, *some_args, **some_kwargs</td>"
         )
-        self.assertContains(self.response, "<td>position_only_arg, arg, kwarg</td>")
 
     def test_instance_of_property_methods_are_displayed(self):
         """Model properties are displayed as fields."""
@@ -330,10 +290,6 @@ class TestModelDetailView(TestDataMixin, AdminDocsTestCase):
     def test_instance_of_cached_property_methods_are_displayed(self):
         """Model cached properties are displayed as fields."""
         self.assertContains(self.response, "<td>a_cached_property</td>")
-
-    # RemovedInDjango2029Warning: When the deprecation ends, remove this test.
-    def test_instance_of_django_cached_property_methods_are_displayed(self):
-        self.assertContains(self.response, "<td>a_django_cached_property</td>")
 
     def test_method_data_types(self):
         company = Company.objects.create(name="Django")
@@ -428,9 +384,9 @@ class TestModelDetailView(TestDataMixin, AdminDocsTestCase):
 
     def test_model_docstring_renders_correctly(self):
         summary = (
-            '<h2 class="subhead">Stores information about a person, related to '
+            '<h2 class="subhead"><p>Stores information about a person, related to '
             '<a class="reference external" href="/admindocs/models/myapp.company/">'
-            "myapp.Company</a>.</h2>"
+            "myapp.Company</a>.</p></h2>"
         )
         subheading = "<p><strong>Notes</strong></p>"
         body = (
@@ -448,25 +404,6 @@ class TestModelDetailView(TestDataMixin, AdminDocsTestCase):
         self.assertContains(self.response, subheading, html=True)
         self.assertContains(self.response, body, html=True)
         self.assertContains(self.response, model_body, html=True)
-
-    def test_model_docstring_built_in_tag_links(self):
-        summary = "Links with different link text."
-        body = (
-            '<p>This is a line with tag <a class="reference external" '
-            'href="/admindocs/tags/#built_in-extends">extends</a>\n'
-            'This is a line with model <a class="reference external" '
-            'href="/admindocs/models/myapp.family/">Family</a>\n'
-            'This is a line with view <a class="reference external" '
-            'href="/admindocs/views/myapp.views.Index/">Index</a>\n'
-            'This is a line with template <a class="reference external" '
-            'href="/admindocs/templates/Index.html/">index template</a>\n'
-            'This is a line with filter <a class="reference external" '
-            'href="/admindocs/filters/#filtername">example filter</a></p>'
-        )
-        url = reverse("django-admindocs-models-detail", args=["admin_docs", "family"])
-        response = self.client.get(url)
-        self.assertContains(response, summary, html=True)
-        self.assertContains(response, body, html=True)
 
     def test_model_detail_title(self):
         self.assertContains(self.response, "<h1>admin_docs.Person</h1>", html=True)
@@ -489,141 +426,6 @@ class TestModelDetailView(TestDataMixin, AdminDocsTestCase):
             "Model 'doesnotexist' not found in app 'admin_docs'",
         )
         self.assertEqual(response.status_code, 404)
-
-    def test_model_permission_denied(self):
-        person_url = reverse(
-            "django-admindocs-models-detail", args=["admin_docs", "person"]
-        )
-        company_url = reverse(
-            "django-admindocs-models-detail", args=["admin_docs", "company"]
-        )
-        staff_user = User.objects.create_user(
-            username="staff", password="secret", is_staff=True
-        )
-        self.client.force_login(staff_user)
-        response_for_person = self.client.get(person_url)
-        response_for_company = self.client.get(company_url)
-        # No access without permissions.
-        self.assertEqual(response_for_person.status_code, 403)
-        self.assertEqual(response_for_company.status_code, 403)
-        company_content_type = ContentType.objects.get_for_model(Company)
-        person_content_type = ContentType.objects.get_for_model(Person)
-        view_company = Permission.objects.get(
-            codename="view_company", content_type=company_content_type
-        )
-        change_person = Permission.objects.get(
-            codename="change_person", content_type=person_content_type
-        )
-        staff_user.user_permissions.add(view_company, change_person)
-        with captured_stderr():
-            response_for_person = self.client.get(person_url)
-        response_for_company = self.client.get(company_url)
-        # View or change permission grants access.
-        self.assertEqual(response_for_person.status_code, 200)
-        self.assertEqual(response_for_company.status_code, 200)
-
-
-@unittest.skipUnless(utils.docutils_is_available, "no docutils installed.")
-class TestModelIndexView(TestDataMixin, AdminDocsTestCase):
-    def test_model_index_superuser(self):
-        self.client.force_login(self.superuser)
-        index_url = reverse("django-admindocs-models-index")
-        response = self.client.get(index_url)
-        self.assertContains(
-            response,
-            '<a href="/admindocs/models/admin_docs.family/">Family</a>',
-            html=True,
-        )
-        self.assertContains(
-            response,
-            '<a href="/admindocs/models/admin_docs.person/">Person</a>',
-            html=True,
-        )
-        self.assertContains(
-            response,
-            '<a href="/admindocs/models/admin_docs.company/">Company</a>',
-            html=True,
-        )
-
-    def test_model_index_with_model_permission(self):
-        staff_user = User.objects.create_user(
-            username="staff", password="secret", is_staff=True
-        )
-        self.client.force_login(staff_user)
-        index_url = reverse("django-admindocs-models-index")
-        response = self.client.get(index_url)
-        # Models are not listed without permissions.
-        self.assertNotContains(
-            response,
-            '<a href="/admindocs/models/admin_docs.family/">Family</a>',
-            html=True,
-        )
-        self.assertNotContains(
-            response,
-            '<a href="/admindocs/models/admin_docs.person/">Person</a>',
-            html=True,
-        )
-        self.assertNotContains(
-            response,
-            '<a href="/admindocs/models/admin_docs.company/">Company</a>',
-            html=True,
-        )
-        company_content_type = ContentType.objects.get_for_model(Company)
-        person_content_type = ContentType.objects.get_for_model(Person)
-        view_company = Permission.objects.get(
-            codename="view_company", content_type=company_content_type
-        )
-        change_person = Permission.objects.get(
-            codename="change_person", content_type=person_content_type
-        )
-        staff_user.user_permissions.add(view_company, change_person)
-        response = self.client.get(index_url)
-        # View or change permission grants access.
-        self.assertNotContains(
-            response,
-            '<a href="/admindocs/models/admin_docs.family/">Family</a>',
-            html=True,
-        )
-        self.assertContains(
-            response,
-            '<a href="/admindocs/models/admin_docs.person/">Person</a>',
-            html=True,
-        )
-        self.assertContains(
-            response,
-            '<a href="/admindocs/models/admin_docs.company/">Company</a>',
-            html=True,
-        )
-
-    def test_model_index_breadcrumbs(self):
-        self.client.force_login(self.superuser)
-        response = self.client.get(reverse("django-admindocs-models-index"))
-        self.assertContains(
-            response,
-            '<ol class="breadcrumbs">'
-            '<li><a href="/admin/">Home</a></li>'
-            '<li><a href="/admindocs/">Documentation</a></li>'
-            '<li aria-current="page">Models</li>'
-            "</ol>",
-            html=True,
-        )
-
-
-@unittest.skipUnless(utils.docutils_is_available, "no docutils installed.")
-class TestModelIndexViewPlaywrightTest(AdminDocsPlaywrightTestCase):
-    @screenshot_cases(["desktop_size"])
-    def test_model_index_table_full_width(self):
-        self.admin_login(username="super", password="secret")
-        self.page.goto(self.live_server_url + reverse("django-admindocs-models-index"))
-        self.take_screenshot("model_index_table_full_width")
-
-        module = self.page.locator("#content-main .module").first
-        table = module.locator("table.xfull")
-        module_box = module.bounding_box()
-        table_box = table.bounding_box()
-        self.assertIsNotNone(module_box)
-        self.assertIsNotNone(table_box)
-        self.assertAlmostEqual(table_box["width"], module_box["width"], delta=1)
 
 
 class CustomField(models.Field):
@@ -663,3 +465,114 @@ class TestFieldType(unittest.TestCase):
             views.get_readable_field_data_type(DescriptionLackingField()),
             "Field of type: DescriptionLackingField",
         )
+
+
+class AdminDocViewFunctionsTests(SimpleTestCase):
+    def test_simplify_regex(self):
+        tests = (
+            # Named and unnamed groups.
+            (r"^(?P<a>\w+)/b/(?P<c>\w+)/$", "/<a>/b/<c>/"),
+            (r"^(?P<a>\w+)/b/(?P<c>\w+)$", "/<a>/b/<c>"),
+            (r"^(?P<a>\w+)/b/(?P<c>\w+)", "/<a>/b/<c>"),
+            (r"^(?P<a>\w+)/b/(\w+)$", "/<a>/b/<var>"),
+            (r"^(?P<a>\w+)/b/(\w+)", "/<a>/b/<var>"),
+            (r"^(?P<a>\w+)/b/((x|y)\w+)$", "/<a>/b/<var>"),
+            (r"^(?P<a>\w+)/b/((x|y)\w+)", "/<a>/b/<var>"),
+            (r"^(?P<a>(x|y))/b/(?P<c>\w+)$", "/<a>/b/<c>"),
+            (r"^(?P<a>(x|y))/b/(?P<c>\w+)", "/<a>/b/<c>"),
+            (r"^(?P<a>(x|y))/b/(?P<c>\w+)ab", "/<a>/b/<c>ab"),
+            (r"^(?P<a>(x|y)(\(|\)))/b/(?P<c>\w+)ab", "/<a>/b/<c>ab"),
+            # Non-capturing groups.
+            (r"^a(?:\w+)b", "/ab"),
+            (r"^a(?:(x|y))", "/a"),
+            (r"^(?:\w+(?:\w+))a", "/a"),
+            (r"^a(?:\w+)/b(?:\w+)", "/a/b"),
+            (r"(?P<a>\w+)/b/(?:\w+)c(?:\w+)", "/<a>/b/c"),
+            (r"(?P<a>\w+)/b/(\w+)/(?:\w+)c(?:\w+)", "/<a>/b/<var>/c"),
+            # Single and repeated metacharacters.
+            (r"^a", "/a"),
+            (r"^^a", "/a"),
+            (r"^^^a", "/a"),
+            (r"a$", "/a"),
+            (r"a$$", "/a"),
+            (r"a$$$", "/a"),
+            (r"a?", "/a"),
+            (r"a??", "/a"),
+            (r"a???", "/a"),
+            (r"a*", "/a"),
+            (r"a**", "/a"),
+            (r"a***", "/a"),
+            (r"a+", "/a"),
+            (r"a++", "/a"),
+            (r"a+++", "/a"),
+            (r"\Aa", "/a"),
+            (r"\A\Aa", "/a"),
+            (r"\A\A\Aa", "/a"),
+            (r"a\Z", "/a"),
+            (r"a\Z\Z", "/a"),
+            (r"a\Z\Z\Z", "/a"),
+            (r"\ba", "/a"),
+            (r"\b\ba", "/a"),
+            (r"\b\b\ba", "/a"),
+            (r"a\B", "/a"),
+            (r"a\B\B", "/a"),
+            (r"a\B\B\B", "/a"),
+            # Multiple mixed metacharacters.
+            (r"^a/?$", "/a/"),
+            (r"\Aa\Z", "/a"),
+            (r"\ba\B", "/a"),
+            # Escaped single metacharacters.
+            (r"\^a", r"/^a"),
+            (r"\\^a", r"/\\a"),
+            (r"\\\^a", r"/\\^a"),
+            (r"\\\\^a", r"/\\\\a"),
+            (r"\\\\\^a", r"/\\\\^a"),
+            (r"a\$", r"/a$"),
+            (r"a\\$", r"/a\\"),
+            (r"a\\\$", r"/a\\$"),
+            (r"a\\\\$", r"/a\\\\"),
+            (r"a\\\\\$", r"/a\\\\$"),
+            (r"a\?", r"/a?"),
+            (r"a\\?", r"/a\\"),
+            (r"a\\\?", r"/a\\?"),
+            (r"a\\\\?", r"/a\\\\"),
+            (r"a\\\\\?", r"/a\\\\?"),
+            (r"a\*", r"/a*"),
+            (r"a\\*", r"/a\\"),
+            (r"a\\\*", r"/a\\*"),
+            (r"a\\\\*", r"/a\\\\"),
+            (r"a\\\\\*", r"/a\\\\*"),
+            (r"a\+", r"/a+"),
+            (r"a\\+", r"/a\\"),
+            (r"a\\\+", r"/a\\+"),
+            (r"a\\\\+", r"/a\\\\"),
+            (r"a\\\\\+", r"/a\\\\+"),
+            (r"\\Aa", r"/\Aa"),
+            (r"\\\Aa", r"/\\a"),
+            (r"\\\\Aa", r"/\\\Aa"),
+            (r"\\\\\Aa", r"/\\\\a"),
+            (r"\\\\\\Aa", r"/\\\\\Aa"),
+            (r"a\\Z", r"/a\Z"),
+            (r"a\\\Z", r"/a\\"),
+            (r"a\\\\Z", r"/a\\\Z"),
+            (r"a\\\\\Z", r"/a\\\\"),
+            (r"a\\\\\\Z", r"/a\\\\\Z"),
+            # Escaped mixed metacharacters.
+            (r"^a\?$", r"/a?"),
+            (r"^a\\?$", r"/a\\"),
+            (r"^a\\\?$", r"/a\\?"),
+            (r"^a\\\\?$", r"/a\\\\"),
+            (r"^a\\\\\?$", r"/a\\\\?"),
+            # Adjacent escaped metacharacters.
+            (r"^a\?\$", r"/a?$"),
+            (r"^a\\?\\$", r"/a\\\\"),
+            (r"^a\\\?\\\$", r"/a\\?\\$"),
+            (r"^a\\\\?\\\\$", r"/a\\\\\\\\"),
+            (r"^a\\\\\?\\\\\$", r"/a\\\\?\\\\$"),
+            # Complex examples with metacharacters and (un)named groups.
+            (r"^\b(?P<slug>\w+)\B/(\w+)?", "/<slug>/<var>"),
+            (r"^\A(?P<slug>\w+)\Z", "/<slug>"),
+        )
+        for pattern, output in tests:
+            with self.subTest(pattern=pattern):
+                self.assertEqual(simplify_regex(pattern), output)

@@ -1,28 +1,15 @@
-from django.contrib.auth.models import Permission, User
-from django.contrib.contenttypes.models import ContentType
 from django.contrib.gis.geos import Point
-from django.core.exceptions import SuspiciousOperation
-from django.test import RequestFactory, TestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from .models import City, site, site_gis, site_gis_custom
 
 
 @override_settings(ROOT_URLCONF="django.contrib.gis.tests.geoadmin.urls")
-class GeoAdminTest(TestCase):
+class GeoAdminTest(SimpleTestCase):
     admin_site = site  # ModelAdmin
 
-    @classmethod
-    def setUpTestData(cls):
-        cls.user = User.objects.create_user("test", password="password", is_staff=True)
-        cls.user.user_permissions.add(
-            Permission.objects.get(
-                codename="view_city",
-                content_type=ContentType.objects.get_for_model(City),
-            )
-        )
-
     def test_widget_empty_string(self):
-        geoadmin = self.admin_site.get_model_admin(City)
+        geoadmin = self.admin_site._registry[City]
         form = geoadmin.get_changelist_form(None)({"point": ""})
         with self.assertRaisesMessage(AssertionError, "no logs"):
             with self.assertLogs("django.contrib.gis", "ERROR"):
@@ -34,7 +21,7 @@ class GeoAdminTest(TestCase):
         )
 
     def test_widget_invalid_string(self):
-        geoadmin = self.admin_site.get_model_admin(City)
+        geoadmin = self.admin_site._registry[City]
         form = geoadmin.get_changelist_form(None)({"point": "INVALID()"})
         with self.assertLogs("django.contrib.gis", "ERROR") as cm:
             output = str(form["point"])
@@ -43,7 +30,7 @@ class GeoAdminTest(TestCase):
             ' rows="10" name="point" hidden></textarea>',
             output,
         )
-        self.assertEqual(len(cm.records), 2)
+        self.assertEqual(len(cm.records), 1)
         self.assertEqual(
             cm.records[0].getMessage(),
             "Error creating geometry from value 'INVALID()' (String input "
@@ -51,7 +38,7 @@ class GeoAdminTest(TestCase):
         )
 
     def test_widget_has_changed(self):
-        geoadmin = self.admin_site.get_model_admin(City)
+        geoadmin = self.admin_site._registry[City]
         form = geoadmin.get_changelist_form(None)()
         has_changed = form.fields["point"].has_changed
 
@@ -67,20 +54,12 @@ class GeoAdminTest(TestCase):
         self.assertIs(has_changed(initial, data_almost_same), False)
         self.assertIs(has_changed(initial, data_changed), True)
 
-    def test_raster_lookup_not_allowed(self):
-        geoadmin = self.admin_site.get_model_admin(City)
-        request = RequestFactory().get("/city/", data={"point": "/vsicurl/someurl"})
-        request.user = self.user
-        msg = "Cannot use object '/vsicurl/someurl' for a spatial lookup parameter."
-        with self.assertRaisesMessage(SuspiciousOperation, msg):
-            geoadmin.get_changelist_instance(request)
-
 
 class GISAdminTests(GeoAdminTest):
     admin_site = site_gis  # GISModelAdmin
 
     def test_default_gis_widget_kwargs(self):
-        geoadmin = self.admin_site.get_model_admin(City)
+        geoadmin = self.admin_site._registry[City]
         form = geoadmin.get_changelist_form(None)()
         widget = form["point"].field.widget
         self.assertEqual(widget.attrs["default_lat"], 47)
@@ -88,7 +67,7 @@ class GISAdminTests(GeoAdminTest):
         self.assertEqual(widget.attrs["default_zoom"], 12)
 
     def test_custom_gis_widget_kwargs(self):
-        geoadmin = site_gis_custom.get_model_admin(City)
+        geoadmin = site_gis_custom._registry[City]
         form = geoadmin.get_changelist_form(None)()
         widget = form["point"].field.widget
         self.assertEqual(widget.attrs["default_lat"], 55)

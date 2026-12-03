@@ -3,7 +3,6 @@ import sys
 import unittest
 
 from django.contrib.admin import (
-    AdminSite,
     AllValuesFieldListFilter,
     BooleanFieldListFilter,
     EmptyFieldListFilter,
@@ -11,19 +10,17 @@ from django.contrib.admin import (
     ModelAdmin,
     RelatedOnlyFieldListFilter,
     SimpleListFilter,
+    site,
 )
 from django.contrib.admin.filters import FacetsMixin
 from django.contrib.admin.options import IncorrectLookupParameters, ShowFacets
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import User
 from django.core.exceptions import ImproperlyConfigured
-from django.db import connection, models
+from django.db import connection
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 
 from .models import Book, Bookmark, Department, Employee, ImprovedBook, TaggedItem
-
-site = AdminSite(name="test_adminfilters")
-site.register(User, UserAdmin)
 
 
 def select_by(dictlist, key, value):
@@ -157,30 +154,6 @@ class EmployeeNameCustomDividerFilter(FieldListFilter):
         return [self.lookup_kwarg]
 
 
-class DepartmentOwnershipListFilter(SimpleListFilter):
-    title = "Department Ownership"
-    parameter_name = "department_ownership"
-
-    def lookups(self, request, model_admin):
-        return [
-            ("DEV_OWNED", "Owned by Dev Department"),
-            ("OTHER", "Other"),
-        ]
-
-    def queryset(self, request, queryset):
-        queryset = queryset.annotate(
-            owned_book_count=models.Count(
-                "employee__department",
-                filter=models.Q(employee__department__code="DEV"),
-            ),
-        )
-
-        if self.value() == "DEV_OWNED":
-            return queryset.filter(owned_book_count__gt=0)
-        elif self.value() == "OTHER":
-            return queryset.filter(owned_book_count=0)
-
-
 class CustomUserAdmin(UserAdmin):
     list_filter = ("books_authored", "books_contributed")
 
@@ -256,7 +229,6 @@ class DecadeFilterBookAdmin(ModelAdmin):
         ("author__email", AllValuesFieldListFilter),
         ("contributors", RelatedOnlyFieldListFilter),
         ("category", EmptyFieldListFilter),
-        DepartmentOwnershipListFilter,
     )
     ordering = ("-id",)
 
@@ -364,14 +336,6 @@ class ListFiltersTests(TestCase):
         cls.bob = User.objects.create_user("bob", "bob@example.com")
         cls.lisa = User.objects.create_user("lisa", "lisa@example.com")
 
-        # Departments
-        cls.dev = Department.objects.create(code="DEV", description="Development")
-        cls.design = Department.objects.create(code="DSN", description="Design")
-
-        # Employees
-        cls.john = Employee.objects.create(name="John Blue", department=cls.dev)
-        cls.jack = Employee.objects.create(name="Jack Red", department=cls.design)
-
         # Books
         cls.djangonaut_book = Book.objects.create(
             title="Djangonaut: an art of living",
@@ -381,7 +345,6 @@ class ListFiltersTests(TestCase):
             date_registered=cls.today,
             availability=True,
             category="non-fiction",
-            employee=cls.john,
         )
         cls.bio_book = Book.objects.create(
             title="Django: a biography",
@@ -391,7 +354,6 @@ class ListFiltersTests(TestCase):
             no=207,
             availability=False,
             category="fiction",
-            employee=cls.john,
         )
         cls.django_book = Book.objects.create(
             title="The Django Book",
@@ -401,7 +363,6 @@ class ListFiltersTests(TestCase):
             date_registered=cls.today,
             no=103,
             availability=True,
-            employee=cls.jack,
         )
         cls.guitar_book = Book.objects.create(
             title="Guitar for dummies",
@@ -412,6 +373,14 @@ class ListFiltersTests(TestCase):
             category="",
         )
         cls.guitar_book.contributors.set([cls.bob, cls.lisa])
+
+        # Departments
+        cls.dev = Department.objects.create(code="DEV", description="Development")
+        cls.design = Department.objects.create(code="DSN", description="Design")
+
+        # Employees
+        cls.john = Employee.objects.create(name="John Blue", department=cls.dev)
+        cls.jack = Employee.objects.create(name="Jack Red", department=cls.design)
 
     def assertChoicesDisplay(self, choices, expected_displays):
         for choice, expected_display in zip(choices, expected_displays, strict=True):
@@ -703,7 +672,7 @@ class ListFiltersTests(TestCase):
         choice = select_by(filterspec.choices(changelist), "display", "alfred")
         self.assertIs(choice["selected"], True)
         self.assertEqual(
-            choice["query_string"], "?author__id__exact=%s" % self.alfred.pk
+            choice["query_string"], "?author__id__exact=%d" % self.alfred.pk
         )
 
     def test_relatedfieldlistfilter_foreignkey_ordering(self):
@@ -806,7 +775,7 @@ class ListFiltersTests(TestCase):
         choice = select_by(filterspec.choices(changelist), "display", "bob")
         self.assertIs(choice["selected"], True)
         self.assertEqual(
-            choice["query_string"], "?contributors__id__exact=%s" % self.bob.pk
+            choice["query_string"], "?contributors__id__exact=%d" % self.bob.pk
         )
 
     def test_relatedfieldlistfilter_reverse_relationships(self):
@@ -842,7 +811,7 @@ class ListFiltersTests(TestCase):
         )
         self.assertIs(choice["selected"], True)
         self.assertEqual(
-            choice["query_string"], "?books_authored__id__exact=%s" % self.bio_book.pk
+            choice["query_string"], "?books_authored__id__exact=%d" % self.bio_book.pk
         )
 
         # M2M relationship -----
@@ -876,7 +845,7 @@ class ListFiltersTests(TestCase):
         self.assertIs(choice["selected"], True)
         self.assertEqual(
             choice["query_string"],
-            "?books_contributed__id__exact=%s" % self.django_book.pk,
+            "?books_contributed__id__exact=%d" % self.django_book.pk,
         )
 
         # With one book, the list filter should appear because there is also a
@@ -913,8 +882,7 @@ class ListFiltersTests(TestCase):
         request.user = self.alfred
         changelist = modeladmin.get_changelist_instance(request)
 
-        # Make sure that only actual authors are present in author's list
-        # filter
+        # Make sure that only actual authors are present in author's list filter
         filterspec = changelist.get_filters(request)[0][4]
         expected = [(self.alfred.pk, "alfred"), (self.bob.pk, "bob")]
         self.assertEqual(sorted(filterspec.lookup_choices), sorted(expected))
@@ -937,7 +905,6 @@ class ListFiltersTests(TestCase):
             filterspec.lookup_choices,
             [
                 (self.djangonaut_book.pk, "Djangonaut: an art of living"),
-                (self.bio_book.pk, "Django: a biography"),
                 (self.django_book.pk, "The Django Book"),
             ],
         )
@@ -1033,8 +1000,7 @@ class ListFiltersTests(TestCase):
         request.user = self.alfred
         changelist = modeladmin.get_changelist_instance(request)
 
-        # Make sure that only actual contributors are present in contrib's list
-        # filter
+        # Make sure that only actual contributors are present in contrib's list filter
         filterspec = changelist.get_filters(request)[0][5]
         expected = [(self.bob.pk, "bob"), (self.lisa.pk, "lisa")]
         self.assertEqual(sorted(filterspec.lookup_choices), sorted(expected))
@@ -1196,15 +1162,6 @@ class ListFiltersTests(TestCase):
         modeladmin = BookAdmin(Book, site)
         request = self.request_factory.get(
             "/", {"author__id__exact": "StringNotInteger!"}
-        )
-        request.user = self.alfred
-        with self.assertRaises(IncorrectLookupParameters):
-            modeladmin.get_changelist_instance(request)
-
-    def test_fieldlistfilter_multiple_invalid_lookup_parameters(self):
-        modeladmin = BookAdmin(Book, site)
-        request = self.request_factory.get(
-            "/", {"author__id__exact": f"{self.alfred.pk},{self.bob.pk}"}
         )
         request.user = self.alfred
         with self.assertRaises(IncorrectLookupParameters):
@@ -1441,8 +1398,6 @@ class ListFiltersTests(TestCase):
             ["All", "bob (1)", "lisa (1)", "??? (3)"],
             # EmptyFieldListFilter.
             ["All", "Empty (2)", "Not empty (2)"],
-            # SimpleListFilter with join relations.
-            ["All", "Owned by Dev Department (2)", "Other (2)"],
         ]
         for filterspec, expected_displays in zip(filters, tests, strict=True):
             with self.subTest(filterspec.__class__.__name__):
@@ -1518,8 +1473,6 @@ class ListFiltersTests(TestCase):
             ["All", "bob (0)", "lisa (0)", "??? (2)"],
             # EmptyFieldListFilter.
             ["All", "Empty (0)", "Not empty (2)"],
-            # SimpleListFilter with join relations.
-            ["All", "Owned by Dev Department (2)", "Other (0)"],
         ]
         for filterspec, expected_displays in zip(filters, tests, strict=True):
             with self.subTest(filterspec.__class__.__name__):
@@ -1563,8 +1516,6 @@ class ListFiltersTests(TestCase):
             ["All", "bob", "lisa", "???"],
             # EmptyFieldListFilter.
             ["All", "Empty", "Not empty"],
-            # SimpleListFilter with join relations.
-            ["All", "Owned by Dev Department", "Other"],
         ]
         for filterspec, expected_displays in zip(filters, tests, strict=True):
             with self.subTest(filterspec.__class__.__name__):
@@ -1572,100 +1523,6 @@ class ListFiltersTests(TestCase):
                     filterspec.choices(changelist),
                     expected_displays,
                 )
-
-    def test_multi_related_field_filter(self):
-        modeladmin = DecadeFilterBookAdmin(Book, site)
-        request = self.request_factory.get(
-            "/",
-            [("author__id__exact", self.alfred.pk), ("author__id__exact", self.bob.pk)],
-        )
-        request.user = self.alfred
-        changelist = modeladmin.get_changelist_instance(request)
-        queryset = changelist.get_queryset(request)
-        self.assertSequenceEqual(
-            queryset,
-            list(
-                Book.objects.filter(
-                    author__pk__in=[self.alfred.pk, self.bob.pk]
-                ).order_by("-id")
-            ),
-        )
-        filterspec = changelist.get_filters(request)[0][0]
-        choices = list(filterspec.choices(changelist))
-        expected_choice_values = [
-            ("All", False, "?"),
-            ("alfred", True, f"?author__id__exact={self.alfred.pk}"),
-            ("bob", True, f"?author__id__exact={self.bob.pk}"),
-            ("lisa", False, f"?author__id__exact={self.lisa.pk}"),
-        ]
-        for i, (display, selected, query_string) in enumerate(expected_choice_values):
-            self.assertEqual(choices[i]["display"], display)
-            self.assertIs(choices[i]["selected"], selected)
-            self.assertEqual(choices[i]["query_string"], query_string)
-
-    def test_multi_choice_field_filter(self):
-        modeladmin = DecadeFilterBookAdmin(Book, site)
-        request = self.request_factory.get(
-            "/",
-            [("category__exact", "non-fiction"), ("category__exact", "fiction")],
-        )
-        request.user = self.alfred
-        changelist = modeladmin.get_changelist_instance(request)
-        queryset = changelist.get_queryset(request)
-        self.assertSequenceEqual(
-            queryset,
-            list(
-                Book.objects.filter(category__in=["non-fiction", "fiction"]).order_by(
-                    "-id"
-                )
-            ),
-        )
-        filterspec = changelist.get_filters(request)[0][3]
-        choices = list(filterspec.choices(changelist))
-        expected_choice_values = [
-            ("All", False, "?"),
-            ("Non-Fictional", True, "?category__exact=non-fiction"),
-            ("Fictional", True, "?category__exact=fiction"),
-            ("We don't know", False, "?category__exact="),
-            ("Not categorized", False, "?category__isnull=True"),
-        ]
-        for i, (display, selected, query_string) in enumerate(expected_choice_values):
-            self.assertEqual(choices[i]["display"], display)
-            self.assertIs(choices[i]["selected"], selected)
-            self.assertEqual(choices[i]["query_string"], query_string)
-
-    def test_multi_all_values_field_filter(self):
-        modeladmin = DecadeFilterBookAdmin(Book, site)
-        request = self.request_factory.get(
-            "/",
-            [
-                ("author__email", "bob@example.com"),
-                ("author__email", "lisa@example.com"),
-            ],
-        )
-        request.user = self.alfred
-        changelist = modeladmin.get_changelist_instance(request)
-        queryset = changelist.get_queryset(request)
-        self.assertSequenceEqual(
-            queryset,
-            list(
-                Book.objects.filter(
-                    author__email__in=["bob@example.com", "lisa@example.com"]
-                ).order_by("-id")
-            ),
-        )
-        filterspec = changelist.get_filters(request)[0][5]
-        choices = list(filterspec.choices(changelist))
-        expected_choice_values = [
-            ("All", False, "?"),
-            ("alfred@example.com", False, "?author__email=alfred%40example.com"),
-            ("bob@example.com", True, "?author__email=bob%40example.com"),
-            ("lisa@example.com", True, "?author__email=lisa%40example.com"),
-        ]
-        for i, (display, selected, query_string) in enumerate(expected_choice_values):
-            self.assertEqual(choices[i]["display"], display)
-            self.assertIs(choices[i]["selected"], selected)
-            self.assertEqual(choices[i]["query_string"], query_string)
 
     def test_two_characters_long_field(self):
         """

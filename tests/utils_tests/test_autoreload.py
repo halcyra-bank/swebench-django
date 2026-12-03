@@ -228,6 +228,32 @@ class TestChildArguments(SimpleTestCase):
         )
 
     @mock.patch("__main__.__spec__", None)
+    @mock.patch("sys.warnoptions", [])
+    def test_exe_fallback(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            exe_path = Path(tmpdir) / "django-admin.exe"
+            exe_path.touch()
+            with mock.patch("sys.argv", [exe_path.with_suffix(""), "runserver"]):
+                self.assertEqual(
+                    autoreload.get_child_arguments(), [exe_path, "runserver"]
+                )
+
+    @mock.patch("__main__.__spec__", None)
+    @mock.patch("sys.warnoptions", [])
+    @mock.patch("sys._xoptions", {})
+    def test_entrypoint_fallback(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path = Path(tmpdir) / "django-admin-script.py"
+            script_path.touch()
+            with mock.patch(
+                "sys.argv", [script_path.with_name("django-admin"), "runserver"]
+            ):
+                self.assertEqual(
+                    autoreload.get_child_arguments(),
+                    [sys.executable, script_path, "runserver"],
+                )
+
+    @mock.patch("__main__.__spec__", None)
     @mock.patch("sys.argv", ["does-not-exist", "runserver"])
     @mock.patch("sys.warnoptions", [])
     def test_raises_runtimeerror(self):
@@ -246,51 +272,6 @@ class TestChildArguments(SimpleTestCase):
                 autoreload.get_child_arguments(),
                 [sys.executable, __file__, "runserver"],
             )
-
-
-class TestDjangoChildArguments(SimpleTestCase):
-    command = "django"
-
-    @mock.patch("__main__.__spec__", None)
-    @mock.patch("sys.warnoptions", [])
-    def test_exe_fallback(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            exe_path = Path(tmpdir) / f"{self.command}.exe"
-            exe_path.touch()
-            with mock.patch("sys.argv", [exe_path.with_suffix(""), "runserver"]):
-                self.assertEqual(
-                    autoreload.get_child_arguments(), [exe_path, "runserver"]
-                )
-
-    @mock.patch("sys.warnoptions", [])
-    @mock.patch.dict(sys.modules, {"__main__": django.__main__})
-    def test_use_exe_when_main_spec(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            exe_path = Path(tmpdir) / f"{self.command}.exe"
-            exe_path.touch()
-            with mock.patch("sys.argv", [exe_path.with_suffix(""), "runserver"]):
-                self.assertEqual(
-                    autoreload.get_child_arguments(), [exe_path, "runserver"]
-                )
-
-    @mock.patch("__main__.__spec__", None)
-    @mock.patch("sys.warnoptions", [])
-    @mock.patch("sys._xoptions", {})
-    def test_entrypoint_fallback(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            script_path = Path(tmpdir) / f"{self.command}-script.py"
-            script_path.touch()
-            with mock.patch(
-                "sys.argv", [script_path.with_name(self.command), "runserver"]
-            ):
-                self.assertEqual(
-                    autoreload.get_child_arguments(),
-                    [sys.executable, script_path, "runserver"],
-                )
-
-
-class TestDjangoAdminChildArguments(TestDjangoChildArguments):
-    command = "django-admin"
 
 
 class TestUtilities(SimpleTestCase):
@@ -323,11 +304,13 @@ class TestCommonRoots(SimpleTestCase):
 
 class TestSysPathDirectories(SimpleTestCase):
     def setUp(self):
-        _directory = tempfile.TemporaryDirectory()
-        self.addCleanup(_directory.cleanup)
-        self.directory = Path(_directory.name).resolve(strict=True).absolute()
+        self._directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self._directory.name).resolve(strict=True).absolute()
         self.file = self.directory / "test"
         self.file.touch()
+
+    def tearDown(self):
+        self._directory.cleanup()
 
     def test_sys_paths_with_directories(self):
         with extend_sys_path(str(self.file)):
@@ -442,18 +425,6 @@ class TestCheckErrors(SimpleTestCase):
                 autoreload._exception = None
         self.assertEqual(mocked_error_files.append.call_count, 1)
 
-    def test_urlconf_exception_is_used_as_cause(self):
-        urlconf_exc = ValueError("Error")
-        fake_method = mock.MagicMock(side_effect=RuntimeError())
-        wrapped = autoreload.check_errors(fake_method)
-        with mock.patch.object(autoreload, "_url_module_exception", urlconf_exc):
-            try:
-                with self.assertRaises(RuntimeError) as cm:
-                    wrapped()
-            finally:
-                autoreload._exception = None
-        self.assertIs(cm.exception.__cause__, urlconf_exc)
-
 
 class TestRaiseLastException(SimpleTestCase):
     @mock.patch("django.utils.autoreload._exception", None)
@@ -555,65 +526,20 @@ class RestartWithReloaderTests(SimpleTestCase):
                 [self.executable, "-Wall", "-m", "django"] + argv[1:],
             )
 
-    def test_propagates_unbuffered_from_parent(self):
-        for args in ("-u", "-Iuv"):
-            with self.subTest(args=args):
-                with mock.patch.dict(os.environ, {}, clear=True):
-                    with tempfile.TemporaryDirectory() as d:
-                        script = Path(d) / "manage.py"
-                        script.touch()
-                        mock_call = self.patch_autoreload([str(script), "runserver"])
-                        with (
-                            mock.patch("__main__.__spec__", None),
-                            mock.patch.object(
-                                autoreload.sys,
-                                "orig_argv",
-                                [self.executable, args, str(script), "runserver"],
-                            ),
-                        ):
-                            autoreload.restart_with_reloader()
-                    env = mock_call.call_args.kwargs["env"]
-                    self.assertEqual(env.get("PYTHONUNBUFFERED"), "1")
-
-    def test_does_not_propagate_unbuffered_from_parent(self):
-        for args in (
-            "-Xdev",
-            "-Xfaulthandler",
-            "--user",
-            "-Wall",
-            "-Wdefault",
-            "-Wignore::UserWarning",
-        ):
-            with self.subTest(args=args):
-                with mock.patch.dict(os.environ, {}, clear=True):
-                    with tempfile.TemporaryDirectory() as d:
-                        script = Path(d) / "manage.py"
-                        script.touch()
-                        mock_call = self.patch_autoreload([str(script), "runserver"])
-                        with (
-                            mock.patch("__main__.__spec__", None),
-                            mock.patch.object(
-                                autoreload.sys,
-                                "orig_argv",
-                                [self.executable, args, str(script), "runserver"],
-                            ),
-                        ):
-                            autoreload.restart_with_reloader()
-                    env = mock_call.call_args.kwargs["env"]
-                    self.assertIsNone(env.get("PYTHONUNBUFFERED"))
-
 
 class ReloaderTests(SimpleTestCase):
     RELOADER_CLS = None
 
     def setUp(self):
-        _tempdir = tempfile.TemporaryDirectory()
-        self.tempdir = Path(_tempdir.name).resolve(strict=True).absolute()
+        self._tempdir = tempfile.TemporaryDirectory()
+        self.tempdir = Path(self._tempdir.name).resolve(strict=True).absolute()
         self.existing_file = self.ensure_file(self.tempdir / "test.py")
         self.nonexistent_file = (self.tempdir / "does_not_exist.py").absolute()
         self.reloader = self.RELOADER_CLS()
-        self.addCleanup(self.reloader.stop)
-        self.addCleanup(_tempdir.cleanup)
+
+    def tearDown(self):
+        self._tempdir.cleanup()
+        self.reloader.stop()
 
     def ensure_file(self, path):
         path.parent.mkdir(exist_ok=True, parents=True)

@@ -1,7 +1,5 @@
-import ipaddress
 import re
 import types
-import warnings
 from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest import TestCase, mock
@@ -11,7 +9,6 @@ from django.core.files.base import ContentFile
 from django.core.validators import (
     BaseValidator,
     DecimalValidator,
-    DomainNameValidator,
     EmailValidator,
     FileExtensionValidator,
     MaxLengthValidator,
@@ -24,7 +21,6 @@ from django.core.validators import (
     URLValidator,
     int_list_validator,
     validate_comma_separated_integer_list,
-    validate_domain_name,
     validate_email,
     validate_image_file_extension,
     validate_integer,
@@ -34,8 +30,7 @@ from django.core.validators import (
     validate_slug,
     validate_unicode_slug,
 )
-from django.test import SimpleTestCase, ignore_warnings
-from django.utils.deprecation import RemovedInDjango2029Warning
+from django.test import SimpleTestCase
 
 try:
     from PIL import Image  # noqa
@@ -111,7 +106,6 @@ VALID_URLS = [
     "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     "ddddddddddddddddd:password@example.com:8080",
-    "http://userid:password" + "d" * 2000 + "@example.aaaaaaaaaaaaa.com",
     "http://142.42.1.1/",
     "http://142.42.1.1:8080/",
     "http://➡.ws/䨹",
@@ -129,7 +123,6 @@ VALID_URLS = [
     "http://مثال.إختبار",
     "http://例子.测试",
     "http://उदाहरण.परीक्षा",
-    "https://މިހާރު.com",  # (valid in IDNA 2008 but not IDNA 2003)
     "http://-.~_!$&'()*+,;=%40:80%2f@example.com",
     "http://xn--7sbb4ac0ad0be6cf.xn--p1ai",
     "http://1337.net",
@@ -243,7 +236,6 @@ INVALID_URLS = [
     "aaaaaa.com",
     "http://example.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     "aaaaaa",
-    "http://example." + ("a" * 63 + ".") * 1000 + "com",
     "http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaa."
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaa"
     "aaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaa"
@@ -267,10 +259,6 @@ INVALID_URLS = [
     "http://[::\rffff:192.9.5.5]",
     "http://\twww.djangoproject.com/",
     "http://\t[::ffff:192.9.5.5]",
-    # Null characters are not accepted.
-    "http://www.djangoproject.com/\x00",
-    "http://www.django\x00project.com/",
-    "http://www.djangoproject.com/\x00@example.com/",
     # Trailing junk does not take forever to reject.
     "http://www.asdasdasdasdsadfm.com.br ",
     "http://www.asdasdasdasdsadfm.com.br z",
@@ -303,7 +291,6 @@ TEST_DATA = [
     (validate_email, "example@%s.%s.atm" % ("a" * 63, "b" * 10), None),
     (validate_email, "example@atm.%s" % ("a" * 64), ValidationError),
     (validate_email, "example@%s.atm.%s" % ("b" * 64, "a" * 63), ValidationError),
-    (validate_email, "example@%scom" % (("a" * 63 + ".") * 100), ValidationError),
     (validate_email, None, ValidationError),
     (validate_email, "", ValidationError),
     (validate_email, "abc", ValidationError),
@@ -326,20 +313,6 @@ TEST_DATA = [
     (validate_email, "example@inv-.alid-.com", ValidationError),
     (validate_email, "example@inv-.-alid.com", ValidationError),
     (validate_email, 'test@example.com\n\n<script src="x.js">', ValidationError),
-    (validate_email, "email@xn--4ca9at.com", None),
-    (validate_email, "email@öäü.com", None),
-    (validate_email, "email@עִתוֹן.example.il", None),
-    (validate_email, "email@މިހާރު.example.mv", None),
-    (validate_email, "email@漢字.example.com", None),
-    (validate_email, "editor@މިހާރު.example.mv", None),
-    (validate_email, "@domain.com", ValidationError),
-    (validate_email, "email.domain.com", ValidationError),
-    (validate_email, "email@domain@domain.com", ValidationError),
-    (validate_email, "email@domain..com", ValidationError),
-    (validate_email, "email@.domain.com", ValidationError),
-    (validate_email, "email@-domain.com", ValidationError),
-    (validate_email, "email@domain-.com", ValidationError),
-    (validate_email, "email@domain.com-", ValidationError),
     # Quoted-string format (CR not allowed)
     (validate_email, '"\\\011"@here.com', None),
     (validate_email, '"\\\012"@here.com', ValidationError),
@@ -405,25 +378,15 @@ TEST_DATA = [
     (validate_ipv6_address, "fe80::1", None),
     (validate_ipv6_address, "::1", None),
     (validate_ipv6_address, "1:2:3:4:5:6:7:8", None),
-    (validate_ipv6_address, ipaddress.IPv6Address("::ffff:2.125.160.216"), None),
-    (validate_ipv6_address, ipaddress.IPv6Address("fe80::1"), None),
-    (validate_ipv6_address, Decimal("33.1"), ValidationError),
-    (validate_ipv6_address, 9.22, ValidationError),
     (validate_ipv6_address, "1:2", ValidationError),
     (validate_ipv6_address, "::zzz", ValidationError),
     (validate_ipv6_address, "12345::", ValidationError),
     (validate_ipv46_address, "1.1.1.1", None),
     (validate_ipv46_address, "255.0.0.0", None),
     (validate_ipv46_address, "0.0.0.0", None),
-    (validate_ipv46_address, ipaddress.IPv4Address("1.1.1.1"), None),
-    (validate_ipv46_address, ipaddress.IPv4Address("255.0.0.0"), None),
     (validate_ipv46_address, "fe80::1", None),
     (validate_ipv46_address, "::1", None),
     (validate_ipv46_address, "1:2:3:4:5:6:7:8", None),
-    (validate_ipv46_address, ipaddress.IPv6Address("::ffff:2.125.160.216"), None),
-    (validate_ipv46_address, ipaddress.IPv6Address("fe80::1"), None),
-    (validate_ipv46_address, Decimal("33.1"), ValidationError),
-    (validate_ipv46_address, 9.22, ValidationError),
     (validate_ipv46_address, "256.1.1.1", ValidationError),
     (validate_ipv46_address, "25.1.1.", ValidationError),
     (validate_ipv46_address, "25,1,1,1", ValidationError),
@@ -488,39 +451,11 @@ TEST_DATA = [
     (StepValueValidator(3), 1, ValidationError),
     (StepValueValidator(3), 8, ValidationError),
     (StepValueValidator(3), 9, None),
-    (StepValueValidator(2), 4, None),
-    (StepValueValidator(2, offset=1), 3, None),
-    (StepValueValidator(2, offset=1), 4, ValidationError),
     (StepValueValidator(0.001), 0.55, None),
     (StepValueValidator(0.001), 0.5555, ValidationError),
-    (StepValueValidator(0.001, offset=0.0005), 0.5555, None),
-    (StepValueValidator(0.001, offset=0.0005), 0.555, ValidationError),
     (StepValueValidator(Decimal(0.02)), 0.88, None),
     (StepValueValidator(Decimal(0.02)), Decimal(0.88), None),
     (StepValueValidator(Decimal(0.02)), Decimal(0.77), ValidationError),
-    (StepValueValidator(Decimal(0.02), offset=Decimal(0.01)), Decimal(0.77), None),
-    (StepValueValidator(Decimal(2.0), offset=Decimal(0.1)), Decimal(0.1), None),
-    (
-        StepValueValidator(Decimal(0.02), offset=Decimal(0.01)),
-        Decimal(0.88),
-        ValidationError,
-    ),
-    (StepValueValidator(Decimal("1.2"), offset=Decimal("2.2")), Decimal("3.4"), None),
-    (
-        StepValueValidator(Decimal("1.2"), offset=Decimal("2.2")),
-        Decimal("1.2"),
-        ValidationError,
-    ),
-    (
-        StepValueValidator(Decimal("-1.2"), offset=Decimal("2.2")),
-        Decimal("1.1"),
-        ValidationError,
-    ),
-    (
-        StepValueValidator(Decimal("-1.2"), offset=Decimal("2.2")),
-        Decimal("1.0"),
-        None,
-    ),
     (URLValidator(EXTENDED_SCHEMES), "file://localhost/path", None),
     (URLValidator(EXTENDED_SCHEMES), "git://example.com/", None),
     (
@@ -652,52 +587,6 @@ TEST_DATA = [
     (ProhibitNullCharactersValidator(), "\x00something", ValidationError),
     (ProhibitNullCharactersValidator(), "something", None),
     (ProhibitNullCharactersValidator(), None, None),
-    (validate_domain_name, "000000.org", None),
-    (validate_domain_name, "python.org", None),
-    (validate_domain_name, "python.co.uk", None),
-    (validate_domain_name, "python.tk", None),
-    (validate_domain_name, "domain.with.idn.tld.उदाहरण.परीक्ष", None),
-    (validate_domain_name, "ıçğü.com", None),
-    (validate_domain_name, "xn--7ca6byfyc.com", None),
-    (validate_domain_name, "hg.python.org", None),
-    (validate_domain_name, "python.xyz", None),
-    (validate_domain_name, "djangoproject.com", None),
-    (validate_domain_name, "DJANGOPROJECT.COM", None),
-    (validate_domain_name, "spam.eggs", None),
-    (validate_domain_name, "python-python.com", None),
-    (validate_domain_name, "python.name.uk", None),
-    (validate_domain_name, "python.tips", None),
-    (validate_domain_name, "例子.测试", None),
-    (validate_domain_name, "dashinpunytld.xn---c", None),
-    (validate_domain_name, "python..org", ValidationError),
-    (validate_domain_name, "python-.org", ValidationError),
-    (validate_domain_name, "example.com\n", ValidationError),
-    (validate_domain_name, "example.com\r\n", ValidationError),
-    (validate_domain_name, "too-long-name." * 20 + "com", ValidationError),
-    (validate_domain_name, "stupid-name试", ValidationError),
-    (validate_domain_name, "255.0.0.0", ValidationError),
-    (validate_domain_name, "fe80::1", ValidationError),
-    (validate_domain_name, "1:2:3:4:5:6:7:8", ValidationError),
-    (DomainNameValidator(accept_idna=False), "non-idna-domain-name-passes.com", None),
-    (
-        DomainNameValidator(accept_idna=False),
-        "domain.with.idn.tld.उदाहरण.परीक्ष",
-        ValidationError,
-    ),
-    (DomainNameValidator(accept_idna=False), "ıçğü.com", ValidationError),
-    (DomainNameValidator(accept_idna=False), "example.com\n", ValidationError),
-    (DomainNameValidator(accept_idna=False), "example.com\r\n", ValidationError),
-    (DomainNameValidator(accept_idna=False), "not-domain-name", ValidationError),
-    (
-        DomainNameValidator(accept_idna=False),
-        "not-domain-name, but-has-domain-name-suffix.com",
-        ValidationError,
-    ),
-    (
-        DomainNameValidator(accept_idna=False),
-        "not-domain-name.com, but has domain prefix",
-        ValidationError,
-    ),
 ]
 
 # Add valid and invalid URL tests.
@@ -763,268 +652,6 @@ class TestValidators(SimpleTestCase):
             v("djangoproject.com")
 
 
-class EmailValidatorTests(SimpleTestCase):
-    def test_invalid_domain_error(self):
-        with self.assertRaises(ValidationError) as cm:
-            EmailValidator()("local@invalid_domain")
-        self.assertEqual(cm.exception.code, "invalid")
-        self.assertEqual(
-            cm.exception.params,
-            {"value": "local@invalid_domain", "domain": "invalid_domain"},
-        )
-
-    def test_invalid_username_error(self):
-        with self.assertRaises(ValidationError) as cm:
-            EmailValidator()("not valid@example.com")
-        self.assertEqual(cm.exception.code, "invalid")
-        self.assertEqual(
-            cm.exception.params,
-            {"value": "not valid@example.com", "username": "not valid"},
-        )
-
-    def test_validate_domain_override(self):
-        class ExampleComDomainValidator(EmailValidator):
-            def validate_domain(self, domain, value):
-                if domain != "example.com":
-                    raise ValidationError(self.message, code=self.code)
-
-        validator = ExampleComDomainValidator()
-        self.assertIsNone(validator("local@example.com"))
-        with self.assertRaises(ValidationError):
-            validator("local@example.org")
-
-    def test_validate_username_override(self):
-        class NotAdminUsernameValidator(EmailValidator):
-            def validate_username(self, username, value):
-                if username == "admin":
-                    raise ValidationError(self.message, code=self.code)
-
-        validator = NotAdminUsernameValidator()
-        self.assertIsNone(validator("other@example.com"))
-        with self.assertRaises(ValidationError):
-            validator("admin@example.com")
-
-    def test_validate_override(self):
-        class UsernameMatchingDomainValidator(EmailValidator):
-            def validate(self, value, username, domain):
-                super().validate(value, username, domain)
-                # Require the username to match the domain's leftmost label.
-                if username != domain.split(".")[0]:
-                    raise ValidationError(self.message, code=self.code)
-
-        validator = UsernameMatchingDomainValidator()
-        self.assertIsNone(validator("example@example.com"))
-        with self.assertRaises(ValidationError):
-            validator("admin@example.com")
-
-    def test_parse_address(self):
-        validator = EmailValidator()
-        username, domain = validator.parse_address("local@example.com")
-        self.assertEqual((username, domain), ("local", "example.com"))
-        # Unparseable or oversized values raise ValidationError.
-        for value in ["", "no-at-sign", "local@" + "d" * 320]:
-            with self.subTest(value=value):
-                with self.assertRaises(ValidationError):
-                    validator.parse_address(value)
-
-    def test_parse_address_override(self):
-        class SplitOnFirstAtValidator(EmailValidator):
-            def parse_address(self, value):
-                # Split on the first "@" instead of the last.
-                return value.split("@", 1)
-
-        with self.assertRaises(ValidationError) as cm:
-            SplitOnFirstAtValidator()("a@b@example.com")
-        self.assertEqual(cm.exception.params["domain"], "b@example.com")
-
-    def test_validate_domain_override_can_raise_custom_error(self):
-        class CustomDomainErrorValidator(EmailValidator):
-            def validate_domain(self, domain, value):
-                try:
-                    super().validate_domain(domain, value)
-                except ValidationError:
-                    raise ValidationError(
-                        "%(domain)s is not allowed.",
-                        code="invalid_domain",
-                        params={"value": value, "domain": domain},
-                    ) from None
-
-        with self.assertRaises(ValidationError) as cm:
-            CustomDomainErrorValidator()("local@invalid_domain")
-        self.assertEqual(cm.exception.messages, ["invalid_domain is not allowed."])
-        self.assertEqual(cm.exception.code, "invalid_domain")
-        self.assertEqual(
-            cm.exception.params,
-            {"value": "local@invalid_domain", "domain": "invalid_domain"},
-        )
-
-    def test_validate_username_override_can_raise_custom_error(self):
-        class CustomUsernameErrorValidator(EmailValidator):
-            def validate_username(self, username, value):
-                try:
-                    super().validate_username(username, value)
-                except ValidationError:
-                    raise ValidationError(
-                        "%(username)s is not a valid local part.",
-                        code="invalid_username",
-                        params={"value": value, "username": username},
-                    ) from None
-
-        with self.assertRaises(ValidationError) as cm:
-            CustomUsernameErrorValidator()("not valid@example.com")
-        self.assertEqual(
-            cm.exception.messages, ["not valid is not a valid local part."]
-        )
-        self.assertEqual(cm.exception.code, "invalid_username")
-        self.assertEqual(
-            cm.exception.params,
-            {"value": "not valid@example.com", "username": "not valid"},
-        )
-
-    def test_subclass_without_overrides(self):
-        class PlainEmailValidator(EmailValidator):
-            pass
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", RemovedInDjango2029Warning)
-            validator = PlainEmailValidator()
-            self.assertIsNone(validator("local@example.com"))
-            with self.assertRaises(ValidationError):
-                validator("local@invalid_domain")
-
-    def test_validate_domain_allows_allowlisted_domain(self):
-        validator = EmailValidator()
-        # Allowlisted domains are accepted even if failing the domain regex.
-        self.assertIsNone(validator.validate_domain("localhost", "local@localhost"))
-        # A non-allowlisted domain that fails the regex still raises.
-        with self.assertRaises(ValidationError):
-            validator.validate_domain("invalid_domain", "local@invalid_domain")
-
-
-# RemovedInDjango2029Warning.
-class EmailValidatorDeprecationTests(SimpleTestCase):
-    def test_legacy_validate_domain_part_override_warns(self):
-        # The deprecated override is detected once, when the class is defined.
-        with self.assertWarnsMessage(
-            RemovedInDjango2029Warning,
-            EmailValidator.validate_domain_part_deprecated_msg,
-        ):
-
-            class LegacyEmailValidator(EmailValidator):
-                def validate_domain_part(self, domain_part):
-                    return domain_part == "example.com"
-
-    def test_legacy_validate_domain_part_override_with_super_warns_once(self):
-        with warnings.catch_warnings(record=True) as recorded:
-            warnings.simplefilter("always")
-
-            class LegacyEmailValidator(EmailValidator):
-                def validate_domain_part(self, domain_part):
-                    return super().validate_domain_part(domain_part)
-
-            LegacyEmailValidator()("local@example.com")
-        relevant = [w for w in recorded if w.category is RemovedInDjango2029Warning]
-        self.assertEqual(len(relevant), 1)
-
-    def test_call_override_using_stock_validate_domain_part_warns(self):
-        # A subclass that overrides __call__ and calls the inherited
-        # validate_domain_part() should be warned that it is deprecated.
-        class StockDomainPartCallValidator(EmailValidator):
-            def __call__(self, value):
-                user_part, domain_part = value.rsplit("@", 1)
-                if not self.validate_domain_part(domain_part):
-                    raise ValidationError(self.message, code=self.code)
-
-        with self.assertWarnsMessage(
-            RemovedInDjango2029Warning,
-            EmailValidator.validate_domain_part_deprecated_msg,
-        ):
-            StockDomainPartCallValidator()("local@example.com")
-
-    def test_validate_domain_part_direct_call_warns(self):
-        with self.assertWarnsMessage(
-            RemovedInDjango2029Warning,
-            EmailValidator.validate_domain_part_deprecated_msg,
-        ):
-            EmailValidator().validate_domain_part("example.com")
-
-    @ignore_warnings(category=RemovedInDjango2029Warning)
-    def test_validate_domain_part_ignores_allowlist(self):
-        validator = EmailValidator()
-        self.assertIs(validator.validate_domain_part("example.com"), True)
-        self.assertIs(validator.validate_domain_part("invalid_domain"), False)
-        # The allowlist is checked by validate(), not validate_domain_part(),
-        # so an allowlisted domain fails the plain domain check.
-        self.assertIs(validator.validate_domain_part("localhost"), False)
-
-    @ignore_warnings(category=RemovedInDjango2029Warning)
-    def test_legacy_validate_domain_part_override_with_super_is_honored(self):
-        class LegacyEmailValidator(EmailValidator):
-            def validate_domain_part(self, domain_part):
-                return (
-                    super().validate_domain_part(domain_part)
-                    and domain_part != "blocked.example.com"
-                )
-
-        validator = LegacyEmailValidator()
-        self.assertIsNone(validator("local@example.com"))
-        # Rejected by the subclass's extra check.
-        with self.assertRaises(ValidationError):
-            validator("local@blocked.example.com")
-        # Rejected by the inherited (super) check.
-        with self.assertRaises(ValidationError):
-            validator("local@invalid_domain")
-
-    @ignore_warnings(category=RemovedInDjango2029Warning)
-    def test_override_both_prefers_legacy_validate_domain_part(self):
-        class LegacyPreferredEmailValidator(EmailValidator):
-            def validate_domain(self, domain, value):
-                raise AssertionError("validate_domain() should not be called")
-
-            def validate_domain_part(self, domain_part):
-                return domain_part == "example.com"
-
-        validator = LegacyPreferredEmailValidator()
-        self.assertIsNone(validator("local@example.com"))
-        # validate_domain_part() takes precedence over validate_domain().
-        with self.assertRaises(ValidationError):
-            validator("local@example.org")
-
-    @ignore_warnings(category=RemovedInDjango2029Warning)
-    def test_legacy_override_with_colliding_validate_domain(self):
-        # Any subclass may define validate_domain() as its own helper, with its
-        # own signature and call chain. `__call__` must route through the
-        # overridden `validate_domain_part()` and not `validate_domain()`
-        # itself, which would pass the wrong arguments.
-        class LegacyEmailValidator(EmailValidator):
-            def validate_domain(self, domain):  # Own 1-argument helper.
-                return domain == "example.com"
-
-            def validate_domain_part(self, domain_part):
-                return self.validate_domain(domain_part)
-
-        validator = LegacyEmailValidator()
-        self.assertIsNone(validator("local@example.com"))
-        with self.assertRaises(ValidationError):
-            validator("local@example.org")
-
-    @ignore_warnings(category=RemovedInDjango2029Warning)
-    def test_allowlisted_domain_skips_legacy_override(self):
-        class OrgOnlyEmailValidator(EmailValidator):
-            def validate_domain_part(self, domain_part):
-                if domain_part == "myexception.com":
-                    raise AssertionError("allowlisted domains must skip the override")
-                return domain_part.endswith(".org")
-
-        validator = OrgOnlyEmailValidator(allowlist=["myexception.com"])
-        # The allowlisted domain is accepted without consulting the override.
-        self.assertIsNone(validator("local@myexception.com"))
-        # Non-allowlisted domains are still handed to the override.
-        self.assertIsNone(validator("local@myexception.org"))
-        with self.assertRaises(ValidationError):
-            validator("local@reallymyexception.com")
-
-
 class TestValidatorEquality(TestCase):
     """
     Validators have valid equality operators (#21638)
@@ -1032,24 +659,24 @@ class TestValidatorEquality(TestCase):
 
     def test_regex_equality(self):
         self.assertEqual(
-            RegexValidator(r"^(?:[a-z0-9.-]*)://"),
-            RegexValidator(r"^(?:[a-z0-9.-]*)://"),
+            RegexValidator(r"^(?:[a-z0-9\.\-]*)://"),
+            RegexValidator(r"^(?:[a-z0-9\.\-]*)://"),
         )
         self.assertNotEqual(
-            RegexValidator(r"^(?:[a-z0-9.-]*)://"),
-            RegexValidator(r"^(?:[0-9.-]*)://"),
+            RegexValidator(r"^(?:[a-z0-9\.\-]*)://"),
+            RegexValidator(r"^(?:[0-9\.\-]*)://"),
         )
         self.assertEqual(
-            RegexValidator(r"^(?:[a-z0-9.-]*)://", "oh noes", "invalid"),
-            RegexValidator(r"^(?:[a-z0-9.-]*)://", "oh noes", "invalid"),
+            RegexValidator(r"^(?:[a-z0-9\.\-]*)://", "oh noes", "invalid"),
+            RegexValidator(r"^(?:[a-z0-9\.\-]*)://", "oh noes", "invalid"),
         )
         self.assertNotEqual(
-            RegexValidator(r"^(?:[a-z0-9.-]*)://", "oh", "invalid"),
-            RegexValidator(r"^(?:[a-z0-9.-]*)://", "oh noes", "invalid"),
+            RegexValidator(r"^(?:[a-z0-9\.\-]*)://", "oh", "invalid"),
+            RegexValidator(r"^(?:[a-z0-9\.\-]*)://", "oh noes", "invalid"),
         )
         self.assertNotEqual(
-            RegexValidator(r"^(?:[a-z0-9.-]*)://", "oh noes", "invalid"),
-            RegexValidator(r"^(?:[a-z0-9.-]*)://"),
+            RegexValidator(r"^(?:[a-z0-9\.\-]*)://", "oh noes", "invalid"),
+            RegexValidator(r"^(?:[a-z0-9\.\-]*)://"),
         )
 
         self.assertNotEqual(
@@ -1063,7 +690,7 @@ class TestValidatorEquality(TestCase):
         )
 
     def test_regex_equality_nocache(self):
-        pattern = r"^(?:[a-z0-9.-]*)://"
+        pattern = r"^(?:[a-z0-9\.\-]*)://"
         left = RegexValidator(pattern)
         re.purge()
         right = RegexValidator(pattern)
@@ -1091,10 +718,6 @@ class TestValidatorEquality(TestCase):
         self.assertEqual(
             EmailValidator(message="BAD EMAIL", code="bad"),
             EmailValidator(message="BAD EMAIL", code="bad"),
-        )
-        self.assertEqual(
-            EmailValidator(allowlist=["127.0.0.1", "localhost"]),
-            EmailValidator(allowlist=["localhost", "127.0.0.1"]),
         )
 
     def test_basic_equality(self):
@@ -1151,10 +774,6 @@ class TestValidatorEquality(TestCase):
             FileExtensionValidator(["txt", "png"]),
         )
         self.assertEqual(
-            FileExtensionValidator(["jpg", "png", "txt"]),
-            FileExtensionValidator(["txt", "jpg", "png"]),
-        )
-        self.assertEqual(
             FileExtensionValidator(["txt"]),
             FileExtensionValidator(["txt"], code="invalid_extension"),
         )
@@ -1188,26 +807,4 @@ class TestValidatorEquality(TestCase):
         self.assertNotEqual(
             ProhibitNullCharactersValidator(message="message", code="code1"),
             ProhibitNullCharactersValidator(message="message", code="code2"),
-        )
-
-    def test_domain_name_equality(self):
-        self.assertEqual(
-            DomainNameValidator(),
-            DomainNameValidator(),
-        )
-        self.assertNotEqual(
-            DomainNameValidator(),
-            EmailValidator(),
-        )
-        self.assertNotEqual(
-            DomainNameValidator(),
-            DomainNameValidator(code="custom_code"),
-        )
-        self.assertEqual(
-            DomainNameValidator(message="custom error message"),
-            DomainNameValidator(message="custom error message"),
-        )
-        self.assertNotEqual(
-            DomainNameValidator(message="custom error message"),
-            DomainNameValidator(message="custom error message", code="custom_code"),
         )

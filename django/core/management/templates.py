@@ -5,7 +5,7 @@ import posixpath
 import shutil
 import stat
 import tempfile
-from importlib.util import find_spec
+from importlib import import_module
 from urllib.request import build_opener
 
 import django
@@ -18,7 +18,6 @@ from django.core.management.utils import (
 )
 from django.template import Context, Engine
 from django.utils import archive
-from django.utils._os import safe_join
 from django.utils.http import parse_header_parameters
 from django.utils.version import get_docs_version
 
@@ -47,9 +46,7 @@ class TemplateCommand(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("name", help="Name of the application or project.")
         parser.add_argument(
-            "directory",
-            nargs="?",
-            help="Optional destination directory, this will be created if needed.",
+            "directory", nargs="?", help="Optional destination directory"
         )
         parser.add_argument(
             "--template", help="The path or URL to load the template from."
@@ -108,10 +105,10 @@ class TemplateCommand(BaseCommand):
             if app_or_project == "app":
                 self.validate_name(os.path.basename(top_dir), "directory")
             if not os.path.exists(top_dir):
-                try:
-                    os.makedirs(top_dir)
-                except OSError as e:
-                    raise CommandError(e)
+                raise CommandError(
+                    "Destination directory '%s' does not "
+                    "exist, please create it first." % top_dir
+                )
 
         # Find formatters, which are external executables, before input
         # from the templates can sneak into the path.
@@ -232,7 +229,7 @@ class TemplateCommand(BaseCommand):
                 else:
                     shutil.rmtree(path_to_remove)
 
-        run_formatters([top_dir], **formatter_paths, stderr=self.stderr)
+        run_formatters([top_dir], **formatter_paths)
 
     def handle_template(self, template, subdir):
         """
@@ -278,8 +275,12 @@ class TemplateCommand(BaseCommand):
                     type=name_or_dir,
                 )
             )
-        # Check that __spec__ doesn't exist.
-        if find_spec(name) is not None:
+        # Check it cannot be imported.
+        try:
+            import_module(name)
+        except ImportError:
+            pass
+        else:
             raise CommandError(
                 "'{name}' conflicts with the name of an existing Python "
                 "module and cannot be used as {an} {app} {type}. Please try "
@@ -346,7 +347,7 @@ class TemplateCommand(BaseCommand):
         # Move the temporary file to a filename that has better
         # chances of being recognized by the archive utils
         if used_name != guessed_filename:
-            guessed_path = safe_join(tempdir, guessed_filename)
+            guessed_path = os.path.join(tempdir, guessed_filename)
             shutil.move(the_path, guessed_path)
             return guessed_path
 

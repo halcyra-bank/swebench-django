@@ -19,14 +19,10 @@ a black box, with exactly known inputs, testing for specific outputs.
 The API for the :class:`~django.test.RequestFactory` is a slightly
 restricted subset of the test client API:
 
-* It only has access to the HTTP methods :meth:`~Client.get`,
-  :meth:`~Client.post`, :meth:`~Client.put`,
-  :meth:`~Client.delete`, :meth:`~Client.head`,
-  :meth:`~Client.options`, :meth:`~Client.trace`, and :meth:`~Client.query`.
-
-  .. versionchanged:: 6.2
-
-      The ``query()`` method was added.
+* It only has access to the HTTP methods :meth:`~Client.get()`,
+  :meth:`~Client.post()`, :meth:`~Client.put()`,
+  :meth:`~Client.delete()`, :meth:`~Client.head()`,
+  :meth:`~Client.options()`, and :meth:`~Client.trace()`.
 
 * These methods accept all the same arguments *except* for
   ``follow``. Since this is just a factory for producing
@@ -35,6 +31,10 @@ restricted subset of the test client API:
 * It does not support middleware. Session and authentication
   attributes must be supplied by the test itself if required
   for the view to function properly.
+
+.. versionchanged:: 4.2
+
+    The ``headers`` parameter was added.
 
 Example
 -------
@@ -88,6 +88,10 @@ difference being that it returns ``ASGIRequest`` instances rather than
 
 Arbitrary keyword arguments in ``defaults`` are added directly into the ASGI
 scope.
+
+.. versionchanged:: 4.2
+
+    The ``headers`` parameter was added.
 
 Testing class-based views
 =========================
@@ -162,8 +166,8 @@ and the settings file includes a list of the domains supported by the project::
     ALLOWED_HOSTS = ["www.djangoproject.dev", "docs.djangoproject.dev", ...]
 
 Another option is to add the required hosts to :setting:`ALLOWED_HOSTS` using
-:meth:`~django.test.override_settings` or
-:attr:`~django.test.SimpleTestCase.modify_settings`. This option may be
+:meth:`~django.test.override_settings()` or
+:attr:`~django.test.SimpleTestCase.modify_settings()`. This option may be
 preferable in standalone apps that can't package their own settings file or
 for projects where the list of domains is not static (e.g., subdomains for
 multitenancy). For example, you could write a test for the domain
@@ -313,7 +317,7 @@ Advanced features of ``TransactionTestCase``
         of models but no relations between models in different applications.
 
     By default, ``available_apps`` is set to ``None``. After each test, Django
-    calls :cli:`flush` to reset the database state. This empties all tables
+    calls :djadmin:`flush` to reset the database state. This empties all tables
     and emits the :data:`~django.db.models.signals.post_migrate` signal, which
     recreates one content type and four permissions for each model. This
     operation gets expensive proportionally to the number of models.
@@ -361,7 +365,7 @@ Advanced features of ``TransactionTestCase``
                 self.assertEqual(lion.pk, 1)
 
     Unless you are explicitly testing primary keys sequence numbers, it is
-    recommended that you do not hardcode primary key values in tests.
+    recommended that you do not hard code primary key values in tests.
 
     Using ``reset_sequences = True`` will slow down the test, since the primary
     key reset is a relatively expensive database operation.
@@ -529,7 +533,7 @@ behavior. This class defines the ``run_tests()`` entry point, plus a
 selection of other methods that are used by ``run_tests()`` to set up, execute
 and tear down the test suite.
 
-.. class:: DiscoverRunner(pattern='test*.py', top_level=None, verbosity=1, interactive=True, failfast=False, keepdb=False, reverse=False, debug_mode=False, debug_sql=False, parallel=0, tags=None, exclude_tags=None, test_name_patterns=None, pdb=False, buffer=False, enable_faulthandler=True, timing=True, shuffle=False, logger=None, durations=None, **kwargs)
+.. class:: DiscoverRunner(pattern='test*.py', top_level=None, verbosity=1, interactive=True, failfast=False, keepdb=False, reverse=False, debug_mode=False, debug_sql=False, parallel=0, tags=None, exclude_tags=None, test_name_patterns=None, pdb=False, buffer=False, enable_faulthandler=True, timing=True, shuffle=False, logger=None, **kwargs)
 
     ``DiscoverRunner`` will search for tests in any file matching ``pattern``.
 
@@ -564,12 +568,11 @@ and tear down the test suite.
     ``debug_mode`` specifies what the :setting:`DEBUG` setting should be
     set to prior to running tests.
 
-    ``parallel`` specifies the number of processes. If ``parallel`` is greater
+    ``parallel`` specifies the number of processes.  If ``parallel`` is greater
     than ``1``, the test suite will run in ``parallel`` processes. If there are
-    fewer test case classes than configured processes, Django will reduce the
-    number of processes accordingly. Each process gets its own database. This
-    option requires the third-party ``tblib`` package to display tracebacks
-    correctly.
+    fewer test cases than configured processes, Django will reduce the number
+    of processes accordingly. Each process gets its own database. This option
+    requires the third-party ``tblib`` package to display tracebacks correctly.
 
     ``tags`` can be used to specify a set of :ref:`tags for filtering tests
     <topics-tagging-tests>`. May be combined with ``exclude_tags``.
@@ -591,7 +594,7 @@ and tear down the test suite.
 
     If ``buffer`` is ``True``, outputs from passing tests will be discarded.
 
-    If ``enable_faulthandler`` is ``True``, :mod:`faulthandler` will be
+    If ``enable_faulthandler`` is ``True``, :py:mod:`faulthandler` will be
     enabled.
 
     If ``timing`` is ``True``, test timings, including database setup and total
@@ -605,13 +608,10 @@ and tear down the test suite.
     :ref:`Grouping by test class <order-of-tests>` is preserved when using this
     option.
 
-    ``logger`` can be used to pass a Python :ref:`Logger object <logger>`.
+    ``logger`` can be used to pass a Python :py:ref:`Logger object <logger>`.
     If provided, the logger will be used to log messages instead of printing to
     the console. The logger object will respect its logging level rather than
     the ``verbosity``.
-
-    ``durations`` will show a list of the N slowest test cases. Setting this
-    option to ``0`` will result in the duration for all tests being shown.
 
     Django may, from time to time, extend the capabilities of the test runner
     by adding new arguments. The ``**kwargs`` declaration allows for this
@@ -621,7 +621,7 @@ and tear down the test suite.
     Your test runner may also define additional command-line options.
     Create or override an ``add_arguments(cls, parser)`` class method and add
     custom arguments by calling ``parser.add_argument()`` inside the method, so
-    that the :cli:`test` command will be able to use those arguments.
+    that the :djadmin:`test` command will be able to use those arguments.
 
 Attributes
 ~~~~~~~~~~
@@ -664,8 +664,8 @@ Methods
 .. classmethod:: DiscoverRunner.add_arguments(parser)
 
     Override this class method to add custom arguments accepted by the
-    :cli:`test` management command. See
-    :meth:`argparse.ArgumentParser.add_argument` for details about adding
+    :djadmin:`test` management command. See
+    :py:meth:`argparse.ArgumentParser.add_argument()` for details about adding
     arguments to a parser.
 
 .. method:: DiscoverRunner.setup_test_environment(**kwargs)
@@ -682,7 +682,7 @@ Methods
     label can take one of four forms:
 
     * ``path.to.test_module.TestCase.test_method`` -- Run a single test method
-      in a test case class.
+      in a test case.
     * ``path.to.test_module.TestCase`` -- Run all the test methods in a test
       case.
     * ``path.to.module`` -- Search for and run all tests in the named Python
@@ -800,7 +800,7 @@ utility methods in the ``django.test.utils`` module.
 The creation module of the database backend also provides some utilities that
 can be useful during testing.
 
-.. function:: create_test_db(verbosity=1, autoclobber=False, keepdb=False)
+.. function:: create_test_db(verbosity=1, autoclobber=False, serialize=True, keepdb=False)
 
     Creates a new test database and runs ``migrate`` against it.
 
@@ -816,6 +816,12 @@ can be useful during testing.
     * If ``autoclobber`` is ``True``, the database will be destroyed
       without consulting the user.
 
+    ``serialize`` determines if Django serializes the database into an
+    in-memory JSON string before running tests (used to restore the database
+    state between tests if you don't have transactions). You can set this to
+    ``False`` to speed up creation time if you don't have any test classes
+    with :ref:`serialized_rollback=True <test-case-serialized-rollback>`.
+
     ``keepdb`` determines if the test run should use an existing
     database, or create a new one. If ``True``, the existing
     database will be used, or created if not present. If ``False``,
@@ -827,13 +833,6 @@ can be useful during testing.
     ``create_test_db()`` has the side effect of modifying the value of
     :setting:`NAME` in :setting:`DATABASES` to match the name of the test
     database.
-
-    .. deprecated:: 6.0
-
-        The ``serialize`` keyword argument is deprecated. Passing
-        ``serialize=True`` would automatically call
-        :func:`serialize_db_to_string` but it was deprecated as it could result
-        in queries against non-test databases during serialization.
 
 .. function:: destroy_test_db(old_database_name, verbosity=1, keepdb=False)
 
@@ -847,18 +846,6 @@ can be useful during testing.
     If the ``keepdb`` argument is ``True``, then the connection to the
     database will be closed, but the database will not be destroyed.
 
-.. function:: serialize_db_to_string()
-
-    Serializes the database into an in-memory JSON string that can be used to
-    restore the database state between tests if the backend doesn't support
-    transactions or if your suite contains test classes with
-    :ref:`serialized_rollback=True <test-case-serialized-rollback>` enabled.
-
-    This function should only be called once all test databases have been
-    created as the serialization process could result in queries against
-    non-test databases depending on your
-    :ref:`routing configuration <topics-db-multi-db-routing>`.
-
 .. _topics-testing-code-coverage:
 
 Integration with ``coverage.py``
@@ -870,7 +857,7 @@ important part of testing applications, so it's strongly recommended to check
 the coverage of your tests.
 
 Django can be easily integrated with `coverage.py`_, a tool for measuring code
-coverage of Python programs. First, install :pypi:`coverage`. Next, run the
+coverage of Python programs. First, `install coverage.py`_. Next, run the
 following from your project folder containing ``manage.py``:
 
 .. code-block:: shell
@@ -891,3 +878,4 @@ For more options like annotated HTML listings detailing missed lines, see the
 `coverage.py`_ docs.
 
 .. _coverage.py: https://coverage.readthedocs.io/
+.. _install coverage.py: https://pypi.org/project/coverage/

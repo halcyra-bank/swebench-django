@@ -1,4 +1,4 @@
-import warnings
+from datetime import datetime
 
 from django.conf import settings
 from django.db.models.expressions import Func
@@ -19,7 +19,6 @@ from django.db.models.lookups import (
     YearLte,
 )
 from django.utils import timezone
-from django.utils.deprecation import RemovedInDjango2029Warning, django_file_prefixes
 
 
 class TimezoneMixin:
@@ -37,25 +36,6 @@ class TimezoneMixin:
             else:
                 tzname = timezone._get_timezone_name(self.tzinfo)
         return tzname
-
-    def deconstruct(self):
-        path, args, kwargs = super().deconstruct()
-        if self.tzinfo is None and settings.USE_TZ:
-            warnings.warn(
-                f"The {self.__class__.__name__}() database function's tzinfo "
-                "argument is not provided, which can lead to inconsistent "
-                "behavior if TIME_ZONE changes. In Django 2029, the current "
-                "time zone will be captured in migrations when tzinfo is "
-                "omitted. Pass an explicit tzinfo to suppress this warning.",
-                category=RemovedInDjango2029Warning,
-                skip_file_prefixes=django_file_prefixes(),
-            )
-            # RemovedInDjango2029Warning: when the deprecation ends, replace
-            # the warning with the following, so that the current timezone is
-            # captured in migrations instead of being silently resolved at run
-            # time (get_tzname() is left unchanged for query-time usage):
-            # kwargs["tzinfo"] = timezone.get_current_timezone()
-        return path, args, kwargs
 
 
 class Extract(TimezoneMixin, Transform):
@@ -116,9 +96,8 @@ class Extract(TimezoneMixin, Transform):
                 "Extract input expression must be DateField, DateTimeField, "
                 "TimeField, or DurationField."
             )
-        # Passing dates to functions expecting datetimes is most likely a
-        # mistake.
-        if type(field) is DateField and copy.lookup_name in (
+        # Passing dates to functions expecting datetimes is most likely a mistake.
+        if type(field) == DateField and copy.lookup_name in (
             "hour",
             "minute",
             "second",
@@ -257,11 +236,6 @@ class Now(Func):
             **extra_context,
         )
 
-    def as_oracle(self, compiler, connection, **extra_context):
-        return self.as_sql(
-            compiler, connection, template="LOCALTIMESTAMP", **extra_context
-        )
-
 
 class TruncBase(TimezoneMixin, Transform):
     kind = None
@@ -331,7 +305,7 @@ class TruncBase(TimezoneMixin, Transform):
         has_explicit_output_field = (
             class_output_field or field.__class__ is not copy.output_field.__class__
         )
-        if type(field) is DateField and (
+        if type(field) == DateField and (
             isinstance(output_field, DateTimeField)
             or copy.kind in ("hour", "minute", "second", "time")
         ):
@@ -339,11 +313,9 @@ class TruncBase(TimezoneMixin, Transform):
                 "Cannot truncate DateField '%s' to %s."
                 % (
                     field.name,
-                    (
-                        output_field.__class__.__name__
-                        if has_explicit_output_field
-                        else "DateTimeField"
-                    ),
+                    output_field.__class__.__name__
+                    if has_explicit_output_field
+                    else "DateTimeField",
                 )
             )
         elif isinstance(field, TimeField) and (
@@ -354,17 +326,33 @@ class TruncBase(TimezoneMixin, Transform):
                 "Cannot truncate TimeField '%s' to %s."
                 % (
                     field.name,
-                    (
-                        output_field.__class__.__name__
-                        if has_explicit_output_field
-                        else "DateTimeField"
-                    ),
+                    output_field.__class__.__name__
+                    if has_explicit_output_field
+                    else "DateTimeField",
                 )
             )
         return copy
 
     def convert_value(self, value, expression, connection):
-        return connection.ops.convert_trunc_expression(value, expression)
+        if isinstance(self.output_field, DateTimeField):
+            if not settings.USE_TZ:
+                pass
+            elif value is not None:
+                value = value.replace(tzinfo=None)
+                value = timezone.make_aware(value, self.tzinfo)
+            elif not connection.features.has_zoneinfo_database:
+                raise ValueError(
+                    "Database returned an invalid datetime value. Are time "
+                    "zone definitions for your database installed?"
+                )
+        elif isinstance(value, datetime):
+            if value is None:
+                pass
+            elif isinstance(self.output_field, DateField):
+                value = value.date()
+            elif isinstance(self.output_field, TimeField):
+                value = value.time()
+        return value
 
 
 class Trunc(TruncBase):

@@ -1,22 +1,18 @@
-from datetime import datetime, timedelta
 from unittest import mock
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, models
-from django.db.models import Case, F, When
+from django.db.models import F
 from django.db.models.constraints import BaseConstraint, UniqueConstraint
-from django.db.models.functions import Abs, Lower, Sqrt, Upper
+from django.db.models.functions import Lower
 from django.db.transaction import atomic
 from django.test import SimpleTestCase, TestCase, skipIfDBFeature, skipUnlessDBFeature
+from django.test.utils import ignore_warnings
+from django.utils.deprecation import RemovedInDjango60Warning
 
 from .models import (
     ChildModel,
     ChildUniqueConstraintProduct,
-    GeneratedFieldStoredProduct,
-    GeneratedFieldVirtualProduct,
-    JSONFieldModel,
-    ModelWithDatabaseDefault,
-    ModelWithDatabaseDefaultExpression,
     Product,
     UniqueConstraintConditionProduct,
     UniqueConstraintDeferrable,
@@ -103,6 +99,11 @@ class BaseConstraintTests(SimpleTestCase):
             },
         )
 
+    def test_deprecation(self):
+        msg = "Passing positional arguments to BaseConstraint is deprecated."
+        with self.assertRaisesMessage(RemovedInDjango60Warning, msg):
+            BaseConstraint("name", "violation error message")
+
     def test_name_required(self):
         msg = (
             "BaseConstraint.__init__() missing 1 required keyword-only argument: 'name'"
@@ -110,114 +111,115 @@ class BaseConstraintTests(SimpleTestCase):
         with self.assertRaisesMessage(TypeError, msg):
             BaseConstraint()
 
+    @ignore_warnings(category=RemovedInDjango60Warning)
+    def test_positional_arguments(self):
+        c = BaseConstraint("name", "custom %(name)s message")
+        self.assertEqual(c.get_violation_error_message(), "custom name message")
+
 
 class CheckConstraintTests(TestCase):
     def test_eq(self):
         check1 = models.Q(price__gt=models.F("discounted_price"))
         check2 = models.Q(price__lt=models.F("discounted_price"))
         self.assertEqual(
-            models.CheckConstraint(condition=check1, name="price"),
-            models.CheckConstraint(condition=check1, name="price"),
+            models.CheckConstraint(check=check1, name="price"),
+            models.CheckConstraint(check=check1, name="price"),
         )
-        self.assertEqual(
-            models.CheckConstraint(condition=check1, name="price"), mock.ANY
+        self.assertEqual(models.CheckConstraint(check=check1, name="price"), mock.ANY)
+        self.assertNotEqual(
+            models.CheckConstraint(check=check1, name="price"),
+            models.CheckConstraint(check=check1, name="price2"),
         )
         self.assertNotEqual(
-            models.CheckConstraint(condition=check1, name="price"),
-            models.CheckConstraint(condition=check1, name="price2"),
+            models.CheckConstraint(check=check1, name="price"),
+            models.CheckConstraint(check=check2, name="price"),
         )
+        self.assertNotEqual(models.CheckConstraint(check=check1, name="price"), 1)
         self.assertNotEqual(
-            models.CheckConstraint(condition=check1, name="price"),
-            models.CheckConstraint(condition=check2, name="price"),
-        )
-        self.assertNotEqual(models.CheckConstraint(condition=check1, name="price"), 1)
-        self.assertNotEqual(
-            models.CheckConstraint(condition=check1, name="price"),
+            models.CheckConstraint(check=check1, name="price"),
             models.CheckConstraint(
-                condition=check1, name="price", violation_error_message="custom error"
+                check=check1, name="price", violation_error_message="custom error"
             ),
         )
         self.assertNotEqual(
             models.CheckConstraint(
-                condition=check1, name="price", violation_error_message="custom error"
+                check=check1, name="price", violation_error_message="custom error"
             ),
             models.CheckConstraint(
-                condition=check1,
-                name="price",
-                violation_error_message="other custom error",
+                check=check1, name="price", violation_error_message="other custom error"
             ),
         )
         self.assertEqual(
             models.CheckConstraint(
-                condition=check1, name="price", violation_error_message="custom error"
+                check=check1, name="price", violation_error_message="custom error"
             ),
             models.CheckConstraint(
-                condition=check1, name="price", violation_error_message="custom error"
+                check=check1, name="price", violation_error_message="custom error"
             ),
         )
         self.assertNotEqual(
-            models.CheckConstraint(condition=check1, name="price"),
+            models.CheckConstraint(check=check1, name="price"),
             models.CheckConstraint(
-                condition=check1, name="price", violation_error_code="custom_code"
+                check=check1, name="price", violation_error_code="custom_code"
             ),
         )
         self.assertEqual(
             models.CheckConstraint(
-                condition=check1, name="price", violation_error_code="custom_code"
+                check=check1, name="price", violation_error_code="custom_code"
             ),
             models.CheckConstraint(
-                condition=check1, name="price", violation_error_code="custom_code"
+                check=check1, name="price", violation_error_code="custom_code"
             ),
         )
 
     def test_repr(self):
         constraint = models.CheckConstraint(
-            condition=models.Q(price__gt=models.F("discounted_price")),
+            check=models.Q(price__gt=models.F("discounted_price")),
             name="price_gt_discounted_price",
         )
         self.assertEqual(
             repr(constraint),
-            "<CheckConstraint: condition=(AND: ('price__gt', F(discounted_price))) "
+            "<CheckConstraint: check=(AND: ('price__gt', F(discounted_price))) "
             "name='price_gt_discounted_price'>",
         )
 
     def test_repr_with_violation_error_message(self):
         constraint = models.CheckConstraint(
-            condition=models.Q(price__lt=1),
+            check=models.Q(price__lt=1),
             name="price_lt_one",
             violation_error_message="More than 1",
         )
         self.assertEqual(
             repr(constraint),
-            "<CheckConstraint: condition=(AND: ('price__lt', 1)) name='price_lt_one' "
+            "<CheckConstraint: check=(AND: ('price__lt', 1)) name='price_lt_one' "
             "violation_error_message='More than 1'>",
         )
 
     def test_repr_with_violation_error_code(self):
         constraint = models.CheckConstraint(
-            condition=models.Q(price__lt=1),
+            check=models.Q(price__lt=1),
             name="price_lt_one",
             violation_error_code="more_than_one",
         )
         self.assertEqual(
             repr(constraint),
-            "<CheckConstraint: condition=(AND: ('price__lt', 1)) name='price_lt_one' "
+            "<CheckConstraint: check=(AND: ('price__lt', 1)) name='price_lt_one' "
             "violation_error_code='more_than_one'>",
         )
 
     def test_invalid_check_types(self):
-        msg = "CheckConstraint.condition must be a Q instance or boolean expression."
+        msg = "CheckConstraint.check must be a Q instance or boolean expression."
         with self.assertRaisesMessage(TypeError, msg):
-            models.CheckConstraint(condition=models.F("discounted_price"), name="check")
+            models.CheckConstraint(check=models.F("discounted_price"), name="check")
 
     def test_deconstruction(self):
         check = models.Q(price__gt=models.F("discounted_price"))
         name = "price_gt_discounted_price"
-        constraint = models.CheckConstraint(condition=check, name=name)
+        constraint = models.CheckConstraint(check=check, name=name)
         path, args, kwargs = constraint.deconstruct()
         self.assertEqual(path, "django.db.models.CheckConstraint")
         self.assertEqual(args, ())
-        self.assertEqual(kwargs, {"condition": check, "name": name})
+        self.assertEqual(kwargs, {"check": check, "name": name})
 
     @skipUnlessDBFeature("supports_table_check_constraints")
     def test_database_constraint(self):
@@ -252,7 +254,7 @@ class CheckConstraintTests(TestCase):
 
     def test_validate(self):
         check = models.Q(price__gt=models.F("discounted_price"))
-        constraint = models.CheckConstraint(condition=check, name="price")
+        constraint = models.CheckConstraint(check=check, name="price")
         # Invalid product.
         invalid_product = Product(price=10, discounted_price=42)
         with self.assertRaises(ValidationError):
@@ -273,7 +275,7 @@ class CheckConstraintTests(TestCase):
     def test_validate_custom_error(self):
         check = models.Q(price__gt=models.F("discounted_price"))
         constraint = models.CheckConstraint(
-            condition=check,
+            check=check,
             name="price",
             violation_error_message="discount is fake",
             violation_error_code="fake_discount",
@@ -287,7 +289,7 @@ class CheckConstraintTests(TestCase):
 
     def test_validate_boolean_expressions(self):
         constraint = models.CheckConstraint(
-            condition=models.expressions.ExpressionWrapper(
+            check=models.expressions.ExpressionWrapper(
                 models.Q(price__gt=500) | models.Q(price__lt=500),
                 output_field=models.BooleanField(),
             ),
@@ -301,7 +303,7 @@ class CheckConstraintTests(TestCase):
 
     def test_validate_rawsql_expressions_noop(self):
         constraint = models.CheckConstraint(
-            condition=models.expressions.RawSQL(
+            check=models.expressions.RawSQL(
                 "price < %s OR price > %s",
                 (500, 500),
                 output_field=models.BooleanField(),
@@ -317,7 +319,7 @@ class CheckConstraintTests(TestCase):
     def test_validate_nullable_field_with_none(self):
         # Nullable fields should be considered valid on None values.
         constraint = models.CheckConstraint(
-            condition=models.Q(price__gte=0),
+            check=models.Q(price__gte=0),
             name="positive_price",
         )
         constraint.validate(Product, Product())
@@ -325,122 +327,10 @@ class CheckConstraintTests(TestCase):
     @skipIfDBFeature("supports_comparing_boolean_expr")
     def test_validate_nullable_field_with_isnull(self):
         constraint = models.CheckConstraint(
-            condition=models.Q(price__gte=0) | models.Q(price__isnull=True),
+            check=models.Q(price__gte=0) | models.Q(price__isnull=True),
             name="positive_price",
         )
         constraint.validate(Product, Product())
-
-    @skipUnlessDBFeature("supports_json_field")
-    def test_validate_nullable_jsonfield(self):
-        is_null_constraint = models.CheckConstraint(
-            condition=models.Q(data__isnull=True),
-            name="nullable_data",
-        )
-        is_not_null_constraint = models.CheckConstraint(
-            condition=models.Q(data__isnull=False),
-            name="nullable_data",
-        )
-        is_null_constraint.validate(JSONFieldModel, JSONFieldModel(data=None))
-        msg = f"Constraint “{is_null_constraint.name}” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            is_null_constraint.validate(JSONFieldModel, JSONFieldModel(data={}))
-        msg = f"Constraint “{is_not_null_constraint.name}” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            is_not_null_constraint.validate(JSONFieldModel, JSONFieldModel(data=None))
-        is_not_null_constraint.validate(JSONFieldModel, JSONFieldModel(data={}))
-
-    def test_validate_pk_field(self):
-        constraint_with_pk = models.CheckConstraint(
-            condition=~models.Q(pk=models.F("age")),
-            name="pk_not_age_check",
-        )
-        constraint_with_pk.validate(ChildModel, ChildModel(pk=1, age=2))
-        msg = f"Constraint “{constraint_with_pk.name}” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint_with_pk.validate(ChildModel, ChildModel(pk=1, age=1))
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint_with_pk.validate(ChildModel, ChildModel(id=1, age=1))
-        constraint_with_pk.validate(ChildModel, ChildModel(pk=1, age=1), exclude={"pk"})
-
-    def test_validate_fk_attname(self):
-        constraint_with_fk = models.CheckConstraint(
-            condition=models.Q(uniqueconstraintproduct_ptr_id__isnull=False),
-            name="parent_ptr_present",
-        )
-        with self.assertRaisesMessage(
-            ValidationError, "Constraint “parent_ptr_present” is violated."
-        ):
-            constraint_with_fk.validate(
-                ChildUniqueConstraintProduct, ChildUniqueConstraintProduct()
-            )
-        constraint_with_fk.validate(
-            ChildUniqueConstraintProduct,
-            ChildUniqueConstraintProduct(uniqueconstraintproduct_ptr_id=1),
-        )
-
-    @skipUnlessDBFeature("supports_json_field")
-    def test_validate_jsonfield_exact(self):
-        data = {"release": "5.0.2", "version": "stable"}
-        json_exact_constraint = models.CheckConstraint(
-            condition=models.Q(data__version="stable"),
-            name="only_stable_version",
-        )
-        json_exact_constraint.validate(JSONFieldModel, JSONFieldModel(data=data))
-
-        data = {"release": "5.0.2", "version": "not stable"}
-        msg = f"Constraint “{json_exact_constraint.name}” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            json_exact_constraint.validate(JSONFieldModel, JSONFieldModel(data=data))
-
-    @skipUnlessDBFeature("supports_stored_generated_columns")
-    def test_validate_generated_field_stored(self):
-        self.assertGeneratedFieldIsValidated(model=GeneratedFieldStoredProduct)
-
-    @skipUnlessDBFeature("supports_virtual_generated_columns")
-    def test_validate_generated_field_virtual(self):
-        self.assertGeneratedFieldIsValidated(model=GeneratedFieldVirtualProduct)
-
-    def assertGeneratedFieldIsValidated(self, model):
-        constraint = models.CheckConstraint(
-            condition=models.Q(rebate__range=(0, 100)), name="bounded_rebate"
-        )
-        constraint.validate(model, model(price=50, discounted_price=20))
-
-        invalid_product = model(price=1200, discounted_price=500)
-        msg = f"Constraint “{constraint.name}” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint.validate(model, invalid_product)
-
-        # Excluding referenced or generated fields should skip validation.
-        constraint.validate(model, invalid_product, exclude={"price"})
-        constraint.validate(model, invalid_product, exclude={"rebate"})
-
-    def test_database_default(self):
-        models.CheckConstraint(
-            condition=models.Q(field_with_db_default="field_with_db_default"),
-            name="check_field_with_db_default",
-        ).validate(ModelWithDatabaseDefault, ModelWithDatabaseDefault())
-
-        # Ensure that a check also does not silently pass with either
-        # FieldError or DatabaseError when checking with a db_default.
-        with self.assertRaises(ValidationError):
-            models.CheckConstraint(
-                condition=models.Q(
-                    field_with_db_default="field_with_db_default", field="field"
-                ),
-                name="check_field_with_db_default_2",
-            ).validate(
-                ModelWithDatabaseDefault, ModelWithDatabaseDefault(field="not-field")
-            )
-
-        with self.assertRaises(ValidationError):
-            models.CheckConstraint(
-                condition=models.Q(field_with_db_default="field_with_db_default"),
-                name="check_field_with_db_default",
-            ).validate(
-                ModelWithDatabaseDefault,
-                ModelWithDatabaseDefault(field_with_db_default="other value"),
-            )
 
 
 class UniqueConstraintTests(TestCase):
@@ -613,27 +503,6 @@ class UniqueConstraintTests(TestCase):
         self.assertEqual(constraint, mock.ANY)
         self.assertNotEqual(constraint, another_constraint)
 
-    def test_eq_with_nulls_distinct(self):
-        constraint_1 = models.UniqueConstraint(
-            Lower("title"),
-            nulls_distinct=False,
-            name="book_func_nulls_distinct_uq",
-        )
-        constraint_2 = models.UniqueConstraint(
-            Lower("title"),
-            nulls_distinct=True,
-            name="book_func_nulls_distinct_uq",
-        )
-        constraint_3 = models.UniqueConstraint(
-            Lower("title"),
-            name="book_func_nulls_distinct_uq",
-        )
-        self.assertEqual(constraint_1, constraint_1)
-        self.assertEqual(constraint_1, mock.ANY)
-        self.assertNotEqual(constraint_1, constraint_2)
-        self.assertNotEqual(constraint_1, constraint_3)
-        self.assertNotEqual(constraint_2, constraint_3)
-
     def test_repr(self):
         fields = ["foo", "bar"]
         name = "unique_fields"
@@ -689,18 +558,6 @@ class UniqueConstraintTests(TestCase):
             repr(constraint),
             "<UniqueConstraint: fields=('foo', 'bar') name='opclasses_fields' "
             "opclasses=['text_pattern_ops', 'varchar_pattern_ops']>",
-        )
-
-    def test_repr_with_nulls_distinct(self):
-        constraint = models.UniqueConstraint(
-            fields=["foo", "bar"],
-            name="nulls_distinct_fields",
-            nulls_distinct=False,
-        )
-        self.assertEqual(
-            repr(constraint),
-            "<UniqueConstraint: fields=('foo', 'bar') name='nulls_distinct_fields' "
-            "nulls_distinct=False>",
         )
 
     def test_repr_with_expressions(self):
@@ -822,24 +679,6 @@ class UniqueConstraintTests(TestCase):
             },
         )
 
-    def test_deconstruction_with_nulls_distinct(self):
-        fields = ["foo", "bar"]
-        name = "unique_fields"
-        constraint = models.UniqueConstraint(
-            fields=fields, name=name, nulls_distinct=True
-        )
-        path, args, kwargs = constraint.deconstruct()
-        self.assertEqual(path, "django.db.models.UniqueConstraint")
-        self.assertEqual(args, ())
-        self.assertEqual(
-            kwargs,
-            {
-                "fields": tuple(fields),
-                "name": name,
-                "nulls_distinct": True,
-            },
-        )
-
     def test_deconstruction_with_expressions(self):
         name = "unique_fields"
         constraint = models.UniqueConstraint(Lower("title"), name=name)
@@ -942,49 +781,6 @@ class UniqueConstraintTests(TestCase):
                 ChildUniqueConstraintProduct(name=self.p1.name, color=self.p1.color),
             )
 
-    def test_validate_unique_custom_code_and_message(self):
-        product = UniqueConstraintProduct.objects.create(
-            name="test", color="red", age=42
-        )
-        code = "custom_code"
-        message = "Custom message"
-        multiple_fields_constraint = models.UniqueConstraint(
-            fields=["color", "age"],
-            name="color_age_uniq",
-            violation_error_code=code,
-            violation_error_message=message,
-        )
-        single_field_constraint = models.UniqueConstraint(
-            fields=["color"],
-            name="color_uniq",
-            violation_error_code=code,
-            violation_error_message=message,
-        )
-
-        with self.assertRaisesMessage(ValidationError, message) as cm:
-            multiple_fields_constraint.validate(
-                UniqueConstraintProduct,
-                UniqueConstraintProduct(
-                    name="new-test", color=product.color, age=product.age
-                ),
-            )
-        self.assertEqual(cm.exception.code, code)
-
-        with self.assertRaisesMessage(ValidationError, message) as cm:
-            single_field_constraint.validate(
-                UniqueConstraintProduct,
-                UniqueConstraintProduct(name="new-test", color=product.color),
-            )
-        self.assertEqual(cm.exception.code, code)
-
-    @skipUnlessDBFeature("supports_table_check_constraints")
-    def test_validate_fields_unattached(self):
-        Product.objects.create(price=42)
-        constraint = models.UniqueConstraint(fields=["price"], name="uniq_prices")
-        msg = "Product with this Price already exists."
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint.validate(Product, Product(price=42))
-
     @skipUnlessDBFeature("supports_partial_indexes")
     def test_validate_condition(self):
         p1 = UniqueConstraintConditionProduct.objects.create(name="p1")
@@ -1010,7 +806,7 @@ class UniqueConstraintTests(TestCase):
         )
 
     @skipUnlessDBFeature("supports_partial_indexes")
-    def test_validate_condition_custom_error(self):
+    def test_validate_conditon_custom_error(self):
         p1 = UniqueConstraintConditionProduct.objects.create(name="p1")
         constraint = models.UniqueConstraint(
             fields=["name"],
@@ -1046,40 +842,6 @@ class UniqueConstraintTests(TestCase):
             UniqueConstraintProduct,
             UniqueConstraintProduct(name=self.p1.name.upper()),
             exclude={"name"},
-        )
-
-    def test_validate_field_transform(self):
-        updated_date = datetime(2005, 7, 26)
-        UniqueConstraintProduct.objects.create(name="p1", updated=updated_date)
-        constraint = models.UniqueConstraint(
-            models.F("updated__date"), name="date_created_unique"
-        )
-        msg = "Constraint “date_created_unique” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint.validate(
-                UniqueConstraintProduct,
-                UniqueConstraintProduct(updated=updated_date),
-            )
-        constraint.validate(
-            UniqueConstraintProduct,
-            UniqueConstraintProduct(updated=updated_date + timedelta(days=1)),
-        )
-
-    def test_validate_case_when(self):
-        UniqueConstraintProduct.objects.create(name="p1")
-        constraint = models.UniqueConstraint(
-            Case(When(color__isnull=True, then=F("name"))),
-            name="name_without_color_uniq",
-        )
-        msg = "Constraint “name_without_color_uniq” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint.validate(
-                UniqueConstraintProduct,
-                UniqueConstraintProduct(name="p1"),
-            )
-        constraint.validate(
-            UniqueConstraintProduct,
-            UniqueConstraintProduct(name="p1", color="green"),
         )
 
     def test_validate_ordered_expression(self):
@@ -1147,168 +909,6 @@ class UniqueConstraintTests(TestCase):
             UniqueConstraintProduct,
             UniqueConstraintProduct(name=self.p1.name),
             exclude={"name"},
-        )
-
-    @skipUnlessDBFeature("supports_stored_generated_columns")
-    def test_validate_expression_generated_field_stored(self):
-        self.assertGeneratedFieldWithExpressionIsValidated(
-            model=GeneratedFieldStoredProduct
-        )
-
-    @skipUnlessDBFeature("supports_virtual_generated_columns")
-    def test_validate_expression_generated_field_virtual(self):
-        self.assertGeneratedFieldWithExpressionIsValidated(
-            model=GeneratedFieldVirtualProduct
-        )
-
-    def assertGeneratedFieldWithExpressionIsValidated(self, model):
-        constraint = UniqueConstraint(Sqrt("rebate"), name="unique_rebate_sqrt")
-        model.objects.create(price=100, discounted_price=84)
-
-        valid_product = model(price=100, discounted_price=75)
-        constraint.validate(model, valid_product)
-
-        invalid_product = model(price=20, discounted_price=4)
-        with self.assertRaisesMessage(
-            ValidationError, f"Constraint “{constraint.name}” is violated."
-        ):
-            constraint.validate(model, invalid_product)
-
-        # Excluding referenced or generated fields should skip validation.
-        constraint.validate(model, invalid_product, exclude={"rebate"})
-        constraint.validate(model, invalid_product, exclude={"price"})
-
-    @skipUnlessDBFeature("supports_stored_generated_columns")
-    def test_validate_fields_generated_field_stored(self):
-        self.assertGeneratedFieldWithFieldsIsValidated(
-            model=GeneratedFieldStoredProduct
-        )
-
-    @skipUnlessDBFeature("supports_virtual_generated_columns")
-    def test_validate_fields_generated_field_virtual(self):
-        self.assertGeneratedFieldWithFieldsIsValidated(
-            model=GeneratedFieldVirtualProduct
-        )
-
-    def assertGeneratedFieldWithFieldsIsValidated(self, model):
-        constraint = models.UniqueConstraint(
-            fields=["lower_name"], name="lower_name_unique"
-        )
-        model.objects.create(name="Box")
-        constraint.validate(model, model(name="Case"))
-
-        invalid_product = model(name="BOX")
-        msg = str(invalid_product.unique_error_message(model, ["lower_name"]))
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint.validate(model, invalid_product)
-
-        # Excluding referenced or generated fields should skip validation.
-        constraint.validate(model, invalid_product, exclude={"lower_name"})
-        constraint.validate(model, invalid_product, exclude={"name"})
-
-    @skipUnlessDBFeature("supports_stored_generated_columns")
-    def test_validate_fields_generated_field_stored_nulls_distinct(self):
-        self.assertGeneratedFieldNullsDistinctIsValidated(
-            model=GeneratedFieldStoredProduct
-        )
-
-    @skipUnlessDBFeature("supports_virtual_generated_columns")
-    def test_validate_fields_generated_field_virtual_nulls_distinct(self):
-        self.assertGeneratedFieldNullsDistinctIsValidated(
-            model=GeneratedFieldVirtualProduct
-        )
-
-    def assertGeneratedFieldNullsDistinctIsValidated(self, model):
-        constraint = models.UniqueConstraint(
-            fields=["lower_name"],
-            name="lower_name_unique_nulls_distinct",
-            nulls_distinct=False,
-        )
-        model.objects.create(name=None)
-        valid_product = model(name="Box")
-        constraint.validate(model, valid_product)
-
-        invalid_product = model(name=None)
-        msg = str(invalid_product.unique_error_message(model, ["lower_name"]))
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint.validate(model, invalid_product)
-
-    @skipUnlessDBFeature("supports_table_check_constraints")
-    def test_validate_nullable_textfield_with_isnull_true(self):
-        is_null_constraint = models.UniqueConstraint(
-            "price",
-            "discounted_price",
-            condition=models.Q(unit__isnull=True),
-            name="uniq_prices_no_unit",
-        )
-        is_not_null_constraint = models.UniqueConstraint(
-            "price",
-            "discounted_price",
-            condition=models.Q(unit__isnull=False),
-            name="uniq_prices_unit",
-        )
-
-        Product.objects.create(price=2, discounted_price=1)
-        Product.objects.create(price=4, discounted_price=3, unit="ng/mL")
-
-        msg = "Constraint “uniq_prices_no_unit” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            is_null_constraint.validate(
-                Product, Product(price=2, discounted_price=1, unit=None)
-            )
-        is_null_constraint.validate(
-            Product, Product(price=2, discounted_price=1, unit="ng/mL")
-        )
-        is_null_constraint.validate(Product, Product(price=4, discounted_price=3))
-
-        msg = "Constraint “uniq_prices_unit” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            is_not_null_constraint.validate(
-                Product,
-                Product(price=4, discounted_price=3, unit="μg/mL"),
-            )
-        is_not_null_constraint.validate(Product, Product(price=4, discounted_price=3))
-        is_not_null_constraint.validate(Product, Product(price=2, discounted_price=1))
-
-    @skipUnlessDBFeature("supports_table_check_constraints")
-    def test_validate_nulls_distinct_fields(self):
-        Product.objects.create(price=42)
-        constraint = models.UniqueConstraint(
-            fields=["price"],
-            nulls_distinct=False,
-            name="uniq_prices_nulls_distinct",
-        )
-        constraint.validate(Product, Product(price=None))
-        Product.objects.create(price=None)
-        msg = "Product with this Price already exists."
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint.validate(Product, Product(price=None))
-
-    @skipUnlessDBFeature("supports_table_check_constraints")
-    def test_validate_nulls_distinct_expressions(self):
-        Product.objects.create(price=42)
-        constraint = models.UniqueConstraint(
-            Abs("price"),
-            nulls_distinct=False,
-            name="uniq_prices_nulls_distinct",
-        )
-        constraint.validate(Product, Product(price=None))
-        Product.objects.create(price=None)
-        msg = f"Constraint “{constraint.name}” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            constraint.validate(Product, Product(price=None))
-
-    @skipUnlessDBFeature("supports_comparing_boolean_expr")
-    def test_validate_nullable_condition(self):
-        UniqueConstraintProduct.objects.create(name="Product", age=42)
-        constraint = models.UniqueConstraint(
-            fields=["name"],
-            name="uniq_name_for_positive_age",
-            condition=models.Q(age__gt=0),
-        )
-        constraint.validate(
-            UniqueConstraintProduct,
-            UniqueConstraintProduct(name="Product", age=None),
         )
 
     def test_name(self):
@@ -1395,7 +995,7 @@ class UniqueConstraintTests(TestCase):
 
     def test_invalid_defer_argument(self):
         message = "UniqueConstraint.deferrable must be a Deferrable instance."
-        with self.assertRaisesMessage(TypeError, message):
+        with self.assertRaisesMessage(ValueError, message):
             models.UniqueConstraint(
                 fields=["name"],
                 name="name_invalid",
@@ -1413,7 +1013,7 @@ class UniqueConstraintTests(TestCase):
 
     def test_invalid_include_argument(self):
         msg = "UniqueConstraint.include must be a list or tuple."
-        with self.assertRaisesMessage(TypeError, msg):
+        with self.assertRaisesMessage(ValueError, msg):
             models.UniqueConstraint(
                 name="uniq_include",
                 fields=["field"],
@@ -1422,18 +1022,11 @@ class UniqueConstraintTests(TestCase):
 
     def test_invalid_opclasses_argument(self):
         msg = "UniqueConstraint.opclasses must be a list or tuple."
-        with self.assertRaisesMessage(TypeError, msg):
+        with self.assertRaisesMessage(ValueError, msg):
             models.UniqueConstraint(
                 name="uniq_opclasses",
                 fields=["field"],
                 opclasses="jsonb_path_ops",
-            )
-
-    def test_invalid_nulls_distinct_argument(self):
-        msg = "UniqueConstraint.nulls_distinct must be a bool."
-        with self.assertRaisesMessage(TypeError, msg):
-            models.UniqueConstraint(
-                name="uniq_opclasses", fields=["field"], nulls_distinct="NULLS DISTINCT"
             )
 
     def test_opclasses_and_fields_same_length(self):
@@ -1476,57 +1069,4 @@ class UniqueConstraintTests(TestCase):
     def test_requires_name(self):
         msg = "A unique constraint must be named."
         with self.assertRaisesMessage(ValueError, msg):
-            models.UniqueConstraint(fields=["field"], name="")
-
-    def test_database_default(self):
-        models.UniqueConstraint(
-            fields=["field_with_db_default"], name="unique_field_with_db_default"
-        ).validate(ModelWithDatabaseDefault, ModelWithDatabaseDefault())
-        models.UniqueConstraint(
-            Upper("field_with_db_default"),
-            name="unique_field_with_db_default_expression",
-        ).validate(ModelWithDatabaseDefault, ModelWithDatabaseDefault())
-
-        ModelWithDatabaseDefault.objects.create()
-
-        msg = (
-            "Model with database default with this Field with db default already "
-            "exists."
-        )
-        with self.assertRaisesMessage(ValidationError, msg):
-            models.UniqueConstraint(
-                fields=["field_with_db_default"], name="unique_field_with_db_default"
-            ).validate(ModelWithDatabaseDefault, ModelWithDatabaseDefault())
-
-        msg = "Constraint “unique_field_with_db_default_expression” is violated."
-        with self.assertRaisesMessage(ValidationError, msg):
-            models.UniqueConstraint(
-                Upper("field_with_db_default"),
-                name="unique_field_with_db_default_expression",
-            ).validate(ModelWithDatabaseDefault, ModelWithDatabaseDefault())
-
-    @skipUnlessDBFeature("supports_expression_defaults")
-    def test_database_default_expression(self):
-        """
-        A field whose db_default is a non-constant expression cannot be
-        validated before the value is generated on INSERT, so the constraint
-        check is skipped.
-        """
-        ModelWithDatabaseDefaultExpression.objects.create()
-        with self.assertNumQueries(0):
-            models.UniqueConstraint(
-                fields=["field_with_db_default_expression"],
-                name="unique_field_with_db_default_expression_field",
-            ).validate(
-                ModelWithDatabaseDefaultExpression, ModelWithDatabaseDefaultExpression()
-            )
-        # A multi-field constraint containing such a field is skipped
-        # entirely, even if the other fields have concrete values.
-        with self.assertNumQueries(0):
-            models.UniqueConstraint(
-                fields=["field", "field_with_db_default_expression"],
-                name="unique_field_and_db_default_expression_field",
-            ).validate(
-                ModelWithDatabaseDefaultExpression,
-                ModelWithDatabaseDefaultExpression(field="value"),
-            )
+            models.UniqueConstraint(fields=["field"])

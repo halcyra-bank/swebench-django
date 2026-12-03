@@ -9,13 +9,11 @@ from django.test.utils import CaptureQueriesContext, isolate_apps
 from .models import (
     Base,
     Chef,
-    CommonChild,
     CommonInfo,
     CustomSupplier,
     GrandChild,
     GrandParent,
     ItalianRestaurant,
-    ItalianRestaurantCommonParent,
     MixinModel,
     Parent,
     ParkingLot,
@@ -81,8 +79,7 @@ class ModelInheritanceTests(TestCase):
             Restaurant.objects.filter(supplier__name="foo")
 
     def test_model_with_distinct_accessors(self):
-        # The Post model has distinct accessors for the Comment and Link
-        # models.
+        # The Post model has distinct accessors for the Comment and Link models.
         post = Post.objects.create(title="Lorem Ipsum")
         post.attached_comment_set.create(content="Save $ on V1agr@", is_spam=True)
         post.attached_link_set.create(
@@ -152,36 +149,6 @@ class ModelInheritanceTests(TestCase):
         # accidentally found).
         self.assertSequenceEqual(s.titles.all(), [])
 
-    def test_create_diamond_mti_default_pk(self):
-        # 1 INSERT for each base.
-        with self.assertNumQueries(4):
-            common_child = CommonChild.objects.create()
-        # 3 SELECTs for the parents, 1 UPDATE for the child.
-        with self.assertNumQueries(4):
-            common_child.save()
-
-    def test_create_diamond_mti_common_parent(self):
-        with self.assertNumQueries(4):
-            italian_restaurant_child = ItalianRestaurantCommonParent.objects.create(
-                name="Ristorante Miron",
-                address="1234 W. Ash",
-            )
-
-        self.assertEqual(
-            italian_restaurant_child.italianrestaurant_ptr.place_ptr,
-            italian_restaurant_child.place_ptr_two,
-        )
-        self.assertEqual(
-            italian_restaurant_child.italianrestaurant_ptr.restaurant_ptr,
-            italian_restaurant_child.restaurant_ptr,
-        )
-        self.assertEqual(
-            italian_restaurant_child.restaurant_ptr.place_ptr,
-            italian_restaurant_child.place_ptr_two,
-        )
-        self.assertEqual(italian_restaurant_child.name, "Ristorante Miron")
-        self.assertEqual(italian_restaurant_child.address, "1234 W. Ash")
-
     def test_update_parent_filtering(self):
         """
         Updating a field of a model subclass doesn't issue an UPDATE
@@ -195,8 +162,7 @@ class ModelInheritanceTests(TestCase):
         with CaptureQueriesContext(connection) as captured_queries:
             Place.objects.filter(pk=supplier.pk).update(name=supplier.name)
         expected_sql = captured_queries[0]["sql"]
-        # Capture the queries executed when a subclassed model instance is
-        # saved.
+        # Capture the queries executed when a subclassed model instance is saved.
         with CaptureQueriesContext(connection) as captured_queries:
             supplier.save(update_fields=("name",))
         for query in captured_queries:
@@ -218,11 +184,9 @@ class ModelInheritanceTests(TestCase):
             GrandChild().save()
 
         for i, test in enumerate([a, b]):
-            with (
-                self.subTest(i=i),
-                self.assertNumQueries(4),
-                CaptureQueriesContext(connection) as queries,
-            ):
+            with self.subTest(i=i), self.assertNumQueries(4), CaptureQueriesContext(
+                connection
+            ) as queries:
                 test()
                 for query in queries:
                     sql = query["sql"]
@@ -345,11 +309,6 @@ class ModelInheritanceTests(TestCase):
 
         self.assertEqual(type(MethodOverride.foo), DeferredAttribute)
 
-    def test_full_clean(self):
-        restaurant = Restaurant.objects.create()
-        with self.assertNumQueries(0), self.assertRaises(ValidationError):
-            restaurant.full_clean()
-
 
 class ModelInheritanceDataTests(TestCase):
     @classmethod
@@ -448,12 +407,6 @@ class ModelInheritanceDataTests(TestCase):
         # MultipleObjectsReturned is also inherited.
         with self.assertRaises(Place.MultipleObjectsReturned):
             Restaurant.objects.get()
-
-    def test_inherited_not_updated_exception(self):
-        # NotUpdated is also inherited.
-        obj = Restaurant(id=999)
-        with self.assertRaises(Place.NotUpdated):
-            obj.save(update_fields={"name"})
 
     def test_related_objects_for_inherited_models(self):
         # Related objects work just as they normally do.

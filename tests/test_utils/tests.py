@@ -1,12 +1,6 @@
-import copy
 import os
-import sys
-import threading
-import traceback
 import unittest
 import warnings
-from contextlib import contextmanager
-from functools import partial
 from io import StringIO
 from unittest import mock
 
@@ -31,14 +25,12 @@ from django.forms import (
     ValidationError,
     formset_factory,
 )
-from django.http import HttpResponse, StreamingHttpResponse
-from django.template import Context, Template
+from django.http import HttpResponse
 from django.template.loader import render_to_string
 from django.test import (
     SimpleTestCase,
     TestCase,
     TransactionTestCase,
-    ignore_warnings,
     skipIfDBFeature,
     skipUnlessDBFeature,
 )
@@ -47,14 +39,14 @@ from django.test.testcases import DatabaseOperationForbidden
 from django.test.utils import (
     CaptureQueriesContext,
     TestContextDecorator,
+    ignore_warnings,
     isolate_apps,
     override_settings,
     setup_test_environment,
-    teardown_test_environment,
 )
 from django.urls import NoReverseMatch, path, reverse, reverse_lazy
-from django.utils.deprecation import RemovedInDjango2028Warning
-from django.utils.html import VOID_ELEMENTS
+from django.utils.deprecation import RemovedInDjango51Warning
+from django.utils.version import PY311
 
 from .models import Car, Person, PossessedCar
 from .views import empty_response
@@ -95,9 +87,9 @@ class SkippingTestCase(SimpleTestCase):
             raise ValueError
 
         self._assert_skipping(test_func, ValueError)
-        self._assert_skipping(test_func2, AttributeError)
+        self._assert_skipping(test_func2, unittest.SkipTest)
         self._assert_skipping(test_func3, ValueError)
-        self._assert_skipping(test_func4, AttributeError)
+        self._assert_skipping(test_func4, unittest.SkipTest)
 
         class SkipTestCase(SimpleTestCase):
             @skipUnlessDBFeature("missing")
@@ -108,9 +100,11 @@ class SkippingTestCase(SimpleTestCase):
             SkipTestCase("test_foo").test_foo,
             ValueError,
             "skipUnlessDBFeature cannot be used on test_foo (test_utils.tests."
-            "SkippingTestCase.test_skip_unless_db_feature.<locals>.SkipTestCase."
-            "test_foo) as SkippingTestCase.test_skip_unless_db_feature.<locals>."
-            "SkipTestCase doesn't allow queries against the 'default' database.",
+            "SkippingTestCase.test_skip_unless_db_feature.<locals>.SkipTestCase%s) "
+            "as SkippingTestCase.test_skip_unless_db_feature.<locals>.SkipTestCase "
+            "doesn't allow queries against the 'default' database."
+            # Python 3.11 uses fully qualified test name in the output.
+            % (".test_foo" if PY311 else ""),
         )
 
     def test_skip_if_db_feature(self):
@@ -139,10 +133,10 @@ class SkippingTestCase(SimpleTestCase):
             raise ValueError
 
         self._assert_skipping(test_func, unittest.SkipTest)
-        self._assert_skipping(test_func2, AttributeError)
+        self._assert_skipping(test_func2, ValueError)
         self._assert_skipping(test_func3, unittest.SkipTest)
         self._assert_skipping(test_func4, unittest.SkipTest)
-        self._assert_skipping(test_func5, AttributeError)
+        self._assert_skipping(test_func5, ValueError)
 
         class SkipTestCase(SimpleTestCase):
             @skipIfDBFeature("missing")
@@ -153,15 +147,15 @@ class SkippingTestCase(SimpleTestCase):
             SkipTestCase("test_foo").test_foo,
             ValueError,
             "skipIfDBFeature cannot be used on test_foo (test_utils.tests."
-            "SkippingTestCase.test_skip_if_db_feature.<locals>.SkipTestCase.test_foo) "
+            "SkippingTestCase.test_skip_if_db_feature.<locals>.SkipTestCase%s) "
             "as SkippingTestCase.test_skip_if_db_feature.<locals>.SkipTestCase "
-            "doesn't allow queries against the 'default' database.",
+            "doesn't allow queries against the 'default' database."
+            # Python 3.11 uses fully qualified test name in the output.
+            % (".test_foo" if PY311 else ""),
         )
 
 
-class SkippingClassTestCase(TransactionTestCase):
-    available_apps = []
-
+class SkippingClassTestCase(TestCase):
     def test_skip_class_unless_db_feature(self):
         @skipUnlessDBFeature("__class__")
         class NotSkippedTests(TestCase):
@@ -186,11 +180,7 @@ class SkippingClassTestCase(TransactionTestCase):
         except unittest.SkipTest:
             self.fail("SkipTest should not be raised here.")
         result = unittest.TextTestRunner(stream=StringIO()).run(test_suite)
-        # PY312: Python 3.12.1 does not include skipped tests in the number of
-        # running tests.
-        self.assertEqual(
-            result.testsRun, 1 if sys.version_info[:3] == (3, 12, 1) else 3
-        )
+        self.assertEqual(result.testsRun, 3)
         self.assertEqual(len(result.skipped), 2)
         self.assertEqual(result.skipped[0][1], "Database has feature(s) __class__")
         self.assertEqual(result.skipped[1][1], "Database has feature(s) __class__")
@@ -274,6 +264,15 @@ class AssertQuerySetEqualTests(TestCase):
     def setUpTestData(cls):
         cls.p1 = Person.objects.create(name="p1")
         cls.p2 = Person.objects.create(name="p2")
+
+    def test_rename_assertquerysetequal_deprecation_warning(self):
+        msg = "assertQuerysetEqual() is deprecated in favor of assertQuerySetEqual()."
+        with self.assertRaisesMessage(RemovedInDjango51Warning, msg):
+            self.assertQuerysetEqual()
+
+    @ignore_warnings(category=RemovedInDjango51Warning)
+    def test_deprecated_assertquerysetequal(self):
+        self.assertQuerysetEqual(Person.objects.filter(name="p3"), [])
 
     def test_empty(self):
         self.assertQuerySetEqual(Person.objects.filter(name="p3"), [])
@@ -392,7 +391,6 @@ class CaptureQueriesContextManagerTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.person_pk = str(Person.objects.create(name="test").pk)
-        cls.url = f"/test_utils/get_person/{cls.person_pk}/"
 
     def test_simple(self):
         with CaptureQueriesContext(connection) as captured_queries:
@@ -425,38 +423,25 @@ class CaptureQueriesContextManagerTests(TestCase):
 
     def test_with_client(self):
         with CaptureQueriesContext(connection) as captured_queries:
-            self.client.get(self.url)
+            self.client.get("/test_utils/get_person/%s/" % self.person_pk)
         self.assertEqual(len(captured_queries), 1)
         self.assertIn(self.person_pk, captured_queries[0]["sql"])
 
         with CaptureQueriesContext(connection) as captured_queries:
-            self.client.get(self.url)
+            self.client.get("/test_utils/get_person/%s/" % self.person_pk)
         self.assertEqual(len(captured_queries), 1)
         self.assertIn(self.person_pk, captured_queries[0]["sql"])
 
         with CaptureQueriesContext(connection) as captured_queries:
-            self.client.get(self.url)
-            self.client.get(self.url)
+            self.client.get("/test_utils/get_person/%s/" % self.person_pk)
+            self.client.get("/test_utils/get_person/%s/" % self.person_pk)
         self.assertEqual(len(captured_queries), 2)
         self.assertIn(self.person_pk, captured_queries[0]["sql"])
         self.assertIn(self.person_pk, captured_queries[1]["sql"])
 
-    def test_with_client_nested(self):
-        with CaptureQueriesContext(connection) as captured_queries:
-            Person.objects.count()
-            with CaptureQueriesContext(connection):
-                pass
-            self.client.get(self.url)
-        self.assertEqual(2, len(captured_queries))
-
 
 @override_settings(ROOT_URLCONF="test_utils.urls")
 class AssertNumQueriesContextManagerTests(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.person_pk = str(Person.objects.create(name="test").pk)
-        cls.url = f"/test_utils/get_person/{cls.person_pk}/"
-
     def test_simple(self):
         with self.assertNumQueries(0):
             pass
@@ -479,22 +464,17 @@ class AssertNumQueriesContextManagerTests(TestCase):
                 raise TypeError
 
     def test_with_client(self):
-        with self.assertNumQueries(1):
-            self.client.get(self.url)
+        person = Person.objects.create(name="test")
 
         with self.assertNumQueries(1):
-            self.client.get(self.url)
+            self.client.get("/test_utils/get_person/%s/" % person.pk)
+
+        with self.assertNumQueries(1):
+            self.client.get("/test_utils/get_person/%s/" % person.pk)
 
         with self.assertNumQueries(2):
-            self.client.get(self.url)
-            self.client.get(self.url)
-
-    def test_with_client_nested(self):
-        with self.assertNumQueries(2):
-            Person.objects.count()
-            with self.assertNumQueries(0):
-                pass
-            self.client.get(self.url)
+            self.client.get("/test_utils/get_person/%s/" % person.pk)
+            self.client.get("/test_utils/get_person/%s/" % person.pk)
 
 
 @override_settings(ROOT_URLCONF="test_utils.urls")
@@ -542,7 +522,7 @@ class AssertTemplateUsedContextManagerTests(SimpleTestCase):
         with self.assertTemplateNotUsed("template_used/alternative.html"):
             pass
 
-    def test_error_message_no_template_used(self):
+    def test_error_message(self):
         msg = "No templates used to render the response"
         with self.assertRaisesMessage(AssertionError, msg):
             with self.assertTemplateUsed("template_used/base.html"):
@@ -552,27 +532,19 @@ class AssertTemplateUsedContextManagerTests(SimpleTestCase):
             with self.assertTemplateUsed(template_name="template_used/base.html"):
                 pass
 
-        with self.assertRaisesMessage(AssertionError, msg):
-            response = self.client.get("/test_utils/no_template_used/")
-            self.assertTemplateUsed(response, "template_used/base.html")
-
-        with self.assertRaisesMessage(AssertionError, msg):
-            with self.assertTemplateUsed("template_used/base.html"):
-                self.client.get("/test_utils/no_template_used/")
-
-        with self.assertRaisesMessage(AssertionError, msg):
-            with self.assertTemplateUsed("template_used/base.html"):
-                template = Template("template_used/alternative.html", name=None)
-                template.render(Context())
-
-    def test_error_message_unexpected_template_used(self):
-        msg = (
+        msg2 = (
             "Template 'template_used/base.html' was not a template used to render "
             "the response. Actual template(s) used: template_used/alternative.html"
         )
-        with self.assertRaisesMessage(AssertionError, msg):
+        with self.assertRaisesMessage(AssertionError, msg2):
             with self.assertTemplateUsed("template_used/base.html"):
                 render_to_string("template_used/alternative.html")
+
+        with self.assertRaisesMessage(
+            AssertionError, "No templates used to render the response"
+        ):
+            response = self.client.get("/test_utils/no_template_used/")
+            self.assertTemplateUsed(response, "template_used/base.html")
 
     def test_msg_prefix(self):
         msg_prefix = "Prefix"
@@ -652,53 +624,6 @@ class AssertTemplateUsedContextManagerTests(SimpleTestCase):
             self.assertTemplateNotUsed(response, "template.html")
 
 
-@override_settings(ROOT_URLCONF="test_utils.urls")
-class AssertTemplateUsedPartialTests(SimpleTestCase):
-    def test_template_used_pass(self):
-        with self.assertTemplateUsed("template_used/partials.html#hello"):
-            render_to_string("template_used/partials.html#hello")
-
-    def test_template_not_used_pass(self):
-        with self.assertTemplateNotUsed("hello"):
-            render_to_string("template_used/partials.html#hello")
-
-    def test_template_used_fail(self):
-        msg = "Template 'hello' was not a template used to render the response."
-        with (
-            self.assertRaisesMessage(AssertionError, msg),
-            self.assertTemplateUsed("hello"),
-        ):
-            render_to_string("template_used/base.html")
-
-    def test_template_not_used_fail(self):
-        msg = (
-            "Template 'template_used/partials.html#hello' was used "
-            "unexpectedly in rendering the response"
-        )
-        with (
-            self.assertRaisesMessage(AssertionError, msg),
-            self.assertTemplateNotUsed("template_used/partials.html#hello"),
-        ):
-            render_to_string("template_used/partials.html#hello")
-
-    def test_template_not_used_pass_non_partial(self):
-        with self.assertTemplateNotUsed(
-            "template_used/base.html#template_used/base.html"
-        ):
-            render_to_string("template_used/base.html")
-
-    def test_template_used_fail_non_partial(self):
-        msg = (
-            "Template 'template_used/base.html#template_used/base.html' was not a "
-            "template used to render the response."
-        )
-        with (
-            self.assertRaisesMessage(AssertionError, msg),
-            self.assertTemplateUsed("template_used/base.html#template_used/base.html"),
-        ):
-            render_to_string("template_used/base.html")
-
-
 class HTMLEqualTests(SimpleTestCase):
     def test_html_parser(self):
         element = parse_html("<div><p>Hello</p></div>")
@@ -715,21 +640,44 @@ class HTMLEqualTests(SimpleTestCase):
 
     def test_parse_html_in_script(self):
         parse_html('<script>var a = "<p" + ">";</script>')
-        parse_html("""
+        parse_html(
+            """
             <script>
             var js_sha_link='<p>***</p>';
             </script>
-        """)
+        """
+        )
 
         # script content will be parsed to text
-        dom = parse_html("""
+        dom = parse_html(
+            """
             <script><p>foo</p> '</scr'+'ipt>' <span>bar</span></script>
-        """)
+        """
+        )
         self.assertEqual(len(dom.children), 1)
         self.assertEqual(dom.children[0], "<p>foo</p> '</scr'+'ipt>' <span>bar</span>")
 
-    def test_void_elements(self):
-        for tag in VOID_ELEMENTS:
+    def test_self_closing_tags(self):
+        self_closing_tags = [
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "param",
+            "source",
+            "track",
+            "wbr",
+            # Deprecated tags
+            "frame",
+            "spacer",
+        ]
+        for tag in self_closing_tags:
             with self.subTest(tag):
                 dom = parse_html("<p>Hello <%s> world</p>" % tag)
                 self.assertEqual(len(dom.children), 3)
@@ -1011,7 +959,7 @@ class HTMLEqualTests(SimpleTestCase):
             "('Unexpected end tag `div` (Line 1, Column 6)', (1, 6))"
         )
         with self.assertRaisesMessage(AssertionError, error_msg):
-            self.assertHTMLEqual("< div></div>", "<div></div>")
+            self.assertHTMLEqual("< div></ div>", "<div></div>")
         with self.assertRaises(HTMLParseError):
             parse_html("</p>")
 
@@ -1023,10 +971,12 @@ class HTMLEqualTests(SimpleTestCase):
             self.assertHTMLEqual("<p><foo></p>", "<p>&#60;foo&#62;</p>")
 
     def test_contains_html(self):
-        response = HttpResponse("""<body>
+        response = HttpResponse(
+            """<body>
         This is a form: <form method="get">
             <input type="text" name="Hello" />
-        </form></body>""")
+        </form></body>"""
+        )
 
         self.assertNotContains(response, "<input name='Hello' type='text'>")
         self.assertContains(response, '<form method="get">')
@@ -1051,104 +1001,6 @@ class HTMLEqualTests(SimpleTestCase):
             '<p class="help">Some help text for the title (with Unicode ŠĐĆŽćžšđ)</p>',
             html=True,
         )
-
-    def test_streaming_response_idempotent(self):
-        response = StreamingHttpResponse(["hello world"])
-        self.assertContains(response, "hello")
-        self.assertContains(response, "world")
-
-    def test_streaming_response_not_contains_idempotent(self):
-        response = StreamingHttpResponse(["hello world"])
-        self.assertNotContains(response, "bye")
-        self.assertNotContains(response, "bye")
-        self.assertContains(response, "world")
-
-
-class InHTMLTests(SimpleTestCase):
-    def test_needle_msg(self):
-        msg = (
-            "False is not true : Couldn't find '<b>Hello</b>' in the following "
-            "response\n'<p>Test</p>'"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertInHTML("<b>Hello</b>", "<p>Test</p>")
-
-    def test_msg_prefix(self):
-        msg = (
-            "False is not true : Prefix: Couldn't find '<b>Hello</b>' in the following "
-            'response\n\'<input type="text" name="Hello" />\''
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertInHTML(
-                "<b>Hello</b>",
-                '<input type="text" name="Hello" />',
-                msg_prefix="Prefix",
-            )
-
-    def test_count_msg_prefix(self):
-        msg = (
-            "2 != 1 : Prefix: Found 2 instances of '<b>Hello</b>' (expected 1) in the "
-            "following response\n'<b>Hello</b><b>Hello</b>'"
-            ""
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertInHTML(
-                "<b>Hello</b>",
-                "<b>Hello</b><b>Hello</b>",
-                count=1,
-                msg_prefix="Prefix",
-            )
-
-    def test_base(self):
-        haystack = "<p><b>Hello</b> <span>there</span>! Hi <span>there</span>!</p>"
-
-        self.assertInHTML("<b>Hello</b>", haystack=haystack)
-        msg = f"Couldn't find '<p>Howdy</p>' in the following response\n{haystack!r}"
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertInHTML("<p>Howdy</p>", haystack)
-
-        self.assertInHTML("<span>there</span>", haystack=haystack, count=2)
-        msg = (
-            "Found 1 instances of '<b>Hello</b>' (expected 2) in the following response"
-            f"\n{haystack!r}"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertInHTML("<b>Hello</b>", haystack=haystack, count=2)
-
-    def test_long_haystack(self):
-        haystack = (
-            "<p>This is a very very very very very very very very long message which "
-            "exceeds the max limit of truncation.</p>"
-        )
-        msg = f"Couldn't find '<b>Hello</b>' in the following response\n{haystack!r}"
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertInHTML("<b>Hello</b>", haystack)
-
-        msg = (
-            "Found 0 instances of '<b>This</b>' (expected 3) in the following response"
-            f"\n{haystack!r}"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertInHTML("<b>This</b>", haystack, 3)
-
-    def test_assert_not_in_html(self):
-        haystack = "<p><b>Hello</b> <span>there</span>! Hi <span>there</span>!</p>"
-        self.assertNotInHTML("<b>Hi</b>", haystack=haystack)
-        msg = (
-            "'<b>Hello</b>' unexpectedly found in the following response"
-            f"\n{haystack!r}"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertNotInHTML("<b>Hello</b>", haystack=haystack)
-
-    def test_assert_not_in_html_msg_prefix(self):
-        haystack = "<p>Hello</p>"
-        msg = (
-            "1 != 0 : Prefix: '<p>Hello</p>' unexpectedly found in the following "
-            f"response\n{haystack!r}"
-        )
-        with self.assertRaisesMessage(AssertionError, msg):
-            self.assertNotInHTML("<p>Hello</p>", haystack=haystack, msg_prefix="Prefix")
 
 
 class JSONEqualTests(SimpleTestCase):
@@ -1195,19 +1047,6 @@ class JSONEqualTests(SimpleTestCase):
         with self.assertRaises(AssertionError):
             self.assertJSONNotEqual(valid_json, invalid_json)
 
-    def test_method_frames_ignored_by_unittest(self):
-        try:
-            self.assertJSONEqual("1", "2")
-        except AssertionError:
-            exc_type, exc, tb = sys.exc_info()
-
-        result = unittest.TestResult()
-        result.addFailure(self, (exc_type, exc, tb))
-        stack = traceback.extract_tb(exc.__traceback__)
-        self.assertEqual(len(stack), 1)
-        # Top element in the stack is this method, not assertJSONEqual.
-        self.assertEqual(stack[-1].name, "test_method_frames_ignored_by_unittest")
-
 
 class XMLEqualTests(SimpleTestCase):
     def test_simple_equal(self):
@@ -1234,7 +1073,9 @@ class XMLEqualTests(SimpleTestCase):
 - <elem attr1='a' />
 + <elem attr2='b' attr1='a' />
 ?      ++++++++++
-""".format(xml1=repr(xml1), xml2=repr(xml2))
+""".format(
+            xml1=repr(xml1), xml2=repr(xml2)
+        )
 
         with self.assertRaisesMessage(AssertionError, msg):
             self.assertXMLEqual(xml1, xml2)
@@ -1293,7 +1134,7 @@ class XMLEqualTests(SimpleTestCase):
 
 
 class SkippingExtraTests(TestCase):
-    fixtures = ["person.json"]
+    fixtures = ["should_not_be_loaded.json"]
 
     # HACK: This depends on internals of our TestCase subclasses
     def __call__(self, result=None):
@@ -1354,173 +1195,6 @@ class AssertWarnsMessageTests(SimpleTestCase):
 
         with self.assertWarnsMessage(UserWarning, "[.*x+]y?"):
             func1()
-
-
-class IgnoreWarningsTests(SimpleTestCase):
-    @contextmanager
-    def captured_warnings(self):
-        with warnings.catch_warnings(record=True) as captured:
-            warnings.simplefilter("always")
-            yield captured
-
-    def test_no_arguments(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings():
-                warnings.warn("Expected message", UserWarning)
-                warnings.warn("Another message", DeprecationWarning)
-        self.assertEqual(captured, [])
-
-    def test_message_matched_anywhere(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(message="is deprecated"):
-                warnings.warn("get_connection() is deprecated.", UserWarning)
-        self.assertEqual(captured, [])
-
-    def test_message_special_re_chars(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(message="[.*x+]y?"):
-                warnings.warn("A message with [.*x+]y? in it.", UserWarning)
-        self.assertEqual(captured, [])
-
-    def test_message_case_sensitive(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(message="IS DEPRECATED"):
-                warnings.warn("is deprecated", UserWarning)
-        self.assertEqual(len(captured), 1)
-
-    def test_message_matched_across_newlines(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(message="second line"):
-                warnings.warn("first line\nsecond line", UserWarning)
-        self.assertEqual(captured, [])
-
-    def test_message_not_matched(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(message="is deprecated"):
-                warnings.warn("Expected message", UserWarning)
-        self.assertEqual(len(captured), 1)
-
-    def test_message_re(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(message_re=r"get_\w+\(\) is deprecated\."):
-                warnings.warn("get_connection() is deprecated.", UserWarning)
-        self.assertEqual(captured, [])
-
-    def test_message_re_not_matched(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(message_re=r"get_\w+\(\) is deprecated\."):
-                warnings.warn("Expected message", UserWarning)
-        self.assertEqual(len(captured), 1)
-
-    def test_message_and_message_re(self):
-        msg = "Cannot specify both message and message_re."
-        for message, message_re in [
-            ("Expected message", "Expected"),
-            ("Expected message", ""),
-            ("", "Expected"),
-            ("", ""),
-        ]:
-            with self.subTest(message=message, message_re=message_re):
-                with self.assertRaisesMessage(TypeError, msg):
-                    ignore_warnings(message=message, message_re=message_re)
-
-    def test_module_matched_by_prefix(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(module="test_utils"):
-                warnings.warn_explicit(
-                    "Expected message",
-                    UserWarning,
-                    "example.py",
-                    1,
-                    module="test_utils.example",
-                )
-        self.assertEqual(captured, [])
-
-    def test_module_not_matched_in_the_middle(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(module="utils.example"):
-                warnings.warn_explicit(
-                    "Expected message",
-                    UserWarning,
-                    "example.py",
-                    1,
-                    module="test_utils.example",
-                )
-        self.assertEqual(len(captured), 1)
-
-    def test_module_regex(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(module=r"test_utils\.\w+"):
-                warnings.warn_explicit(
-                    "Expected message",
-                    UserWarning,
-                    "example.py",
-                    1,
-                    module="test_utils.example",
-                )
-        self.assertEqual(captured, [])
-
-    def test_module_and_message(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(module="test_utils", message="is deprecated"):
-                warnings.warn("get_connection() is deprecated.", UserWarning)
-                warnings.warn("Expected message", UserWarning)
-                warnings.warn_explicit(
-                    "other_function() is deprecated.",
-                    UserWarning,
-                    "other.py",
-                    1,
-                    module="other.module",
-                )
-        self.assertEqual(
-            [str(warning.message) for warning in captured],
-            ["Expected message", "other_function() is deprecated."],
-        )
-
-    def test_category(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(category=UserWarning):
-                warnings.warn("Expected message", UserWarning)
-                warnings.warn("Another message", UserWarning)
-                warnings.warn("Expected message", DeprecationWarning)
-        self.assertEqual(len(captured), 1)
-        self.assertIs(captured[0].category, DeprecationWarning)
-
-    def test_category_and_message_positional(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(UserWarning, "is deprecated"):
-                warnings.warn("get_connection() is deprecated.", UserWarning)
-                warnings.warn("get_connection() is deprecated.", DeprecationWarning)
-        self.assertEqual(len(captured), 1)
-        self.assertIs(captured[0].category, DeprecationWarning)
-
-    def test_lineno(self):
-        with self.captured_warnings() as captured:
-            with ignore_warnings(lineno=10):
-                warnings.warn_explicit("Ignored message", UserWarning, "example.py", 10)
-                warnings.warn_explicit(
-                    "Expected message", UserWarning, "example.py", 11
-                )
-        self.assertEqual(
-            [str(warning.message) for warning in captured],
-            ["Expected message"],
-        )
-
-    def test_warning_filters_restored(self):
-        message = "Expected message"
-        with self.captured_warnings() as captured:
-            with ignore_warnings(message=message):
-                warnings.warn(message, UserWarning)
-            warnings.warn(message, UserWarning)
-        self.assertEqual(
-            [str(warning.message) for warning in captured],
-            [message],
-        )
-
-    def test_unsupported_argument(self):
-        msg = "unexpected keyword argument 'append'"
-        with self.assertRaisesMessage(TypeError, msg):
-            ignore_warnings(append=True)
 
 
 class AssertFieldOutputTests(SimpleTestCase):
@@ -1607,7 +1281,7 @@ class AssertURLEqualTests(SimpleTestCase):
             self.assertURLEqual(
                 "http://example.com/?x=1&x=2",
                 "https://example.com/?x=2&x=1",
-                msg_prefix="Prefix",
+                msg_prefix="Prefix: ",
             )
 
 
@@ -1769,6 +1443,15 @@ class AssertFormErrorTests(SimpleTestCase):
 
 
 class AssertFormSetErrorTests(SimpleTestCase):
+    def test_rename_assertformseterror_deprecation_warning(self):
+        msg = "assertFormsetError() is deprecated in favor of assertFormSetError()."
+        with self.assertRaisesMessage(RemovedInDjango51Warning, msg):
+            self.assertFormsetError()
+
+    @ignore_warnings(category=RemovedInDjango51Warning)
+    def test_deprecated_assertformseterror(self):
+        self.assertFormsetError(TestFormset.invalid(), 0, "field", "invalid value")
+
     def test_single_error(self):
         self.assertFormSetError(TestFormset.invalid(), 0, "field", "invalid value")
 
@@ -1985,86 +1668,15 @@ class SetupTestEnvironmentTests(SimpleTestCase):
         ):
             setup_test_environment()
 
-    @contextmanager
-    def mock_test_state(self):
-        """Mock Django's test state within a context.
-
-        This allows testing setup/teardown_test_environment() without impacting
-        the real test state or breaking Django's test runner.
-
-        Within the context, the state is initially reset so that calling
-        setup_test_environment() won't raise an "already called" error. The
-        original (real) state is restored at the end of the context.
-        """
-        with mock.patch("django.test.utils._TestState") as test_state:
-            del test_state.saved_data
-            yield test_state
-
     def test_allowed_hosts(self):
         for type_ in (list, tuple):
             with self.subTest(type_=type_):
                 allowed_hosts = type_("*")
-                with (
-                    self.mock_test_state(),
-                    self.settings(ALLOWED_HOSTS=allowed_hosts),
-                ):
-                    setup_test_environment()
-                    self.assertEqual(settings.ALLOWED_HOSTS, ["*", "testserver"])
-
-    # RemovedInDjango2028Warning.
-    @ignore_warnings(category=RemovedInDjango2028Warning)
-    def test_email_backend_override(self):
-        with (
-            self.mock_test_state(),
-            self.settings(
-                EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend"
-            ),
-        ):
-            setup_test_environment()
-            self.assertEqual(
-                settings.EMAIL_BACKEND,
-                "django.core.mail.backends.locmem.EmailBackend",
-            )
-            self.assertFalse(hasattr(settings, "MAILERS"))
-            teardown_test_environment()
-            self.assertEqual(
-                settings.EMAIL_BACKEND,
-                "django.core.mail.backends.console.EmailBackend",
-            )
-            self.assertFalse(hasattr(settings, "MAILERS"))
-
-    def test_mailers_override(self):
-        expected_value = {
-            "default": {
-                "OPTIONS": {"host": "localhost"},
-            },
-            "custom": {
-                "BACKEND": "path.to.custom.EmailBackend",
-                "OPTIONS": {"custom": "option"},
-            },
-        }
-        settings_value = copy.deepcopy(expected_value)
-        with self.mock_test_state(), self.settings(MAILERS=settings_value):
-            setup_test_environment()
-            self.assertEqual(
-                settings.MAILERS,
-                {
-                    "default": {
-                        "BACKEND": "django.core.mail.backends.locmem.EmailBackend"
-                    },
-                    "custom": {
-                        "BACKEND": "django.core.mail.backends.locmem.EmailBackend"
-                    },
-                },
-            )
-            # setup_test_environment() shouldn't mutate original setting value.
-            self.assertEqual(settings_value, expected_value)
-            # RemovedInDjango2028Warning: Remove both EMAIL_BACKEND assertions.
-            self.assertFalse(hasattr(settings, "EMAIL_BACKEND"))
-
-            teardown_test_environment()
-            self.assertEqual(settings.MAILERS, expected_value)
-            self.assertFalse(hasattr(settings, "EMAIL_BACKEND"))
+                with mock.patch("django.test.utils._TestState") as x:
+                    del x.saved_data
+                    with self.settings(ALLOWED_HOSTS=allowed_hosts):
+                        setup_test_environment()
+                        self.assertEqual(settings.ALLOWED_HOSTS, ["*", "testserver"])
 
 
 class OverrideSettingsTests(SimpleTestCase):
@@ -2207,7 +1819,7 @@ class OverrideSettingsTests(SimpleTestCase):
             self.assertIn(expected_location, finder.locations)
 
 
-@skipUnlessDBFeature("uses_savepoints")
+@skipUnlessDBFeature("supports_transactions")
 class TestBadSetUpTestData(TestCase):
     """
     An exception in setUpTestData() shouldn't leak a transaction which would
@@ -2295,7 +1907,6 @@ class CaptureOnCommitCallbacksTests(TestCase):
         self.assertEqual(len(callbacks), 1)
         self.assertNotEqual(callbacks[0], pre_hook)
 
-    @skipUnlessDBFeature("uses_savepoints")
     def test_with_rolled_back_savepoint(self):
         with self.captureOnCommitCallbacks() as callbacks:
             try:
@@ -2393,33 +2004,6 @@ class CaptureOnCommitCallbacksTests(TestCase):
         self.assertIsInstance(raised_exception, MyException)
         self.assertEqual(str(raised_exception), "robust callback")
 
-    def test_execute_robust_with_callback_as_partial(self):
-        class MyException(Exception):
-            pass
-
-        def hook():
-            self.callback_called = True
-            raise MyException("robust callback")
-
-        hook_partial = partial(hook)
-
-        with self.assertLogs("django.test", "ERROR") as cm:
-            with self.captureOnCommitCallbacks(execute=True) as callbacks:
-                transaction.on_commit(hook_partial, robust=True)
-
-        self.assertEqual(len(callbacks), 1)
-        self.assertIs(self.callback_called, True)
-
-        log_record = cm.records[0]
-        self.assertEqual(
-            log_record.getMessage(),
-            f"Error calling {hook_partial} in on_commit() (robust callback).",
-        )
-        self.assertIsNotNone(log_record.exc_info)
-        raised_exception = log_record.exc_info[1]
-        self.assertIsInstance(raised_exception, MyException)
-        self.assertEqual(str(raised_exception), "robust callback")
-
 
 class DisallowedDatabaseQueriesTests(SimpleTestCase):
     def test_disallowed_database_connections(self):
@@ -2457,29 +2041,6 @@ class DisallowedDatabaseQueriesTests(SimpleTestCase):
         with self.assertRaisesMessage(DatabaseOperationForbidden, expected_message):
             next(Car.objects.iterator())
 
-    def test_disallowed_thread_database_connection(self):
-        expected_message = (
-            "Database threaded connections to 'default' are not allowed in "
-            "SimpleTestCase subclasses. Either subclass TestCase or TransactionTestCase"
-            " to ensure proper test isolation or add 'default' to "
-            "test_utils.tests.DisallowedDatabaseQueriesTests.databases to "
-            "silence this failure."
-        )
-
-        exceptions = []
-
-        def thread_func():
-            try:
-                Car.objects.first()
-            except DatabaseOperationForbidden as e:
-                exceptions.append(e)
-
-        t = threading.Thread(target=thread_func)
-        t.start()
-        t.join()
-        self.assertEqual(len(exceptions), 1)
-        self.assertEqual(exceptions[0].args[0], expected_message)
-
 
 class AllowedDatabaseQueriesTests(SimpleTestCase):
     databases = {"default"}
@@ -2489,50 +2050,6 @@ class AllowedDatabaseQueriesTests(SimpleTestCase):
 
     def test_allowed_database_chunked_cursor_queries(self):
         next(Car.objects.iterator(), None)
-
-    def test_allowed_threaded_database_queries(self):
-        connections_dict = {}
-
-        def thread_func():
-            # Passing django.db.connection between threads doesn't work while
-            # connections[DEFAULT_DB_ALIAS] does.
-            from django.db import connections
-
-            connection = connections["default"]
-
-            next(Car.objects.iterator(), None)
-
-            # Allow thread sharing so the connection can be closed by the main
-            # thread.
-            connection.inc_thread_sharing()
-            connections_dict[id(connection)] = connection
-
-        try:
-            t = threading.Thread(target=thread_func)
-            t.start()
-            t.join()
-        finally:
-            # Finish by closing the connections opened by the other threads
-            # (the connection opened in the main thread will automatically be
-            # closed on teardown).
-            for conn in connections_dict.values():
-                if conn is not connection and conn.allow_thread_sharing:
-                    conn.validate_thread_sharing()
-                    conn._close()
-                    conn.dec_thread_sharing()
-
-    def test_allowed_database_copy_queries(self):
-        new_connection = connection.copy("dynamic_connection")
-        try:
-            with new_connection.cursor() as cursor:
-                sql = f"SELECT 1{new_connection.features.bare_select_suffix}"
-                cursor.execute(sql)
-                self.assertEqual(cursor.fetchone()[0], 1)
-        finally:
-            new_connection.validate_thread_sharing()
-            new_connection._close()
-            if hasattr(new_connection, "close_pool"):
-                new_connection.close_pool()
 
 
 class DatabaseAliasTests(SimpleTestCase):

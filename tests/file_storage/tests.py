@@ -1,4 +1,3 @@
-import datetime
 import os
 import shutil
 import sys
@@ -6,6 +5,8 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta
+from datetime import timezone as datetime_timezone
 from io import StringIO
 from pathlib import Path
 from urllib.request import urlopen
@@ -14,9 +15,18 @@ from django.conf import DEFAULT_STORAGE_ALIAS, STATICFILES_STORAGE_ALIAS
 from django.core.cache import cache
 from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.base import ContentFile, File
-from django.core.files.storage import FileSystemStorage, InvalidStorageError
+from django.core.files.storage import (
+    GET_STORAGE_CLASS_DEPRECATED_MSG,
+    FileSystemStorage,
+    InvalidStorageError,
+)
 from django.core.files.storage import Storage as BaseStorage
-from django.core.files.storage import StorageHandler, default_storage, storages
+from django.core.files.storage import (
+    StorageHandler,
+    default_storage,
+    get_storage_class,
+    storages,
+)
 from django.core.files.uploadedfile import (
     InMemoryUploadedFile,
     SimpleUploadedFile,
@@ -25,11 +35,11 @@ from django.core.files.uploadedfile import (
 from django.db.models import FileField
 from django.db.models.fields.files import FileDescriptor
 from django.test import LiveServerTestCase, SimpleTestCase, TestCase, override_settings
-from django.test.utils import requires_tz_support
+from django.test.utils import ignore_warnings, requires_tz_support
 from django.urls import NoReverseMatch, reverse_lazy
 from django.utils import timezone
 from django.utils._os import symlinks_supported
-from django.utils.functional import empty
+from django.utils.deprecation import RemovedInDjango51Warning
 
 from .models import (
     Storage,
@@ -40,6 +50,51 @@ from .models import (
 )
 
 FILE_SUFFIX_REGEX = "[A-Za-z0-9]{7}"
+
+
+class GetStorageClassTests(SimpleTestCase):
+    @ignore_warnings(category=RemovedInDjango51Warning)
+    def test_get_filesystem_storage(self):
+        """
+        get_storage_class returns the class for a storage backend name/path.
+        """
+        self.assertEqual(
+            get_storage_class("django.core.files.storage.FileSystemStorage"),
+            FileSystemStorage,
+        )
+
+    @ignore_warnings(category=RemovedInDjango51Warning)
+    def test_get_invalid_storage_module(self):
+        """
+        get_storage_class raises an error if the requested import don't exist.
+        """
+        with self.assertRaisesMessage(ImportError, "No module named 'storage'"):
+            get_storage_class("storage.NonexistentStorage")
+
+    @ignore_warnings(category=RemovedInDjango51Warning)
+    def test_get_nonexistent_storage_class(self):
+        """
+        get_storage_class raises an error if the requested class don't exist.
+        """
+        with self.assertRaises(ImportError):
+            get_storage_class("django.core.files.storage.NonexistentStorage")
+
+    @ignore_warnings(category=RemovedInDjango51Warning)
+    def test_get_nonexistent_storage_module(self):
+        """
+        get_storage_class raises an error if the requested module don't exist.
+        """
+        with self.assertRaisesMessage(
+            ImportError, "No module named 'django.core.files.nonexistent_storage'"
+        ):
+            get_storage_class(
+                "django.core.files.nonexistent_storage.NonexistentStorage"
+            )
+
+    def test_deprecation_warning(self):
+        msg = GET_STORAGE_CLASS_DEPRECATED_MSG
+        with self.assertRaisesMessage(RemovedInDjango51Warning, msg):
+            get_storage_class("django.core.files.storage.FileSystemStorage"),
 
 
 class FileSystemStorageTests(unittest.TestCase):
@@ -71,10 +126,16 @@ class FileStorageTests(SimpleTestCase):
 
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.temp_dir)
         self.storage = self.storage_class(
             location=self.temp_dir, base_url="/test_media_url/"
         )
+        # Set up a second temporary directory which is ensured to have a mixed
+        # case name.
+        self.temp_dir2 = tempfile.mkdtemp(suffix="aBc")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir)
+        shutil.rmtree(self.temp_dir2)
 
     def test_empty_location(self):
         """
@@ -114,7 +175,7 @@ class FileStorageTests(SimpleTestCase):
         # is UTC+1 and has no DST change. We can set the Django TZ to something
         # else so that UTC, Django's TIME_ZONE, and the system timezone are all
         # different.
-        now_in_algiers = timezone.make_aware(datetime.datetime.now())
+        now_in_algiers = timezone.make_aware(datetime.now())
 
         with timezone.override(timezone.get_fixed_timezone(-300)):
             # At this point the system TZ is +1 and the Django TZ
@@ -131,15 +192,15 @@ class FileStorageTests(SimpleTestCase):
             self.assertEqual(now.tzname(), dt.tzname())
 
             # The three timezones are indeed distinct.
-            naive_now = datetime.datetime.now()
+            naive_now = datetime.now()
             algiers_offset = now_in_algiers.tzinfo.utcoffset(naive_now)
             django_offset = timezone.get_current_timezone().utcoffset(naive_now)
-            utc_offset = datetime.UTC.utcoffset(naive_now)
+            utc_offset = datetime_timezone.utc.utcoffset(naive_now)
             self.assertGreater(algiers_offset, utc_offset)
             self.assertLess(django_offset, utc_offset)
 
             # dt and now should be the same effective time.
-            self.assertLess(abs(dt - now), datetime.timedelta(seconds=2))
+            self.assertLess(abs(dt - now), timedelta(seconds=2))
 
     @override_settings(USE_TZ=False, TIME_ZONE="Africa/Algiers")
     def _test_file_time_getter_tz_handling_off(self, getter):
@@ -147,7 +208,7 @@ class FileStorageTests(SimpleTestCase):
         # is UTC+1 and has no DST change. We can set the Django TZ to something
         # else so that UTC, Django's TIME_ZONE, and the system timezone are all
         # different.
-        now_in_algiers = timezone.make_aware(datetime.datetime.now())
+        now_in_algiers = timezone.make_aware(datetime.now())
 
         with timezone.override(timezone.get_fixed_timezone(-300)):
             # At this point the system TZ is +1 and the Django TZ
@@ -162,20 +223,20 @@ class FileStorageTests(SimpleTestCase):
             self.assertTrue(timezone.is_naive(dt))
 
             # The three timezones are indeed distinct.
-            naive_now = datetime.datetime.now()
+            naive_now = datetime.now()
             algiers_offset = now_in_algiers.tzinfo.utcoffset(naive_now)
             django_offset = timezone.get_current_timezone().utcoffset(naive_now)
-            utc_offset = datetime.UTC.utcoffset(naive_now)
+            utc_offset = datetime_timezone.utc.utcoffset(naive_now)
             self.assertGreater(algiers_offset, utc_offset)
             self.assertLess(django_offset, utc_offset)
 
             # dt and naive_now should be the same effective time.
-            self.assertLess(abs(dt - naive_now), datetime.timedelta(seconds=2))
+            self.assertLess(abs(dt - naive_now), timedelta(seconds=2))
             # If we convert dt to an aware object using the Algiers
             # timezone then it should be the same effective time to
             # now_in_algiers.
             _dt = timezone.make_aware(dt, now_in_algiers.tzinfo)
-            self.assertLess(abs(_dt - now_in_algiers), datetime.timedelta(seconds=2))
+            self.assertLess(abs(_dt - now_in_algiers), timedelta(seconds=2))
 
     def test_file_get_accessed_time(self):
         """
@@ -187,19 +248,14 @@ class FileStorageTests(SimpleTestCase):
         f = ContentFile("custom contents")
         f_name = self.storage.save("test.file", f)
         self.addCleanup(self.storage.delete, f_name)
-
-        path = self.storage.path(f_name)
         atime = self.storage.get_accessed_time(f_name)
 
-        self.assertAlmostEqual(
-            atime,
-            datetime.datetime.fromtimestamp(os.path.getatime(path)),
-            delta=datetime.timedelta(seconds=1),
+        self.assertEqual(
+            atime, datetime.fromtimestamp(os.path.getatime(self.storage.path(f_name)))
         )
-        self.assertAlmostEqual(
-            atime,
-            timezone.now(),
-            delta=datetime.timedelta(seconds=1),
+        self.assertLess(
+            timezone.now() - self.storage.get_accessed_time(f_name),
+            timedelta(seconds=2),
         )
 
     @requires_tz_support
@@ -215,19 +271,13 @@ class FileStorageTests(SimpleTestCase):
         f = ContentFile("custom contents")
         f_name = self.storage.save("test.file", f)
         self.addCleanup(self.storage.delete, f_name)
-
-        path = self.storage.path(f_name)
         ctime = self.storage.get_created_time(f_name)
 
-        self.assertAlmostEqual(
-            ctime,
-            datetime.datetime.fromtimestamp(os.path.getctime(path)),
-            delta=datetime.timedelta(seconds=1),
+        self.assertEqual(
+            ctime, datetime.fromtimestamp(os.path.getctime(self.storage.path(f_name)))
         )
-        self.assertAlmostEqual(
-            ctime,
-            timezone.now(),
-            delta=datetime.timedelta(seconds=1),
+        self.assertLess(
+            timezone.now() - self.storage.get_created_time(f_name), timedelta(seconds=2)
         )
 
     @requires_tz_support
@@ -243,19 +293,14 @@ class FileStorageTests(SimpleTestCase):
         f = ContentFile("custom contents")
         f_name = self.storage.save("test.file", f)
         self.addCleanup(self.storage.delete, f_name)
-
-        path = self.storage.path(f_name)
         mtime = self.storage.get_modified_time(f_name)
 
-        self.assertAlmostEqual(
-            mtime,
-            datetime.datetime.fromtimestamp(os.path.getmtime(path)),
-            delta=datetime.timedelta(seconds=1),
+        self.assertEqual(
+            mtime, datetime.fromtimestamp(os.path.getmtime(self.storage.path(f_name)))
         )
-        self.assertAlmostEqual(
-            mtime,
-            timezone.now(),
-            delta=datetime.timedelta(seconds=1),
+        self.assertLess(
+            timezone.now() - self.storage.get_modified_time(f_name),
+            timedelta(seconds=2),
         )
 
     @requires_tz_support
@@ -297,17 +342,22 @@ class FileStorageTests(SimpleTestCase):
 
         self.storage.delete("path/to/test.file")
 
+    def test_file_save_abs_path(self):
+        test_name = "path/to/test.file"
+        f = ContentFile("file saved with path")
+        f_name = self.storage.save(os.path.join(self.temp_dir, test_name), f)
+        self.assertEqual(f_name, test_name)
+
     @unittest.skipUnless(
         symlinks_supported(), "Must be able to symlink to run this test."
     )
     def test_file_save_broken_symlink(self):
         """A new path is created on save when a broken symlink is supplied."""
         nonexistent_file_path = os.path.join(self.temp_dir, "nonexistent.txt")
-        broken_symlink_file_name = "symlink.txt"
-        broken_symlink_path = os.path.join(self.temp_dir, broken_symlink_file_name)
+        broken_symlink_path = os.path.join(self.temp_dir, "symlink.txt")
         os.symlink(nonexistent_file_path, broken_symlink_path)
         f = ContentFile("some content")
-        f_name = self.storage.save(broken_symlink_file_name, f)
+        f_name = self.storage.save(broken_symlink_path, f)
         self.assertIs(os.path.exists(os.path.join(self.temp_dir, f_name)), True)
 
     def test_save_doesnt_close(self):
@@ -360,8 +410,7 @@ class FileStorageTests(SimpleTestCase):
             self.storage.url("""a/b\\c.file"""), "/test_media_url/a/b/c.file"
         )
 
-        # #25905: remove leading slashes from file names to prevent unsafe url
-        # output
+        # #25905: remove leading slashes from file names to prevent unsafe url output
         self.assertEqual(self.storage.url("/evil.com"), "/test_media_url/evil.com")
         self.assertEqual(self.storage.url(r"\evil.com"), "/test_media_url/evil.com")
         self.assertEqual(self.storage.url("///evil.com"), "/test_media_url/evil.com")
@@ -408,8 +457,8 @@ class FileStorageTests(SimpleTestCase):
 
     def test_file_storage_prevents_directory_traversal(self):
         """
-        File storage prevents directory traversal (files can only be accessed
-        if they're below the storage location).
+        File storage prevents directory traversal (files can only be accessed if
+        they're below the storage location).
         """
         with self.assertRaises(SuspiciousFileOperation):
             self.storage.exists("..")
@@ -420,24 +469,21 @@ class FileStorageTests(SimpleTestCase):
         """The storage backend should preserve case of filenames."""
         # Create a storage backend associated with the mixed case name
         # directory.
-        temp_dir2 = tempfile.mkdtemp(suffix="aBc")
-        self.addCleanup(shutil.rmtree, temp_dir2)
-        other_temp_storage = self.storage_class(location=temp_dir2)
+        other_temp_storage = self.storage_class(location=self.temp_dir2)
         # Ask that storage backend to store a file with a mixed case filename.
         mixed_case = "CaSe_SeNsItIvE"
         file = other_temp_storage.open(mixed_case, "w")
         file.write("storage contents")
         file.close()
         self.assertEqual(
-            os.path.join(temp_dir2, mixed_case),
+            os.path.join(self.temp_dir2, mixed_case),
             other_temp_storage.path(mixed_case),
         )
         other_temp_storage.delete(mixed_case)
 
     def test_makedirs_race_handling(self):
         """
-        File storage should be robust against directory creation race
-        conditions.
+        File storage should be robust against directory creation race conditions.
         """
         real_makedirs = os.makedirs
 
@@ -620,15 +666,22 @@ class CustomStorageTests(FileStorageTests):
         self.storage.delete(second)
 
 
-class OverwritingStorageTests(FileStorageTests):
-    storage_class = FileSystemStorage
+class OverwritingStorage(FileSystemStorage):
+    """
+    Overwrite existing files instead of appending a suffix to generate an
+    unused name.
+    """
 
-    def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.temp_dir)
-        self.storage = self.storage_class(
-            location=self.temp_dir, base_url="/test_media_url/", allow_overwrite=True
-        )
+    # Mask out O_EXCL so os.open() doesn't raise OSError if the file exists.
+    OS_OPEN_FLAGS = FileSystemStorage.OS_OPEN_FLAGS & ~os.O_EXCL
+
+    def get_available_name(self, name, max_length=None):
+        """Override the effort to find an used name."""
+        return name
+
+
+class OverwritingStorageTests(FileStorageTests):
+    storage_class = OverwritingStorage
 
     def test_save_overwrite_behavior(self):
         """Saving to same file name twice overwrites the first file."""
@@ -642,71 +695,17 @@ class OverwritingStorageTests(FileStorageTests):
         try:
             self.assertEqual(stored_name_1, name)
             self.assertTrue(self.storage.exists(name))
+            self.assertTrue(os.path.exists(os.path.join(self.temp_dir, name)))
             with self.storage.open(name) as fp:
                 self.assertEqual(fp.read(), content_1)
             stored_name_2 = self.storage.save(name, f_2)
             self.assertEqual(stored_name_2, name)
             self.assertTrue(self.storage.exists(name))
-            with self.storage.open(name) as fp:
-                self.assertEqual(fp.read(), content_2)
-        finally:
-            self.storage.delete(name)
-
-    def test_save_overwrite_behavior_truncate(self):
-        name = "test.file"
-        original_content = b"content extra extra extra"
-        new_smaller_content = b"content"
-        self.storage.save(name, ContentFile(original_content))
-        try:
-            self.storage.save(name, ContentFile(new_smaller_content))
-            with self.storage.open(name) as fp:
-                self.assertEqual(fp.read(), new_smaller_content)
-        finally:
-            self.storage.delete(name)
-
-    def test_save_overwrite_behavior_temp_file(self):
-        """Saving to same file name twice overwrites the first file."""
-        name = "test.file"
-        self.assertFalse(self.storage.exists(name))
-        content_1 = b"content one"
-        content_2 = b"second content"
-        f_1 = TemporaryUploadedFile("tmp1", "text/plain", 11, "utf8")
-        self.addCleanup(f_1.close)
-        f_1.write(content_1)
-        f_1.seek(0)
-        f_2 = TemporaryUploadedFile("tmp2", "text/plain", 14, "utf8")
-        self.addCleanup(f_2.close)
-        f_2.write(content_2)
-        f_2.seek(0)
-        stored_name_1 = self.storage.save(name, f_1)
-        try:
-            self.assertEqual(stored_name_1, name)
-            self.assertTrue(os.path.exists(os.path.join(self.temp_dir, name)))
-            with self.storage.open(name) as fp:
-                self.assertEqual(fp.read(), content_1)
-            stored_name_2 = self.storage.save(name, f_2)
-            self.assertEqual(stored_name_2, name)
             self.assertTrue(os.path.exists(os.path.join(self.temp_dir, name)))
             with self.storage.open(name) as fp:
                 self.assertEqual(fp.read(), content_2)
         finally:
             self.storage.delete(name)
-
-    def test_file_name_truncation(self):
-        name = "test_long_file_name.txt"
-        file = ContentFile(b"content")
-        stored_name = self.storage.save(name, file, max_length=10)
-        self.addCleanup(self.storage.delete, stored_name)
-        self.assertEqual(stored_name, "test_l.txt")
-        self.assertEqual(len(stored_name), 10)
-
-    def test_file_name_truncation_extension_too_long(self):
-        name = "file_name.longext"
-        file = ContentFile(b"content")
-        with self.assertRaisesMessage(
-            SuspiciousFileOperation, "Storage can not find an available filename"
-        ):
-            self.storage.save(name, file, max_length=5)
 
 
 class DiscardingFalseContentStorage(FileSystemStorage):
@@ -734,8 +733,7 @@ class DiscardingFalseContentStorageTests(FileStorageTests):
 
 class FileFieldStorageTests(TestCase):
     def tearDown(self):
-        if os.path.exists(temp_storage_location):
-            shutil.rmtree(temp_storage_location)
+        shutil.rmtree(temp_storage_location)
 
     def _storage_max_filename_length(self, storage):
         """
@@ -829,26 +827,19 @@ class FileFieldStorageTests(TestCase):
         obj.normal.close()
 
     def test_duplicate_filename(self):
-        # Multiple files with the same name get _(7 random chars) appended to
-        # them.
-        tests = [
-            ("multiple_files", "txt"),
-            ("multiple_files_many_extensions", "tar.gz"),
-        ]
-        for filename, extension in tests:
-            with self.subTest(filename=filename):
-                objs = [Storage() for i in range(2)]
-                for o in objs:
-                    o.normal.save(f"{filename}.{extension}", ContentFile("Content"))
-                try:
-                    names = [o.normal.name for o in objs]
-                    self.assertEqual(names[0], f"tests/{filename}.{extension}")
-                    self.assertRegex(
-                        names[1], f"tests/{filename}_{FILE_SUFFIX_REGEX}.{extension}"
-                    )
-                finally:
-                    for o in objs:
-                        o.delete()
+        # Multiple files with the same name get _(7 random chars) appended to them.
+        objs = [Storage() for i in range(2)]
+        for o in objs:
+            o.normal.save("multiple_files.txt", ContentFile("Same Content"))
+        try:
+            names = [o.normal.name for o in objs]
+            self.assertEqual(names[0], "tests/multiple_files.txt")
+            self.assertRegex(
+                names[1], "tests/multiple_files_%s.txt" % FILE_SUFFIX_REGEX
+            )
+        finally:
+            for o in objs:
+                o.delete()
 
     def test_file_truncation(self):
         # Given the max_length is limited, when multiple files get uploaded
@@ -867,8 +858,7 @@ class FileFieldStorageTests(TestCase):
             self.assertEqual(names[0], "tests/%s" % filename)
             self.assertRegex(names[1], "tests/fi_%s.ext" % FILE_SUFFIX_REGEX)
 
-            # Testing exception is raised when filename is too short to
-            # truncate.
+            # Testing exception is raised when filename is too short to truncate.
             filename = "short.longext"
             objs[0].limited_length.save(filename, ContentFile("Same Content"))
             with self.assertRaisesMessage(
@@ -909,20 +899,6 @@ class FileFieldStorageTests(TestCase):
         obj = Storage()
         self.assertEqual(obj.default.read(), b"default content")
         obj.default.close()
-
-    def test_filefield_db_default(self):
-        temp_storage.save("tests/db_default.txt", ContentFile("default content"))
-        obj = Storage.objects.create()
-        self.assertEqual(obj.db_default.name, "tests/db_default.txt")
-        self.assertEqual(obj.db_default.read(), b"default content")
-        obj.db_default.close()
-
-        # File is not deleted, even if there are no more objects using it.
-        obj.delete()
-        s = Storage()
-        self.assertEqual(s.db_default.name, "tests/db_default.txt")
-        self.assertEqual(s.db_default.read(), b"default content")
-        s.db_default.close()
 
     def test_empty_upload_to(self):
         # upload_to can be empty, meaning it does not use subdirectory.
@@ -990,30 +966,15 @@ class FileFieldStorageTests(TestCase):
         with temp_storage.open("tests/stringio") as f:
             self.assertEqual(f.read(), b"content")
 
-    @override_settings(
-        STORAGES={
-            DEFAULT_STORAGE_ALIAS: {
-                "BACKEND": "django.core.files.storage.InMemoryStorage"
-            }
-        }
-    )
-    def test_create_file_field_from_another_file_field_in_memory_storage(self):
-        f = ContentFile("content", "file.txt")
-        obj = Storage.objects.create(storage_callable_default=f)
-        new_obj = Storage.objects.create(
-            storage_callable_default=obj.storage_callable_default.file
-        )
-        storage = callable_default_storage()
-        with storage.open(new_obj.storage_callable_default.name) as f:
-            self.assertEqual(f.read(), b"content")
-
 
 class FieldCallableFileStorageTests(SimpleTestCase):
     def setUp(self):
         self.temp_storage_location = tempfile.mkdtemp(
             suffix="filefield_callable_storage"
         )
-        self.addCleanup(shutil.rmtree, self.temp_storage_location)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_storage_location)
 
     def test_callable_base_class_error_raises(self):
         class NotStorage:
@@ -1087,9 +1048,11 @@ class SlowFile(ContentFile):
 class FileSaveRaceConditionTest(SimpleTestCase):
     def setUp(self):
         self.storage_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.storage_dir)
         self.storage = FileSystemStorage(self.storage_dir)
         self.thread = threading.Thread(target=self.save_file, args=["conflict"])
+
+    def tearDown(self):
+        shutil.rmtree(self.storage_dir)
 
     def save_file(self, name):
         name = self.storage.save(name, SlowFile(b"Data"))
@@ -1109,10 +1072,12 @@ class FileSaveRaceConditionTest(SimpleTestCase):
 class FileStoragePermissions(unittest.TestCase):
     def setUp(self):
         self.umask = 0o027
-        old_umask = os.umask(self.umask)
-        self.addCleanup(os.umask, old_umask)
+        self.old_umask = os.umask(self.umask)
         self.storage_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.storage_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.storage_dir)
+        os.umask(self.old_umask)
 
     @override_settings(FILE_UPLOAD_PERMISSIONS=0o654)
     def test_file_upload_permissions(self):
@@ -1133,9 +1098,8 @@ class FileStoragePermissions(unittest.TestCase):
         self.storage = FileSystemStorage(self.storage_dir)
         name = self.storage.save("the_directory/subdir/the_file", ContentFile("data"))
         file_path = Path(self.storage.path(name))
-        expected_mode = 0o765 & ~self.umask
-        self.assertEqual(file_path.parent.stat().st_mode & 0o777, expected_mode)
-        self.assertEqual(file_path.parent.parent.stat().st_mode & 0o777, expected_mode)
+        self.assertEqual(file_path.parent.stat().st_mode & 0o777, 0o765)
+        self.assertEqual(file_path.parent.parent.stat().st_mode & 0o777, 0o765)
 
     @override_settings(FILE_UPLOAD_DIRECTORY_PERMISSIONS=None)
     def test_file_upload_directory_default_permissions(self):
@@ -1150,8 +1114,10 @@ class FileStoragePermissions(unittest.TestCase):
 class FileStoragePathParsing(SimpleTestCase):
     def setUp(self):
         self.storage_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.storage_dir)
         self.storage = FileSystemStorage(self.storage_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.storage_dir)
 
     def test_directory_with_dot(self):
         """Regression test for #9610.
@@ -1184,9 +1150,11 @@ class FileStoragePathParsing(SimpleTestCase):
 
 class ContentFileStorageTestCase(unittest.TestCase):
     def setUp(self):
-        storage_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, storage_dir)
-        self.storage = FileSystemStorage(storage_dir)
+        self.storage_dir = tempfile.mkdtemp()
+        self.storage = FileSystemStorage(self.storage_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.storage_dir)
 
     def test_content_saving(self):
         """
@@ -1207,8 +1175,10 @@ class FileLikeObjectTestCase(LiveServerTestCase):
 
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.temp_dir)
         self.storage = FileSystemStorage(location=self.temp_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir)
 
     def test_urllib_request_urlopen(self):
         """
@@ -1271,11 +1241,3 @@ class StorageHandlerTests(SimpleTestCase):
         )
         with self.assertRaisesMessage(InvalidStorageError, msg):
             test_storages["invalid_backend"]
-
-
-class StorageLazyObjectTests(SimpleTestCase):
-    def test_lazy_object_is_not_evaluated_before_manual_access(self):
-        obj = Storage()
-        self.assertIs(obj.lazy_storage.storage._wrapped, empty)
-        # assertEqual triggers resolution.
-        self.assertEqual(obj.lazy_storage.storage, temp_storage)

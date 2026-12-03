@@ -8,7 +8,7 @@ class LexerTestMixin:
     template_string = (
         "text\n"
         "{% if test %}{{ varvalue }}{% endif %}"
-        "{#comment {{not a var}} {%not a block%} #}"
+        "{#comment {{not a var}} %{not a block}% #}"
         "end text"
     )
     expected_token_tuples = [
@@ -17,7 +17,7 @@ class LexerTestMixin:
         (TokenType.BLOCK, "if test", 2, (5, 18)),
         (TokenType.VAR, "varvalue", 2, (18, 32)),
         (TokenType.BLOCK, "endif", 2, (32, 43)),
-        (TokenType.COMMENT, "comment {{not a var}} {%not a block%}", 2, (43, 85)),
+        (TokenType.COMMENT, "comment {{not a var}} %{not a block}%", 2, (43, 85)),
         (TokenType.TEXT, "end text", 2, (85, 93)),
     ]
 
@@ -27,15 +27,6 @@ class LexerTestMixin:
             (t.token_type, t.contents, t.lineno, t.position) for t in tokens
         ]
         self.assertEqual(token_tuples, self.make_expected())
-
-    def test_tokenize_multiline_block(self):
-        template = "before\n{%\nif foo\n%}after"
-        token = self.lexer_class(template).tokenize()[1]
-
-        self.assertEqual(token.token_type, TokenType.BLOCK)
-        self.assertEqual(token.contents, "if foo")
-        self.assertEqual(token.lineno, 2)
-        self.assertEqual(token.raw_contents, "{%\nif foo\n%}")
 
     def make_expected(self):
         raise NotImplementedError("This method must be implemented by a subclass.")
@@ -87,6 +78,9 @@ class VariableTests(SimpleTestCase):
 
     def test_nonliterals(self):
         """Variable names that aren't resolved as literals."""
-        for var in ["inf", "infinity", "iNFiniTy", "nan"]:
+        var_names = []
+        for var in ("inf", "infinity", "iNFiniTy", "nan"):
+            var_names.extend((var, "-" + var, "+" + var))
+        for var in var_names:
             with self.subTest(var=var):
                 self.assertIsNone(Variable(var).literal)

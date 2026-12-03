@@ -27,6 +27,9 @@ command. For example:
     # Install current stable version.
     $ python -m pip install uwsgi
 
+    # Or install LTS (long term support).
+    $ python -m pip install https://projects.unbit.it/downloads/uwsgi-lts.tar.gz
+
 .. _installation procedures: https://uwsgi-docs.readthedocs.io/en/latest/Install.html
 
 uWSGI model
@@ -62,7 +65,7 @@ Here's an example command to start a uWSGI server:
 
 This assumes you have a top-level project package named ``mysite``, and
 within it a module :file:`mysite/wsgi.py` that contains a WSGI ``application``
-object. This is the layout you'll have if you ran ``django
+object. This is the layout you'll have if you ran ``django-admin
 startproject mysite`` (using your own project name in place of ``mysite``) with
 a recent version of Django. If this file doesn't exist, you'll need to create
 it. See the :doc:`/howto/deployment/wsgi/index` documentation for the default
@@ -73,7 +76,7 @@ The Django-specific options here are:
 * ``chdir``: The path to the directory that needs to be on Python's import
   path -- i.e., the directory containing the ``mysite`` package.
 * ``module``: The WSGI module to use -- probably the ``mysite.wsgi`` module
-  that :cli:`startproject` creates.
+  that :djadmin:`startproject` creates.
 * ``env``: Should probably contain at least :envvar:`DJANGO_SETTINGS_MODULE`.
 * ``home``: Optional path to your project virtual environment.
 

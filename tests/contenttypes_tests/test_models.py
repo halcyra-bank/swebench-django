@@ -1,8 +1,7 @@
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType, ContentTypeManager
-from django.contrib.contenttypes.prefetch import GenericPrefetch
 from django.db import models
-from django.db.migrations.state import ModelState, ProjectState
+from django.db.migrations.state import ProjectState
 from django.test import TestCase, override_settings
 from django.test.utils import isolate_apps
 
@@ -12,7 +11,9 @@ from .models import Author, ConcreteModel, FooWithUrl, ProxyModel
 class ContentTypesTests(TestCase):
     def setUp(self):
         ContentType.objects.clear_cache()
-        self.addCleanup(ContentType.objects.clear_cache)
+
+    def tearDown(self):
+        ContentType.objects.clear_cache()
 
     def test_lookup_cache(self):
         """
@@ -99,25 +100,6 @@ class ContentTypesTests(TestCase):
             cts, {ContentType: ContentType.objects.get_for_model(ContentType)}
         )
 
-    @isolate_apps("contenttypes_tests")
-    def test_get_for_models_migrations_create_model(self):
-        state = ProjectState.from_apps(apps.get_app_config("contenttypes"))
-
-        class Foo(models.Model):
-            class Meta:
-                app_label = "contenttypes_tests"
-
-        state.add_model(ModelState.from_model(Foo))
-        ContentType = state.apps.get_model("contenttypes", "ContentType")
-        cts = ContentType.objects.get_for_models(FooWithUrl, Foo)
-        self.assertEqual(
-            cts,
-            {
-                Foo: ContentType.objects.get_for_model(Foo),
-                FooWithUrl: ContentType.objects.get_for_model(FooWithUrl),
-            },
-        )
-
     def test_get_for_models_full_cache(self):
         # Full cache
         ContentType.objects.get_for_model(ContentType)
@@ -145,7 +127,7 @@ class ContentTypesTests(TestCase):
         ct = ContentType.objects.get_for_model(ModelCreatedOnTheFly)
         self.assertEqual(ct.app_label, "contenttypes_tests")
         self.assertEqual(ct.model, "modelcreatedonthefly")
-        self.assertEqual(str(ct), "contenttypes_tests | modelcreatedonthefly")
+        self.assertEqual(str(ct), "modelcreatedonthefly")
 
     def test_get_for_concrete_model(self):
         """
@@ -269,7 +251,7 @@ class ContentTypesTests(TestCase):
             app_label="contenttypes",
             model="OldModel",
         )
-        self.assertEqual(str(ct), "contenttypes | OldModel")
+        self.assertEqual(str(ct), "OldModel")
         self.assertIsNone(ct.model_class())
 
         # Stale ContentTypes can be fetched like any other object.
@@ -318,7 +300,7 @@ class ContentTypesTests(TestCase):
 
     def test_app_labeled_name_unknown_model(self):
         ct = ContentType(app_label="contenttypes_tests", model="unknown")
-        self.assertEqual(ct.app_labeled_name, "contenttypes_tests | unknown")
+        self.assertEqual(ct.app_labeled_name, "unknown")
 
 
 class TestRouter:
@@ -342,30 +324,7 @@ class ContentTypesMultidbTests(TestCase):
         db_for_read().
         """
         ContentType.objects.clear_cache()
-        with (
-            self.assertNumQueries(0, using="default"),
-            self.assertNumQueries(1, using="other"),
+        with self.assertNumQueries(0, using="default"), self.assertNumQueries(
+            1, using="other"
         ):
             ContentType.objects.get_for_model(Author)
-
-
-class GenericPrefetchTests(TestCase):
-    def test_querysets_required(self):
-        msg = (
-            "GenericPrefetch.__init__() missing 1 required "
-            "positional argument: 'querysets'"
-        )
-        with self.assertRaisesMessage(TypeError, msg):
-            GenericPrefetch("question")
-
-    def test_values_queryset(self):
-        msg = "Prefetch querysets cannot use raw(), values(), and values_list()."
-        with self.assertRaisesMessage(ValueError, msg):
-            GenericPrefetch("question", [Author.objects.values("pk")])
-        with self.assertRaisesMessage(ValueError, msg):
-            GenericPrefetch("question", [Author.objects.values_list("pk")])
-
-    def test_raw_queryset(self):
-        msg = "Prefetch querysets cannot use raw(), values(), and values_list()."
-        with self.assertRaisesMessage(ValueError, msg):
-            GenericPrefetch("question", [Author.objects.raw("select pk from author")])

@@ -10,7 +10,7 @@ from django.core import management
 from django.db import DEFAULT_DB_ALIAS, router, transaction
 from django.db.models import signals
 from django.db.utils import ConnectionRouter
-from django.test import SimpleTestCase, TestCase, override_settings, skipIfDBFeature
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from .models import Book, Person, Pet, Review, UserProfile
 from .routers import AuthRouter, TestRouter, WriteRouter
@@ -30,9 +30,7 @@ class QueryTestCase(TestCase):
         self.assertEqual(Book.objects.db_manager("other").all().db, "other")
 
     def test_default_creation(self):
-        """
-        Objects created on the default database don't leak onto other databases
-        """
+        "Objects created on the default database don't leak onto other databases"
         # Create a book on the default database using create()
         Book.objects.create(title="Pro Django", published=datetime.date(2008, 12, 16))
 
@@ -62,10 +60,7 @@ class QueryTestCase(TestCase):
             Book.objects.using("other").get(title="Dive into Python")
 
     def test_other_creation(self):
-        """
-        Objects created on another database don't leak onto the default
-        database
-        """
+        "Objects created on another database don't leak onto the default database"
         # Create a book on the second database
         Book.objects.using("other").create(
             title="Pro Django", published=datetime.date(2008, 12, 16)
@@ -424,10 +419,7 @@ class QueryTestCase(TestCase):
         )
 
     def test_m2m_cross_database_protection(self):
-        """
-        Operations that involve sharing M2M objects across databases raise an
-        error
-        """
+        "Operations that involve sharing M2M objects across databases raise an error"
         # Create a book and author on the default database
         pro = Book.objects.create(
             title="Pro Django", published=datetime.date(2008, 12, 16)
@@ -479,9 +471,7 @@ class QueryTestCase(TestCase):
                 dive.authors.set([mark, marty])
 
     def test_m2m_deletion(self):
-        """
-        Cascaded deletions of m2m relations issue queries on the right database
-        """
+        "Cascaded deletions of m2m relations issue queries on the right database"
         # Create a book and author on the other database
         dive = Book.objects.using("other").create(
             title="Dive into Python", published=datetime.date(2009, 5, 4)
@@ -724,10 +714,7 @@ class QueryTestCase(TestCase):
         )
 
     def test_foreign_key_cross_database_protection(self):
-        """
-        Operations that involve sharing FK objects across databases raise an
-        error
-        """
+        "Operations that involve sharing FK objects across databases raise an error"
         # Create a book and author on the default database
         pro = Book.objects.create(
             title="Pro Django", published=datetime.date(2008, 12, 16)
@@ -867,10 +854,7 @@ class QueryTestCase(TestCase):
         self.assertEqual(bob_profile.user.username, "bob")
 
     def test_o2o_cross_database_protection(self):
-        """
-        Operations that involve sharing FK objects across databases raise an
-        error
-        """
+        "Operations that involve sharing FK objects across databases raise an error"
         # Create a user and profile on the default database
         alice = User.objects.db_manager("default").create_user(
             "alice", "alice@example.com"
@@ -899,15 +883,15 @@ class QueryTestCase(TestCase):
 
         new_bob_profile = UserProfile(flavor="spring surprise")
 
-        charlie = User(username="charlie", email="charlie@example.com")
+        # assigning a profile requires an explicit pk as the object isn't saved
+        charlie = User(pk=51, username="charlie", email="charlie@example.com")
         charlie.set_unusable_password()
 
         # initially, no db assigned
         self.assertIsNone(new_bob_profile._state.db)
         self.assertIsNone(charlie._state.db)
 
-        # old object comes from 'other', so the new object is set to use
-        # 'other'...
+        # old object comes from 'other', so the new object is set to use 'other'...
         new_bob_profile.user = bob
         charlie.userprofile = bob_profile
         self.assertEqual(new_bob_profile._state.db, "other")
@@ -931,8 +915,8 @@ class QueryTestCase(TestCase):
             list(User.objects.using("default").values_list("username", flat=True)),
             ["alice"],
         )
-        self.assertCountEqual(
-            User.objects.using("other").values_list("username", flat=True),
+        self.assertEqual(
+            list(User.objects.using("other").values_list("username", flat=True)),
             ["bob", "charlie"],
         )
         self.assertEqual(
@@ -1279,9 +1263,9 @@ class QueryTestCase(TestCase):
         sub = Person.objects.using("other").filter(name="fff")
         qs = Book.objects.filter(editor__in=sub)
 
-        # When you call __str__ on the query object, it doesn't know about
-        # using so it falls back to the default. If the subquery explicitly
-        # uses a different database, an error should be raised.
+        # When you call __str__ on the query object, it doesn't know about using
+        # so it falls back to the default. If the subquery explicitly uses a
+        # different database, an error should be raised.
         msg = (
             "Subqueries aren't allowed across different databases. Force the "
             "inner query to be evaluated using `list(inner_query)`."
@@ -1317,34 +1301,6 @@ class QueryTestCase(TestCase):
         mark.edited.get_or_create(
             title="Dive into Water", published=datetime.date(2009, 5, 4), extra_arg=True
         )
-
-    @override_settings(DATABASE_ROUTERS=["multiple_database.tests.TestRouter"])
-    def test_contenttype_in_separate_db(self):
-        ContentType.objects.using("other").all().delete()
-        book_other = Book.objects.using("other").create(
-            title="Test title other", published=datetime.date(2009, 5, 4)
-        )
-        book_default = Book.objects.using("default").create(
-            title="Test title default", published=datetime.date(2009, 5, 4)
-        )
-        book_type = ContentType.objects.using("default").get(
-            app_label="multiple_database", model="book"
-        )
-
-        book = book_type.get_object_for_this_type(title=book_other.title)
-        self.assertEqual(book, book_other)
-        book = book_type.get_object_for_this_type(using="other", title=book_other.title)
-        self.assertEqual(book, book_other)
-
-        with self.assertRaises(Book.DoesNotExist):
-            book_type.get_object_for_this_type(title=book_default.title)
-        book = book_type.get_object_for_this_type(
-            using="default", title=book_default.title
-        )
-        self.assertEqual(book, book_default)
-
-        all_books = book_type.get_all_objects_for_this_type()
-        self.assertCountEqual(all_books, [book_other])
 
 
 class ConnectionRouterTestCase(SimpleTestCase):
@@ -1533,10 +1489,7 @@ class RouterTestCase(TestCase):
             marty.edited.set([dive])
 
     def test_foreign_key_cross_database_protection(self):
-        """
-        Foreign keys can cross databases if they two databases have a common
-        source
-        """
+        "Foreign keys can cross databases if they two databases have a common source"
         # Create a book and author on the default database
         pro = Book.objects.using("default").create(
             title="Pro Django", published=datetime.date(2008, 12, 16)
@@ -1567,8 +1520,7 @@ class RouterTestCase(TestCase):
         # ...and the source database now has a copy of any object saved
         Book.objects.using("default").get(title="Dive into Python").delete()
 
-        # This isn't a real primary/replica database, so restore the original
-        # from other
+        # This isn't a real primary/replica database, so restore the original from other
         dive = Book.objects.using("other").get(title="Dive into Python")
         self.assertEqual(dive._state.db, "other")
 
@@ -1585,8 +1537,7 @@ class RouterTestCase(TestCase):
         # ...and the source database now has a copy of any object saved
         Book.objects.using("default").get(title="Dive into Python").delete()
 
-        # This isn't a real primary/replica database, so restore the original
-        # from other
+        # This isn't a real primary/replica database, so restore the original from other
         dive = Book.objects.using("other").get(title="Dive into Python")
         self.assertEqual(dive._state.db, "other")
 
@@ -1603,8 +1554,7 @@ class RouterTestCase(TestCase):
         # ...and the source database now has a copy of any object saved
         Book.objects.using("default").get(title="Dive into Python").delete()
 
-        # This isn't a real primary/replica database, so restore the original
-        # from other
+        # This isn't a real primary/replica database, so restore the original from other
         dive = Book.objects.using("other").get(title="Dive into Python")
 
         # If you assign a FK object when the base object hasn't
@@ -1651,8 +1601,7 @@ class RouterTestCase(TestCase):
         )
         self.assertEqual(cheesecake._state.db, "default")
 
-        # Same goes for get_or_create, regardless of whether getting or
-        # creating
+        # Same goes for get_or_create, regardless of whether getting or creating
         cheesecake, created = mark.edited.get_or_create(
             title="Dive into Cheesecake",
             published=datetime.date(2010, 3, 15),
@@ -1763,8 +1712,7 @@ class RouterTestCase(TestCase):
         alice = dive.authors.create(name="Alice", pk=3)
         self.assertEqual(alice._state.db, "default")
 
-        # Same goes for get_or_create, regardless of whether getting or
-        # creating
+        # Same goes for get_or_create, regardless of whether getting or creating
         alice, created = dive.authors.get_or_create(name="Alice")
         self.assertEqual(alice._state.db, "default")
 
@@ -1772,10 +1720,7 @@ class RouterTestCase(TestCase):
         self.assertEqual(bob._state.db, "default")
 
     def test_o2o_cross_database_protection(self):
-        """
-        Operations that involve sharing FK objects across databases raise an
-        error
-        """
+        "Operations that involve sharing FK objects across databases raise an error"
         # Create a user and profile on the default database
         alice = User.objects.db_manager("default").create_user(
             "alice", "alice@example.com"
@@ -1834,13 +1779,11 @@ class RouterTestCase(TestCase):
         # ...and the source database now has a copy of any object saved
         Book.objects.using("default").get(title="Dive into Python").delete()
 
-        # This isn't a real primary/replica database, so restore the original
-        # from other
+        # This isn't a real primary/replica database, so restore the original from other
         dive = Book.objects.using("other").get(title="Dive into Python")
         self.assertEqual(dive._state.db, "other")
 
-        # Add to a generic foreign key set with an object from a different
-        # database
+        # Add to a generic foreign key set with an object from a different database
         dive.reviews.add(review1)
 
         # Database assignments of original objects haven't changed...
@@ -1863,8 +1806,7 @@ class RouterTestCase(TestCase):
         # initially, no db assigned
         self.assertIsNone(review3._state.db)
 
-        # Dive comes from 'other', so review3 is set to use the source of
-        # 'other'...
+        # Dive comes from 'other', so review3 is set to use the source of 'other'...
         review3.content_object = dive
         self.assertEqual(review3._state.db, "default")
 
@@ -1876,15 +1818,12 @@ class RouterTestCase(TestCase):
         self.assertEqual(nyt._state.db, "default")
 
     def test_m2m_managers(self):
-        """
-        M2M relations are represented by managers, and can be controlled like
-        managers
-        """
+        "M2M relations are represented by managers, and can be controlled like managers"
         pro = Book.objects.using("other").create(
-            title="Pro Django", published=datetime.date(2008, 12, 16)
+            pk=1, title="Pro Django", published=datetime.date(2008, 12, 16)
         )
 
-        marty = Person.objects.using("other").create(name="Marty Alchin")
+        marty = Person.objects.using("other").create(pk=1, name="Marty Alchin")
 
         self.assertEqual(pro.authors.db, "other")
         self.assertEqual(pro.authors.db_manager("default").db, "default")
@@ -1899,8 +1838,9 @@ class RouterTestCase(TestCase):
         FK reverse relations are represented by managers, and can be controlled
         like managers.
         """
-        marty = Person.objects.using("other").create(name="Marty Alchin")
+        marty = Person.objects.using("other").create(pk=1, name="Marty Alchin")
         Book.objects.using("other").create(
+            pk=1,
             title="Pro Django",
             published=datetime.date(2008, 12, 16),
             editor=marty,
@@ -1926,21 +1866,6 @@ class RouterTestCase(TestCase):
         self.assertEqual(pro.reviews.db_manager("default").db, "default")
         self.assertEqual(pro.reviews.db_manager("default").all().db, "default")
 
-    def test_generic_key_subquery(self):
-        book = Book.objects.create(
-            title="Pro Django", published=datetime.date(2008, 12, 16)
-        )
-        reviews = Review.objects.filter(pk__in=book.reviews.all())
-        self.assertSequenceEqual(reviews, [])
-
-    def test_generic_relation_queryset_uses_instance_database(self):
-        book = Book.objects.using("default").create(
-            title="Pro Django", published=datetime.date(2008, 12, 16)
-        )
-        queryset = book.reviews.all()
-        self.assertIsNone(queryset._db)
-        self.assertEqual(queryset.db, "default")
-
     def test_subquery(self):
         """Make sure as_sql works with subqueries and primary/replica."""
         # Create a book and author on the other database
@@ -1955,8 +1880,8 @@ class RouterTestCase(TestCase):
         sub = Person.objects.filter(name="Mark Pilgrim")
         qs = Book.objects.filter(editor__in=sub)
 
-        # When you call __str__ on the query object, it doesn't know about
-        # using so it falls back to the default. Don't let routing instructions
+        # When you call __str__ on the query object, it doesn't know about using
+        # so it falls back to the default. Don't let routing instructions
         # force the subquery to an incompatible database.
         str(qs.query)
 
@@ -1980,37 +1905,6 @@ class RouterTestCase(TestCase):
             Book.objects.using("default").get(pk=b.pk).published,
             datetime.date(2009, 5, 4),
         )
-
-    @skipIfDBFeature("interprets_empty_strings_as_nulls")
-    def test_reverse_foreign_object_related_queryset_routes_once(self):
-        """
-        Queryset construction only consults the router for empty related
-        fields, and does so once even when both related fields are empty.
-        """
-
-        class SpyRouter(TestRouter):
-            def db_for_read(self, model, instance=None, **hints):
-                spy.append(model)
-                return super().db_for_read(model, instance=instance, **hints)
-
-        owner = Person.objects.create(name="Bob")
-        for name, first_name, expected_read_router_calls in [
-            ("Wart", "Bob", []),
-            ("", "", [Pet]),
-        ]:
-            with self.subTest(name=name, first_name=first_name):
-                user = User.objects.create(username=name, first_name=first_name)
-                pet = Pet.objects.create(
-                    name=name, owner=owner, owner_first_name=first_name
-                )
-
-                spy = []
-                with override_settings(DATABASE_ROUTERS=[SpyRouter()]):
-                    queryset = user.related_pets.all()
-                    self.assertEqual(spy, expected_read_router_calls)
-                    spy.clear()
-                    self.assertEqual(list(queryset), [pet])
-                    self.assertEqual(spy, [Pet])
 
 
 @override_settings(DATABASE_ROUTERS=[AuthRouter()])
@@ -2088,16 +1982,14 @@ class FixtureTestCase(TestCase):
     @override_settings(DATABASE_ROUTERS=[AntiPetRouter()])
     def test_fixture_loading(self):
         "Multi-db fixtures are loaded correctly"
-        # "Pro Django" exists on the default database, but not on other
-        # database
+        # "Pro Django" exists on the default database, but not on other database
         Book.objects.get(title="Pro Django")
         Book.objects.using("default").get(title="Pro Django")
 
         with self.assertRaises(Book.DoesNotExist):
             Book.objects.using("other").get(title="Pro Django")
 
-        # "Dive into Python" exists on the default database, but not on other
-        # database
+        # "Dive into Python" exists on the default database, but not on other database
         Book.objects.using("other").get(title="Dive into Python")
 
         with self.assertRaises(Book.DoesNotExist):

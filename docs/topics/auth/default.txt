@@ -37,8 +37,8 @@ The primary attributes of the default user are:
 * :attr:`~django.contrib.auth.models.User.first_name`
 * :attr:`~django.contrib.auth.models.User.last_name`
 
-See the :class:`~django.contrib.auth.models.User` API documentation for a
-complete reference. The documentation that follows is more task-oriented.
+See the :class:`full API documentation <django.contrib.auth.models.User>` for
+full reference, the documentation that follows is more task oriented.
 
 .. _topics-auth-creating-users:
 
@@ -67,7 +67,7 @@ interactively <auth-admin>`.
 Creating superusers
 -------------------
 
-Create superusers using the :cli:`createsuperuser` command:
+Create superusers using the :djadmin:`createsuperuser` command:
 
 .. console::
 
@@ -89,7 +89,7 @@ function is used when creating a user.
 
 To change a user's password, you have several options:
 
-:cli:`manage.py changepassword *username* <changepassword>` offers a method
+:djadmin:`manage.py changepassword *username* <changepassword>` offers a method
 of changing a user's password from the command line. It prompts you to
 change the password of a given user which you must enter twice. If
 they both match, the new password will be changed immediately. If you
@@ -97,7 +97,7 @@ do not supply a user, the command will attempt to change the password
 whose username matches the current system user.
 
 You can also change a password programmatically, using
-:meth:`~django.contrib.auth.models.User.set_password`:
+:meth:`~django.contrib.auth.models.User.set_password()`:
 
 .. code-block:: pycon
 
@@ -120,11 +120,8 @@ Authenticating users
 --------------------
 
 .. function:: authenticate(request=None, **credentials)
-.. function:: aauthenticate(request=None, **credentials)
 
-    *Asynchronous version*: ``aauthenticate()``
-
-    Use :func:`~django.contrib.auth.authenticate` to verify a set of
+    Use :func:`~django.contrib.auth.authenticate()` to verify a set of
     credentials. It takes credentials as keyword arguments, ``username`` and
     ``password`` for the default case, checks them against each
     :ref:`authentication backend <authentication-backends>`, and returns a
@@ -202,16 +199,6 @@ objects in the same way as any other :doc:`Django model
     myuser.user_permissions.remove(permission, permission, ...)
     myuser.user_permissions.clear()
 
-.. admonition:: There are community-maintained solutions!
-
-    Django has a vibrant ecosystem. There are authentication and authorization
-    solutions highlighted on the `Community Ecosystem`_ page. The Django
-    Packages `Authorization grid`_ has even more options for you!
-
-.. _Community Ecosystem: https://www.djangoproject.com/community/ecosystem/#authentication-authorization
-.. _Authorization grid: https://djangopackages.org/grids/g/authorization/
-
-
 Default permissions
 -------------------
 
@@ -220,26 +207,14 @@ setting, it will ensure that four default permissions -- add, change, delete,
 and view -- are created for each Django model defined in one of your installed
 applications.
 
-These permissions will be created when you run :cli:`manage.py migrate
+These permissions will be created when you run :djadmin:`manage.py migrate
 <migrate>`; the first time you run ``migrate`` after adding
 ``django.contrib.auth`` to :setting:`INSTALLED_APPS`, the default permissions
 will be created for all previously-installed models, as well as for any new
 models being installed at that time. Afterward, it will create default
-permissions for new models each time you run :cli:`manage.py migrate
+permissions for new models each time you run :djadmin:`manage.py migrate
 <migrate>` (the function that creates permissions is connected to the
 :data:`~django.db.models.signals.post_migrate` signal).
-
-When a model is renamed in an installed application, Django automatically
-updates the associated default permissions to match the new model name when
-you run :cli:`manage.py migrate <migrate>`.
-
-If a permission with the new codename already exists
-(for example, due to a leftover permission from a previous migration),
-Django raises an error with next steps.
-
-.. versionchanged:: 6.1
-
-    Updating permissions when models are renamed was added.
 
 Assuming you have an application with an
 :attr:`~django.db.models.Options.app_label` ``foo`` and a model named ``Bar``,
@@ -252,15 +227,6 @@ to test for basic permissions you should use:
 
 The :class:`~django.contrib.auth.models.Permission` model is rarely accessed
 directly.
-
-The :class:`~django.contrib.auth.models.Permission` model provides a helper
-property, :attr:`~django.contrib.auth.models.Permission.user_perm_str`,
-that returns the string representation that can be used to check permission
-using the :meth:`~django.contrib.auth.models.User.has_perm` method.
-
-.. versionchanged:: 6.1
-
-    The ``user_perm_str`` property was added.
 
 Groups
 ------
@@ -399,7 +365,7 @@ Authentication in web requests
 ==============================
 
 Django uses :doc:`sessions </topics/http/sessions>` and middleware to hook the
-authentication system into :class:`~django.http.HttpRequest` objects.
+authentication system into :class:`request objects <django.http.HttpRequest>`.
 
 These provide a :attr:`request.user <django.http.HttpRequest.user>`  attribute
 and a :meth:`request.auser <django.http.HttpRequest.auser>` async method
@@ -428,6 +394,10 @@ Or in an asynchronous view::
         # Do something for anonymous users.
         ...
 
+.. versionchanged:: 5.0
+
+    The :meth:`.HttpRequest.auser` method was added.
+
 .. _how-to-log-a-user-in:
 
 How to log a user in
@@ -437,22 +407,19 @@ If you have an authenticated user you want to attach to the current session
 - this is done with a :func:`~django.contrib.auth.login` function.
 
 .. function:: login(request, user, backend=None)
-.. function:: alogin(request, user, backend=None)
 
-    *Asynchronous version*: ``alogin()``
-
-    To log a user in, from a view, use :func:`~django.contrib.auth.login`. It
+    To log a user in, from a view, use :func:`~django.contrib.auth.login()`. It
     takes an :class:`~django.http.HttpRequest` object and a
     :class:`~django.contrib.auth.models.User` object.
-    :func:`~django.contrib.auth.login` saves the user's ID in the session,
+    :func:`~django.contrib.auth.login()` saves the user's ID in the session,
     using Django's session framework.
 
     Note that any data set during the anonymous session is retained in the
     session after a user logs in.
 
     This example shows how you might use both
-    :func:`~django.contrib.auth.authenticate` and
-    :func:`~django.contrib.auth.login`::
+    :func:`~django.contrib.auth.authenticate()` and
+    :func:`~django.contrib.auth.login()`::
 
         from django.contrib.auth import authenticate, login
 
@@ -480,9 +447,9 @@ is selected as follows:
 
 #. Use the value of the optional ``backend`` argument, if provided.
 #. Use the value of the ``user.backend`` attribute, if present. This allows
-   pairing :func:`~django.contrib.auth.authenticate` and
-   :func:`~django.contrib.auth.login`:
-   :func:`~django.contrib.auth.authenticate`
+   pairing :func:`~django.contrib.auth.authenticate()` and
+   :func:`~django.contrib.auth.login()`:
+   :func:`~django.contrib.auth.authenticate()`
    sets the ``user.backend`` attribute on the user object it returns.
 #. Use the ``backend`` in :setting:`AUTHENTICATION_BACKENDS`, if there is only
    one.
@@ -496,13 +463,10 @@ How to log a user out
 ---------------------
 
 .. function:: logout(request)
-.. function:: alogout(request)
-
-    *Asynchronous version*: ``alogout()``
 
     To log out a user who has been logged in via
-    :func:`django.contrib.auth.login`, use
-    :func:`django.contrib.auth.logout` within your view. It takes an
+    :func:`django.contrib.auth.login()`, use
+    :func:`django.contrib.auth.logout()` within your view. It takes an
     :class:`~django.http.HttpRequest` object and has no return value.
     Example::
 
@@ -513,16 +477,16 @@ How to log a user out
             logout(request)
             # Redirect to a success page.
 
-    Note that :func:`~django.contrib.auth.logout` doesn't throw any errors if
+    Note that :func:`~django.contrib.auth.logout()` doesn't throw any errors if
     the user wasn't logged in.
 
-    When you call :func:`~django.contrib.auth.logout`, the session data for
+    When you call :func:`~django.contrib.auth.logout()`, the session data for
     the current request is completely cleaned out. All existing data is
     removed. This is to prevent another person from using the same web browser
     to log in and have access to the previous user's session data. If you want
     to put anything into the session that will be available to the user
     immediately after logging out, do that *after* calling
-    :func:`django.contrib.auth.logout`.
+    :func:`django.contrib.auth.logout()`.
 
 Limiting access to logged-in users
 ----------------------------------
@@ -568,7 +532,8 @@ The ``login_required`` decorator
 
 
         @login_required
-        def my_view(request): ...
+        def my_view(request):
+            ...
 
     :func:`~django.contrib.auth.decorators.login_required` does the following:
 
@@ -589,7 +554,8 @@ The ``login_required`` decorator
 
 
         @login_required(redirect_field_name="my_redirect_field")
-        def my_view(request): ...
+        def my_view(request):
+            ...
 
     Note that if you provide a value to ``redirect_field_name``, you will most
     likely need to customize your login template as well, since the template
@@ -603,7 +569,8 @@ The ``login_required`` decorator
 
 
         @login_required(login_url="/accounts/login/")
-        def my_view(request): ...
+        def my_view(request):
+            ...
 
     Note that if you don't specify the ``login_url`` parameter, you'll need to
     ensure that the :setting:`settings.LOGIN_URL <LOGIN_URL>` and your login
@@ -667,22 +634,7 @@ inheritance list.
     ``is_active`` flag on a user, but the default
     :setting:`AUTHENTICATION_BACKENDS` reject inactive users.
 
-.. _disable-login-required-middleware-for-views:
-
 .. currentmodule:: django.contrib.auth.decorators
-
-The ``login_not_required`` decorator
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-When :class:`~django.contrib.auth.middleware.LoginRequiredMiddleware` is
-installed, all views require authentication by default. Some views, such as the
-login view, may need to disable this behavior.
-
-.. function:: login_not_required()
-
-    Allows unauthenticated requests to this view when
-    :class:`~django.contrib.auth.middleware.LoginRequiredMiddleware` is
-    installed.
 
 Limiting access to logged-in users that pass a test
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -715,7 +667,8 @@ email in the desired domain and if not, redirects to the login page::
 
 
         @user_passes_test(email_check)
-        def my_view(request): ...
+        def my_view(request):
+            ...
 
     :func:`~django.contrib.auth.decorators.user_passes_test` takes a required
     argument: a callable that takes a
@@ -742,7 +695,8 @@ email in the desired domain and if not, redirects to the login page::
     For example::
 
         @user_passes_test(email_check, login_url="/login/")
-        def my_view(request): ...
+        def my_view(request):
+            ...
 
 .. currentmodule:: django.contrib.auth.mixins
 
@@ -786,7 +740,8 @@ email in the desired domain and if not, redirects to the login page::
                     return self.request.user.username.startswith("django")
 
 
-            class MyView(TestMixin1, TestMixin2, View): ...
+            class MyView(TestMixin1, TestMixin2, View):
+                ...
 
         If ``TestMixin1`` would call ``super()`` and take that result into
         account, ``TestMixin1`` wouldn't work standalone anymore.
@@ -800,13 +755,14 @@ The ``permission_required`` decorator
 
     It's a relatively common task to check whether a user has a particular
     permission. For that reason, Django provides a shortcut for that case: the
-    :func:`~django.contrib.auth.decorators.permission_required` decorator::
+    :func:`~django.contrib.auth.decorators.permission_required()` decorator.::
 
         from django.contrib.auth.decorators import permission_required
 
 
         @permission_required("polls.add_choice")
-        def my_view(request): ...
+        def my_view(request):
+            ...
 
     Just like the :meth:`~django.contrib.auth.models.User.has_perm` method,
     permission names take the form ``"<app label>.<permission codename>"``
@@ -816,14 +772,15 @@ The ``permission_required`` decorator
     The decorator may also take an iterable of permissions, in which case the
     user must have all of the permissions in order to access the view.
 
-    Note that :func:`~django.contrib.auth.decorators.permission_required`
+    Note that :func:`~django.contrib.auth.decorators.permission_required()`
     also takes an optional ``login_url`` parameter::
 
         from django.contrib.auth.decorators import permission_required
 
 
         @permission_required("polls.add_choice", login_url="/loginpage/")
-        def my_view(request): ...
+        def my_view(request):
+            ...
 
     As in the :func:`~django.contrib.auth.decorators.login_required` decorator,
     ``login_url`` defaults to :setting:`settings.LOGIN_URL <LOGIN_URL>`.
@@ -842,7 +799,8 @@ The ``permission_required`` decorator
 
         @login_required
         @permission_required("polls.add_choice", raise_exception=True)
-        def my_view(request): ...
+        def my_view(request):
+            ...
 
     This also avoids a redirect loop when :class:`.LoginView`'s
     ``redirect_authenticated_user=True`` and the logged-in user doesn't have
@@ -887,8 +845,8 @@ To apply permission checks to :doc:`class-based views
 
         Returns a boolean denoting whether the current user has permission to
         execute the decorated view. By default, this returns the result of
-        calling :meth:`~django.contrib.auth.models.User.has_perms` with the
-        list of permissions returned by :meth:`get_permission_required`.
+        calling :meth:`~django.contrib.auth.models.User.has_perms()` with the
+        list of permissions returned by :meth:`get_permission_required()`.
 
 Redirecting unauthorized requests in class-based views
 ------------------------------------------------------
@@ -904,7 +862,7 @@ the login page or shown an HTTP 403 Forbidden response, depending on the
 
     .. attribute:: login_url
 
-        Default return value for :meth:`get_login_url`. Defaults to ``None``
+        Default return value for :meth:`get_login_url`.  Defaults to ``None``
         in which case :meth:`get_login_url` falls back to
         :setting:`settings.LOGIN_URL <LOGIN_URL>`.
 
@@ -922,7 +880,7 @@ the login page or shown an HTTP 403 Forbidden response, depending on the
 
         If this attribute is set to ``True``, a
         :class:`~django.core.exceptions.PermissionDenied` exception is raised
-        when the conditions are not met. When ``False`` (the default),
+        when the conditions are not met.  When ``False`` (the default),
         anonymous users are redirected to the login page.
 
     .. method:: get_login_url()
@@ -961,7 +919,7 @@ Session invalidation on password change
 
 If your :setting:`AUTH_USER_MODEL` inherits from
 :class:`~django.contrib.auth.models.AbstractBaseUser` or implements its own
-:meth:`~django.contrib.auth.models.AbstractBaseUser.get_session_auth_hash`
+:meth:`~django.contrib.auth.models.AbstractBaseUser.get_session_auth_hash()`
 method, authenticated sessions will include the hash returned by this function.
 In the :class:`~django.contrib.auth.models.AbstractBaseUser` case, this is an
 HMAC of the password field. Django verifies that the hash in the session for
@@ -977,9 +935,6 @@ and wish to have similar behavior, use the :func:`update_session_auth_hash`
 function.
 
 .. function:: update_session_auth_hash(request, user)
-.. function:: aupdate_session_auth_hash(request, user)
-
-    *Asynchronous version*: ``aupdate_session_auth_hash()``
 
     This function takes the current request and the updated user object from
     which the new session hash will be derived and updates the session hash
@@ -1003,7 +958,7 @@ function.
 .. note::
 
     Since
-    :meth:`~django.contrib.auth.models.AbstractBaseUser.get_session_auth_hash`
+    :meth:`~django.contrib.auth.models.AbstractBaseUser.get_session_auth_hash()`
     is based on :setting:`SECRET_KEY`, secret key values must be
     rotated to avoid invalidating existing sessions when updating your site to
     use a new secret. See :setting:`SECRET_KEY_FALLBACKS` for details.
@@ -1073,8 +1028,8 @@ arguments in the URLconf, these will be passed on to the view. For example::
         ),
     ]
 
-All views are :doc:`class-based </topics/class-based-views/index>`, which
-allows you to easily customize them by subclassing.
+All views are :doc:`class-based </topics/class-based-views/index>`, which allows
+you to easily customize them by subclassing.
 
 .. _all-authentication-views:
 
@@ -1186,8 +1141,8 @@ implementation details see :ref:`using-the-views`.
       For more on sites, see :doc:`/ref/contrib/sites`.
 
     If you'd prefer not to call the template :file:`registration/login.html`,
-    you can pass the ``template_name`` parameter via the extra arguments to the
-    ``as_view`` method in your URLconf. For example, this URLconf line would
+    you can pass the ``template_name`` parameter via the extra arguments to
+    the ``as_view`` method in your URLconf. For example, this URLconf line would
     use :file:`myapp/login.html` instead::
 
         path("accounts/login/", auth_views.LoginView.as_view(template_name="myapp/login.html")),
@@ -1311,6 +1266,11 @@ implementation details see :ref:`using-the-views`.
     * ``login_url``: The URL of the login page to redirect to.
       Defaults to :setting:`settings.LOGIN_URL <LOGIN_URL>` if not supplied.
 
+    .. deprecated:: 4.1
+
+        Support for logging out on ``GET`` requests is deprecated and will be
+        removed in Django 5.0.
+
 .. class:: PasswordChangeView
 
     **URL name:** ``password_change``
@@ -1396,7 +1356,8 @@ implementation details see :ref:`using-the-views`.
         difference between the duration of a reset request for an existing
         email address and the duration of a reset request for a nonexistent
         email address. To reduce the overhead, you can use a 3rd party package
-        that allows to send emails asynchronously, e.g. :pypi:`django-mailer`.
+        that allows to send emails asynchronously, e.g. `django-mailer
+        <https://pypi.org/project/django-mailer/>`_.
 
     **Attributes:**
 
@@ -1625,7 +1586,7 @@ Helper functions
       Defaults to :setting:`settings.LOGIN_URL <LOGIN_URL>` if not supplied.
 
     * ``redirect_field_name``: The name of a ``GET`` field containing the
-      URL to redirect to after login. Overrides ``next`` if the given
+      URL to redirect to after log out. Overrides ``next`` if the given
       ``GET`` parameter is passed.
 
 .. _built-in-auth-forms:
@@ -1649,27 +1610,9 @@ provides several built-in forms located in :mod:`django.contrib.auth.forms`:
 
 .. class:: AdminPasswordChangeForm
 
-    A form used in the admin interface to change a user's password, including
-    the ability to set an unusable password (via
-    :meth:`~django.contrib.auth.models.User.set_unusable_password`), which
-    blocks the user from logging in with password-based authentication.
+    A form used in the admin interface to change a user's password.
 
     Takes the ``user`` as the first positional argument.
-
-.. class:: AdminUserCreationForm
-
-    A form used in the admin interface to create a new user. Inherits from
-    :class:`UserCreationForm`.
-
-    It includes an additional ``usable_password`` field, enabled by default. If
-    ``usable_password`` is enabled, it verifies that ``password1`` and
-    ``password2`` are non empty and match, validates the password using
-    :func:`~django.contrib.auth.password_validation.validate_password`, and
-    sets the user's password using
-    :meth:`~django.contrib.auth.models.User.set_password`.
-    If ``usable_password`` is disabled, no password validation is done, and
-    password-based authentication is disabled for the user by calling
-    :meth:`~django.contrib.auth.models.User.set_unusable_password`.
 
 .. class:: AuthenticationForm
 
@@ -1717,18 +1660,6 @@ provides several built-in forms located in :mod:`django.contrib.auth.forms`:
                             code="no_b_users",
                         )
 
-.. class:: BaseUserCreationForm
-
-    A :class:`~django.forms.ModelForm` for creating a new user. This is the
-    recommended base class if you need to customize the user creation form.
-
-    It has three fields: ``username`` (from the user model), ``password1``,
-    and ``password2``. It verifies that ``password1`` and ``password2`` match,
-    validates the password using
-    :func:`~django.contrib.auth.password_validation.validate_password`, and
-    sets the user's password using
-    :meth:`~django.contrib.auth.models.User.set_password`.
-
 .. class:: PasswordChangeForm
 
     A form for allowing a user to change their password.
@@ -1741,9 +1672,7 @@ provides several built-in forms located in :mod:`django.contrib.auth.forms`:
     .. method:: send_mail(subject_template_name, email_template_name, context, from_email, to_email, html_email_template_name=None)
 
         Uses the arguments to send an ``EmailMultiAlternatives``.
-        Can be overridden to customize how the email is sent to the user. If
-        you choose to override this method, be mindful of handling potential
-        exceptions raised due to email sending failures.
+        Can be overridden to customize how the email is sent to the user.
 
         :param subject_template_name: the template for the subject.
         :param email_template_name: the template for the email body.
@@ -1770,11 +1699,32 @@ provides several built-in forms located in :mod:`django.contrib.auth.forms`:
     A form used in the admin interface to change a user's information and
     permissions.
 
+.. class:: BaseUserCreationForm
+
+    .. versionadded:: 4.2
+
+    A :class:`~django.forms.ModelForm` for creating a new user. This is the
+    recommended base class if you need to customize the user creation form.
+
+    It has three fields: ``username`` (from the user model), ``password1``,
+    and ``password2``. It verifies that ``password1`` and ``password2`` match,
+    validates the password using
+    :func:`~django.contrib.auth.password_validation.validate_password`, and
+    sets the user's password using
+    :meth:`~django.contrib.auth.models.User.set_password()`.
+
 .. class:: UserCreationForm
 
     Inherits from :class:`BaseUserCreationForm`. To help prevent confusion with
     similar usernames, the form doesn't allow usernames that differ only in
     case.
+
+    .. versionchanged:: 4.2
+
+        In older versions, :class:`UserCreationForm` didn't save many-to-many
+        form fields for a custom user model.
+
+        In older versions, usernames that differ only in case are allowed.
 
 .. currentmodule:: django.contrib.auth
 
@@ -1830,8 +1780,8 @@ the logged-in user has any permissions in the ``foo`` app:
     {% if perms.foo %}
 
 Evaluating a two-level-attribute lookup as a boolean is a proxy to
-:meth:`User.has_perm() <django.contrib.auth.models.User.has_perm>`. For
-example, to check if the logged-in user has the permission ``foo.add_vote``:
+:meth:`User.has_perm() <django.contrib.auth.models.User.has_perm>`. For example,
+to check if the logged-in user has the permission ``foo.add_vote``:
 
 .. code-block:: html+django
 
@@ -1883,8 +1833,6 @@ You should see a link to "Users" in the "Auth"
 section of the main admin index page. The "Add user" admin page is different
 than standard admin pages in that it requires you to choose a username and
 password before allowing you to edit the rest of the user's fields.
-Alternatively, on this page, you can choose a username and disable
-password-based authentication for the user.
 
 Also note: if you want a user account to be able to create users using the
 Django admin site, you'll need to give them permission to add users *and*
@@ -1906,4 +1854,4 @@ Changing passwords
 User passwords are not displayed in the admin (nor stored in the database), but
 the :doc:`password storage details </topics/auth/passwords>` are displayed.
 Included in the display of this information is a link to
-a password change form that allows admins to change or unset user passwords.
+a password change form that allows admins to change user passwords.

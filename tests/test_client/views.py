@@ -75,21 +75,6 @@ def put_view(request):
     return HttpResponse(t.render(c))
 
 
-def query_view(request):
-    if request.method == "QUERY":
-        t = Template("Query received: {{ data }} is the body.", name="QUERY Template")
-        c = Context(
-            {
-                "Content-Type": request.META["CONTENT_TYPE"],
-                "data": request.body.decode(),
-            }
-        )
-    else:
-        t = Template("Viewing GET page.", name="Empty GET Template")
-        c = Context()
-    return HttpResponse(t.render(c))
-
-
 def post_view(request):
     """A view that expects a POST, and returns a different template depending
     on whether any POST data is available
@@ -192,14 +177,6 @@ def method_saving_307_redirect_view(request):
 
 def method_saving_308_redirect_view(request):
     return _post_view_redirect(request, 308)
-
-
-def redirect_to_different_hostname(request):
-    return HttpResponseRedirect("https://hostname2/get_host_view/")
-
-
-def get_host_view(request):
-    return HttpResponse(request.get_host())
 
 
 def view_with_secure(request):
@@ -319,11 +296,11 @@ def _permission_protected_view(request):
     return HttpResponse(t.render(c))
 
 
-permission_protected_view = permission_required("auth.add_user")(
+permission_protected_view = permission_required("permission_not_granted")(
     _permission_protected_view
 )
 permission_protected_view_exception = permission_required(
-    "auth.add_user", raise_exception=True
+    "permission_not_granted", raise_exception=True
 )(_permission_protected_view)
 
 
@@ -338,7 +315,7 @@ class _ViewManager:
         c = Context({"user": request.user})
         return HttpResponse(t.render(c))
 
-    @method_decorator(permission_required("auth.add_user"))
+    @method_decorator(permission_required("permission_not_granted"))
     def permission_protected_view(self, request):
         t = Template(
             "This is a permission protected test using a method. "
@@ -396,7 +373,7 @@ def mass_mail_sending_view(request):
         ["second@example.com", "third@example.com"],
     )
 
-    c = mail.mailers.default
+    c = mail.get_connection()
     c.send_messages([m1, m2])
 
     return HttpResponse("Mail sent")

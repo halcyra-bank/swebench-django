@@ -31,8 +31,8 @@ of change are not possible on all databases - for example, MyISAM does not
 support foreign key constraints.
 
 If you are writing or maintaining a third-party database backend for Django,
-you will need to provide a ``SchemaEditor`` implementation in order to work
-with Django's migration functionality - however, as long as your database is
+you will need to provide a ``SchemaEditor`` implementation in order to work with
+Django's migration functionality - however, as long as your database is
 relatively standard in its use of SQL and relational design, you should be able
 to subclass one of the built-in Django ``SchemaEditor`` classes and tweak the
 syntax a little.
@@ -114,8 +114,9 @@ the new value.
 
 .. method:: BaseDatabaseSchemaEditor.alter_index_together(model, old_index_together, new_index_together)
 
-Changes a model's ``index_together`` value; this will add or remove indexes
-from the model's table until they match the new value.
+Changes a model's :attr:`~django.db.models.Options.index_together` value; this
+will add or remove indexes from the model's table until they match the new
+value.
 
 ``alter_db_table()``
 --------------------
@@ -126,6 +127,8 @@ Renames the model's table from ``old_db_table`` to ``new_db_table``.
 
 ``alter_db_table_comment()``
 ----------------------------
+
+.. versionadded:: 4.2
 
 .. method:: BaseDatabaseSchemaEditor.alter_db_table_comment(model, old_db_table_comment, new_db_table_comment)
 

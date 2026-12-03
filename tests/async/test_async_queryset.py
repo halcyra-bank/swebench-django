@@ -5,11 +5,10 @@ from datetime import datetime
 from asgiref.sync import async_to_sync, sync_to_async
 
 from django.db import NotSupportedError, connection
-from django.db.models import Prefetch, Sum
+from django.db.models import Sum
 from django.test import TestCase, skipIfDBFeature, skipUnlessDBFeature
-from django.utils.deprecation import RemovedInDjango2029Warning
 
-from .models import RelatedModel, SimpleModel
+from .models import SimpleModel
 
 
 class AsyncQuerySetTest(TestCase):
@@ -27,9 +26,6 @@ class AsyncQuerySetTest(TestCase):
             field=3,
             created=datetime(2022, 1, 1, 0, 0, 2),
         )
-        cls.r1 = RelatedModel.objects.create(simple=cls.s1)
-        cls.r2 = RelatedModel.objects.create(simple=cls.s2)
-        cls.r3 = RelatedModel.objects.create(simple=cls.s3)
 
     @staticmethod
     def _get_db_feature(connection_, feature_name):
@@ -52,33 +48,11 @@ class AsyncQuerySetTest(TestCase):
         self.assertCountEqual(results, [self.s1, self.s2, self.s3])
 
     async def test_aiterator_prefetch_related(self):
-        results = []
-        async for s in SimpleModel.objects.prefetch_related(
-            Prefetch("relatedmodel_set", to_attr="prefetched_relatedmodel")
-        ).aiterator(chunk_size=2000):
-            results.append(s.prefetched_relatedmodel)
-        self.assertCountEqual(results, [[self.r1], [self.r2], [self.r3]])
-
-    async def test_aiterator_prefetch_related_chunk_size_none(self):
-        msg = (
-            "Using QuerySet.aiterator() after prefetch_related() without "
-            "providing a chunk_size is deprecated"
-        )
-        qs = SimpleModel.objects.prefetch_related("relatedmodel_set").aiterator()
-
-        # RemovedInDjango2029Warning: When the deprecation ends, replace with:
-        # with self.assertRaisesMessage(
-        #     ValueError,
-        #     "chunk_size must be provided when using QuerySet.aiterator() "
-        #     "after prefetch_related().",
-        # ):
-        #     async for _ in qs:
-        #         pass
-        results = []
-        with self.assertWarnsMessage(RemovedInDjango2029Warning, msg):
-            async for s in qs:
-                results.append(s)
-        self.assertCountEqual(results, [self.s1, self.s2, self.s3])
+        qs = SimpleModel.objects.prefetch_related("relatedmodels").aiterator()
+        msg = "Using QuerySet.aiterator() after prefetch_related() is not supported."
+        with self.assertRaisesMessage(NotSupportedError, msg):
+            async for m in qs:
+                pass
 
     async def test_aiterator_invalid_chunk_size(self):
         msg = "Chunk size must be strictly positive."

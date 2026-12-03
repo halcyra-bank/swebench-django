@@ -5,14 +5,10 @@ Filters are specified in models with the "list_filter" option.
 Each filter subclass knows how to display a filter for a field that passes a
 certain test -- e.g. being a DateField or ForeignKey.
 """
-
 import datetime
 
-from django.contrib.admin.exceptions import NotRegistered
 from django.contrib.admin.options import IncorrectLookupParameters
 from django.contrib.admin.utils import (
-    build_q_object_from_lookup_parameters,
-    get_last_value_from_parameters,
     get_model_from_relation,
     prepare_lookup_value,
     reverse_field_path,
@@ -102,7 +98,7 @@ class SimpleListFilter(FacetsMixin, ListFilter):
             )
         if self.parameter_name in params:
             value = params.pop(self.parameter_name)
-            self.used_parameters[self.parameter_name] = value[-1]
+            self.used_parameters[self.parameter_name] = value
         lookup_choices = self.lookups(request, model_admin)
         if lookup_choices is None:
             lookup_choices = ()
@@ -140,7 +136,7 @@ class SimpleListFilter(FacetsMixin, ListFilter):
             if lookup_qs is not None:
                 counts[f"{i}__c"] = models.Count(
                     pk_attname,
-                    filter=models.Q(pk__in=lookup_qs),
+                    filter=lookup_qs.query.where,
                 )
         self.used_parameters[self.parameter_name] = original_value
         return counts
@@ -190,8 +186,7 @@ class FieldListFilter(FacetsMixin, ListFilter):
 
     def queryset(self, request, queryset):
         try:
-            q_object = build_q_object_from_lookup_parameters(self.used_parameters)
-            return queryset.filter(q_object)
+            return queryset.filter(**self.used_parameters)
         except (ValueError, ValidationError) as e:
             # Fields may raise a ValueError or ValidationError when converting
             # the parameters to the correct type.
@@ -225,9 +220,7 @@ class RelatedFieldListFilter(FieldListFilter):
         self.lookup_kwarg = "%s__%s__exact" % (field_path, field.target_field.name)
         self.lookup_kwarg_isnull = "%s__isnull" % field_path
         self.lookup_val = params.get(self.lookup_kwarg)
-        self.lookup_val_isnull = get_last_value_from_parameters(
-            params, self.lookup_kwarg_isnull
-        )
+        self.lookup_val_isnull = params.get(self.lookup_kwarg_isnull)
         super().__init__(field, request, params, model, model_admin, field_path)
         self.lookup_choices = self.field_choices(field, request, model_admin)
         if hasattr(field, "verbose_name"):
@@ -259,14 +252,10 @@ class RelatedFieldListFilter(FieldListFilter):
         """
         Return the model admin's ordering for related field, if provided.
         """
-        try:
-            related_admin = model_admin.admin_site.get_model_admin(
-                field.remote_field.model
-            )
-        except NotRegistered:
-            return ()
-        else:
+        related_admin = model_admin.admin_site._registry.get(field.remote_field.model)
+        if related_admin is not None:
             return related_admin.get_ordering(request)
+        return ()
 
     def field_choices(self, field, request, model_admin):
         ordering = self.field_admin_ordering(field, request, model_admin)
@@ -301,8 +290,7 @@ class RelatedFieldListFilter(FieldListFilter):
                 count = facet_counts[f"{pk_val}__c"]
                 val = f"{val} ({count})"
             yield {
-                "selected": self.lookup_val is not None
-                and str(pk_val) in self.lookup_val,
+                "selected": self.lookup_val == str(pk_val),
                 "query_string": changelist.get_query_string(
                     {self.lookup_kwarg: pk_val}, [self.lookup_kwarg_isnull]
                 ),
@@ -329,8 +317,8 @@ class BooleanFieldListFilter(FieldListFilter):
     def __init__(self, field, request, params, model, model_admin, field_path):
         self.lookup_kwarg = "%s__exact" % field_path
         self.lookup_kwarg2 = "%s__isnull" % field_path
-        self.lookup_val = get_last_value_from_parameters(params, self.lookup_kwarg)
-        self.lookup_val2 = get_last_value_from_parameters(params, self.lookup_kwarg2)
+        self.lookup_val = params.get(self.lookup_kwarg)
+        self.lookup_val2 = params.get(self.lookup_kwarg2)
         super().__init__(field, request, params, model, model_admin, field_path)
         if (
             self.used_parameters
@@ -401,9 +389,7 @@ class ChoicesFieldListFilter(FieldListFilter):
         self.lookup_kwarg = "%s__exact" % field_path
         self.lookup_kwarg_isnull = "%s__isnull" % field_path
         self.lookup_val = params.get(self.lookup_kwarg)
-        self.lookup_val_isnull = get_last_value_from_parameters(
-            params, self.lookup_kwarg_isnull
-        )
+        self.lookup_val_isnull = params.get(self.lookup_kwarg_isnull)
         super().__init__(field, request, params, model, model_admin, field_path)
 
     def expected_parameters(self):
@@ -441,8 +427,7 @@ class ChoicesFieldListFilter(FieldListFilter):
                 none_title = title
                 continue
             yield {
-                "selected": self.lookup_val is not None
-                and str(lookup) in self.lookup_val,
+                "selected": str(lookup) == self.lookup_val,
                 "query_string": changelist.get_query_string(
                     {self.lookup_kwarg: lookup}, [self.lookup_kwarg_isnull]
                 ),
@@ -465,7 +450,7 @@ class DateFieldListFilter(FieldListFilter):
     def __init__(self, field, request, params, model, model_admin, field_path):
         self.field_generic = "%s__" % field_path
         self.date_params = {
-            k: v[-1] for k, v in params.items() if k.startswith(self.field_generic)
+            k: v for k, v in params.items() if k.startswith(self.field_generic)
         }
 
         now = timezone.now()
@@ -566,9 +551,7 @@ class AllValuesFieldListFilter(FieldListFilter):
         self.lookup_kwarg = field_path
         self.lookup_kwarg_isnull = "%s__isnull" % field_path
         self.lookup_val = params.get(self.lookup_kwarg)
-        self.lookup_val_isnull = get_last_value_from_parameters(
-            params, self.lookup_kwarg_isnull
-        )
+        self.lookup_val_isnull = params.get(self.lookup_kwarg_isnull)
         self.empty_value_display = model_admin.get_empty_value_display()
         parent_model, reverse_path = reverse_field_path(model, field_path)
         # Obey parent ModelAdmin queryset when deciding which options to show
@@ -619,7 +602,7 @@ class AllValuesFieldListFilter(FieldListFilter):
                 continue
             val = str(val)
             yield {
-                "selected": self.lookup_val is not None and val in self.lookup_val,
+                "selected": self.lookup_val == val,
                 "query_string": changelist.get_query_string(
                     {self.lookup_kwarg: val}, [self.lookup_kwarg_isnull]
                 ),
@@ -663,7 +646,7 @@ class EmptyFieldListFilter(FieldListFilter):
                 )
             )
         self.lookup_kwarg = "%s__isempty" % field_path
-        self.lookup_val = get_last_value_from_parameters(params, self.lookup_kwarg)
+        self.lookup_val = params.get(self.lookup_kwarg)
         super().__init__(field, request, params, model, model_admin, field_path)
 
     def get_lookup_condition(self):

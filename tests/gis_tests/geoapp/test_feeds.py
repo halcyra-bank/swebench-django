@@ -10,7 +10,7 @@ from .models import City
 @modify_settings(INSTALLED_APPS={"append": "django.contrib.sites"})
 @override_settings(ROOT_URLCONF="gis_tests.geoapp.urls")
 class GeoFeedTest(TestCase):
-    fixtures = ["geoapp_initial"]
+    fixtures = ["initial"]
 
     @classmethod
     def setUpTestData(cls):
@@ -98,8 +98,7 @@ class GeoFeedTest(TestCase):
         items = chan.getElementsByTagName("item")
         self.assertEqual(len(items), City.objects.count())
 
-        # Ensuring the geo:lat and geo:lon element was added to each item in
-        # the feed.
+        # Ensuring the geo:lat and geo:lon element was added to each item in the feed.
         for item in items:
             self.assertChildNodes(
                 item, ["title", "link", "description", "guid", "geo:lat", "geo:lon"]

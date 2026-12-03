@@ -13,12 +13,7 @@ from django.contrib.staticfiles import finders, storage
 from django.contrib.staticfiles.management.commands.collectstatic import (
     Command as CollectstaticCommand,
 )
-from django.contrib.staticfiles.storage import (
-    HashedFilesMixin,
-    _css_ignored_re,
-    _js_ignored_re,
-)
-from django.core.management import CommandError, call_command
+from django.core.management import call_command
 from django.test import SimpleTestCase, override_settings
 
 from .cases import CollectionTestCase
@@ -27,7 +22,7 @@ from .settings import TEST_ROOT
 
 def hashed_file_path(test, path):
     fullpath = test.render_template(test.static_template_snippet(path))
-    return fullpath.removeprefix(settings.STATIC_URL)
+    return fullpath.replace(settings.STATIC_URL, "")
 
 
 class TestHashedFiles:
@@ -70,7 +65,7 @@ class TestHashedFiles:
 
     def test_path_ignored_completely(self):
         relpath = self.hashed_file_path("cached/css/ignored.css")
-        self.assertEqual(relpath, "cached/css/ignored.b71666be52dd.css")
+        self.assertEqual(relpath, "cached/css/ignored.55e7c226dda1.css")
         with storage.staticfiles_storage.open(relpath) as relfile:
             content = relfile.read()
             self.assertIn(b"#foobar", content)
@@ -80,34 +75,6 @@ class TestHashedFiles:
             self.assertIn(b"chrome:foobar", content)
             self.assertIn(b"//foobar", content)
             self.assertIn(b"url()", content)
-            self.assertIn(b'/* @import url("non_exist.css") */', content)
-            self.assertIn(b'/* url("non_exist.png") */', content)
-            self.assertIn(b'@import url("non_exist.css")', content)
-            self.assertIn(b'url("non_exist.png")', content)
-            self.assertIn(b"@import url(other.css)", content)
-            self.assertIn(
-                b'background: #d3d6d8 /*url("does.not.exist.png")*/ '
-                b'url("/static/cached/img/relative.acae32e4532b.png");',
-                content,
-            )
-            self.assertIn(
-                b'background: #d3d6d8 /* url("does.not.exist.png") */ '
-                b'url("/static/cached/img/relative.acae32e4532b.png") '
-                b'/*url("does.not.exist.either.png")*/',
-                content,
-            )
-            # Ignore string literals.
-            self.assertIn(b'content: "url(non_exist.png)";', content)
-            self.assertIn(b"content: 'url(non_exist.png)';", content)
-            # Tailwind-style \' in a selector must not create a false string
-            # that spans the url() value before the next string literal.
-            self.assertIn(
-                str.encode(
-                    r".tw\:bg-\[url\(\'non_exist.png\'\)\]"
-                    r' { background: url("../img/relative.acae32e4532b.png"); }'
-                ),
-                content,
-            )
         self.assertPostCondition()
 
     def test_path_with_querystring(self):
@@ -134,7 +101,7 @@ class TestHashedFiles:
 
     def test_path_with_querystring_and_fragment(self):
         relpath = self.hashed_file_path("cached/css/fragments.css")
-        self.assertEqual(relpath, "cached/css/fragments.7fe344dee895.css")
+        self.assertEqual(relpath, "cached/css/fragments.a60c0e74834f.css")
         with storage.staticfiles_storage.open(relpath) as relfile:
             content = relfile.read()
             self.assertIn(b"fonts/font.b9b105392eb8.eot?#iefix", content)
@@ -164,8 +131,7 @@ class TestHashedFiles:
 
     def test_template_tag_absolute_root(self):
         """
-        Like test_template_tag_absolute, but for a file in STATIC_ROOT
-        (#26249).
+        Like test_template_tag_absolute, but for a file in STATIC_ROOT (#26249).
         """
         relpath = self.hashed_file_path("absolute_root.css")
         self.assertEqual(relpath, "absolute_root.f821df1b64f7.css")
@@ -211,6 +177,52 @@ class TestHashedFiles:
             self.assertIn(b"https://", relfile.read())
         self.assertPostCondition()
 
+    def test_module_import(self):
+        relpath = self.hashed_file_path("cached/module.js")
+        self.assertEqual(relpath, "cached/module.55fd6938fbc5.js")
+        tests = [
+            # Relative imports.
+            b'import testConst from "./module_test.477bbebe77f0.js";',
+            b'import relativeModule from "../nested/js/nested.866475c46bb4.js";',
+            b'import { firstConst, secondConst } from "./module_test.477bbebe77f0.js";',
+            # Absolute import.
+            b'import rootConst from "/static/absolute_root.5586327fe78c.js";',
+            # Dynamic import.
+            b'const dynamicModule = import("./module_test.477bbebe77f0.js");',
+            # Creating a module object.
+            b'import * as NewModule from "./module_test.477bbebe77f0.js";',
+            # Aliases.
+            b'import { testConst as alias } from "./module_test.477bbebe77f0.js";',
+            b"import {\n"
+            b"    firstVar1 as firstVarAlias,\n"
+            b"    $second_var_2 as secondVarAlias\n"
+            b'} from "./module_test.477bbebe77f0.js";',
+        ]
+        with storage.staticfiles_storage.open(relpath) as relfile:
+            content = relfile.read()
+            for module_import in tests:
+                with self.subTest(module_import=module_import):
+                    self.assertIn(module_import, content)
+        self.assertPostCondition()
+
+    def test_aggregating_modules(self):
+        relpath = self.hashed_file_path("cached/module.js")
+        self.assertEqual(relpath, "cached/module.55fd6938fbc5.js")
+        tests = [
+            b'export * from "./module_test.477bbebe77f0.js";',
+            b'export { testConst } from "./module_test.477bbebe77f0.js";',
+            b"export {\n"
+            b"    firstVar as firstVarAlias,\n"
+            b"    secondVar as secondVarAlias\n"
+            b'} from "./module_test.477bbebe77f0.js";',
+        ]
+        with storage.staticfiles_storage.open(relpath) as relfile:
+            content = relfile.read()
+            for module_import in tests:
+                with self.subTest(module_import=module_import):
+                    self.assertIn(module_import, content)
+        self.assertPostCondition()
+
     @override_settings(
         STATICFILES_DIRS=[os.path.join(TEST_ROOT, "project", "loop")],
         STATICFILES_FINDERS=["django.contrib.staticfiles.finders.FileSystemFinder"],
@@ -218,13 +230,9 @@ class TestHashedFiles:
     def test_import_loop(self):
         finders.get_finder.cache_clear()
         err = StringIO()
-        msg = "Max post-process passes exceeded"
-        with self.assertRaisesMessage(CommandError, msg) as cm:
+        with self.assertRaisesMessage(RuntimeError, "Max post-process passes exceeded"):
             call_command("collectstatic", interactive=False, verbosity=0, stderr=err)
-        self.assertIsInstance(cm.exception.__cause__, RuntimeError)
-        self.assertEqual(
-            "Post-processing 'bar.css, foo.css' failed!\n\n", err.getvalue()
-        )
+        self.assertEqual("Post-processing 'All' failed!\n\n", err.getvalue())
         self.assertPostCondition()
 
     def test_post_processing(self):
@@ -234,8 +242,8 @@ class TestHashedFiles:
         Files that are alterable should always be post-processed; files that
         aren't should be skipped.
 
-        collectstatic has already been called once in setUp() for this
-        testcase, therefore we check by verifying behavior on a second run.
+        collectstatic has already been called once in setUp() for this testcase,
+        therefore we check by verifying behavior on a second run.
         """
         collectstatic_args = {
             "interactive": False,
@@ -269,13 +277,6 @@ class TestHashedFiles:
             content = relfile.read()
             self.assertNotIn(b"cached/other.css", content)
             self.assertIn(b"other.d41d8cd98f00.css", content)
-        self.assertPostCondition()
-
-    def test_css_data_uri_with_nested_url(self):
-        relpath = self.hashed_file_path("cached/data_uri_with_nested_url.css")
-        with storage.staticfiles_storage.open(relpath) as relfile:
-            content = relfile.read()
-            self.assertIn(b'url("data:image/svg+xml,url(%23b) url(%23c)")', content)
         self.assertPostCondition()
 
     def test_css_source_map(self):
@@ -312,18 +313,6 @@ class TestHashedFiles:
                 b"/*# sourceMappingURL=source_map.css.99914b932bd3.map */",
                 content,
             )
-        self.assertPostCondition()
-
-    def test_css_source_map_data_uri(self):
-        relpath = self.hashed_file_path("cached/source_map_data_uri.css")
-        self.assertEqual(relpath, "cached/source_map_data_uri.3166be10260d.css")
-        with storage.staticfiles_storage.open(relpath) as relfile:
-            content = relfile.read()
-            source_map_data_uri = (
-                b"/*# sourceMappingURL=data:application/json;charset=utf8;base64,"
-                b"eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbIl9zcmMv*/"
-            )
-            self.assertIn(source_map_data_uri, content)
         self.assertPostCondition()
 
     def test_js_source_map(self):
@@ -364,18 +353,6 @@ class TestHashedFiles:
             )
         self.assertPostCondition()
 
-    def test_js_source_map_data_uri(self):
-        relpath = self.hashed_file_path("cached/source_map_data_uri.js")
-        self.assertEqual(relpath, "cached/source_map_data_uri.a68d23cbf6dd.js")
-        with storage.staticfiles_storage.open(relpath) as relfile:
-            content = relfile.read()
-            source_map_data_uri = (
-                b"//# sourceMappingURL=data:application/json;charset=utf8;base64,"
-                b"eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbIl9zcmMv"
-            )
-            self.assertIn(source_map_data_uri, content)
-        self.assertPostCondition()
-
     @override_settings(
         STATICFILES_DIRS=[os.path.join(TEST_ROOT, "project", "faulty")],
         STATICFILES_FINDERS=["django.contrib.staticfiles.finders.FileSystemFinder"],
@@ -386,14 +363,9 @@ class TestHashedFiles:
         """
         finders.get_finder.cache_clear()
         err = StringIO()
-        with self.assertRaises(CommandError) as cm:
+        with self.assertRaises(Exception):
             call_command("collectstatic", interactive=False, verbosity=0, stderr=err)
         self.assertEqual("Post-processing 'faulty.css' failed!\n\n", err.getvalue())
-        self.assertIsInstance(cm.exception.__cause__, ValueError)
-        exc_message = str(cm.exception)
-        self.assertIn("faulty.css", exc_message)
-        self.assertIn("missing.css", exc_message)
-        self.assertIn("1:", exc_message)  # line 1 reported
         self.assertPostCondition()
 
     @override_settings(
@@ -403,16 +375,14 @@ class TestHashedFiles:
     def test_post_processing_nonutf8(self):
         finders.get_finder.cache_clear()
         err = StringIO()
-        with self.assertRaises(CommandError) as cm:
+        with self.assertRaises(UnicodeDecodeError):
             call_command("collectstatic", interactive=False, verbosity=0, stderr=err)
-        self.assertIsInstance(cm.exception.__cause__, UnicodeDecodeError)
         self.assertEqual("Post-processing 'nonutf8.css' failed!\n\n", err.getvalue())
         self.assertPostCondition()
 
 
 @override_settings(
     STORAGES={
-        **settings.STORAGES,
         STATICFILES_STORAGE_ALIAS: {
             "BACKEND": "staticfiles_tests.storage.ExtraPatternsStorage",
         },
@@ -448,7 +418,6 @@ class TestExtraPatternsStorage(CollectionTestCase):
 
 @override_settings(
     STORAGES={
-        **settings.STORAGES,
         STATICFILES_STORAGE_ALIAS: {
             "BACKEND": "django.contrib.staticfiles.storage.ManifestStaticFilesStorage",
         },
@@ -468,15 +437,16 @@ class TestCollectionManifestStorage(TestHashedFiles, CollectionTestCase):
         with open(self._clear_filename, "w") as f:
             f.write("to be deleted in one test")
 
-        patched_settings = self.settings(
+        self.patched_settings = self.settings(
             STATICFILES_DIRS=settings.STATICFILES_DIRS + [temp_dir],
         )
-        patched_settings.enable()
-        self.addCleanup(patched_settings.disable)
+        self.patched_settings.enable()
         self.addCleanup(shutil.rmtree, temp_dir)
         self._manifest_strict = storage.staticfiles_storage.manifest_strict
 
     def tearDown(self):
+        self.patched_settings.disable()
+
         if os.path.exists(self._clear_filename):
             os.unlink(self._clear_filename)
 
@@ -610,50 +580,9 @@ class TestCollectionManifestStorage(TestHashedFiles, CollectionTestCase):
         self.assertEqual(manifest_hash, "")
         self.assertEqual(manifest_content, {"dummy.txt": "dummy.txt"})
 
-    def test_manifest_file_consistent_content(self):
-        original_manifest_content = storage.staticfiles_storage.read_manifest()
-        hashed_files = storage.staticfiles_storage.hashed_files
-        # Force a change in the order of the hashed files.
-        with mock.patch.object(
-            storage.staticfiles_storage,
-            "hashed_files",
-            dict(reversed(hashed_files.items())),
-        ):
-            storage.staticfiles_storage.save_manifest()
-        manifest_file_content = storage.staticfiles_storage.read_manifest()
-        # The manifest file content should not change.
-        self.assertEqual(original_manifest_content, manifest_file_content)
-
-
-@override_settings(
-    STATIC_URL="/",
-    STORAGES={
-        **settings.STORAGES,
-        STATICFILES_STORAGE_ALIAS: {
-            "BACKEND": "django.contrib.staticfiles.storage.ManifestStaticFilesStorage",
-        },
-    },
-)
-class TestCollectionManifestStorageStaticUrlSlash(CollectionTestCase):
-    run_collectstatic_in_setUp = False
-    hashed_file_path = hashed_file_path
-
-    def test_protocol_relative_url_ignored(self):
-        with override_settings(
-            STATICFILES_DIRS=[os.path.join(TEST_ROOT, "project", "static_url_slash")],
-            STATICFILES_FINDERS=["django.contrib.staticfiles.finders.FileSystemFinder"],
-        ):
-            self.run_collectstatic()
-        relpath = self.hashed_file_path("ignored.css")
-        self.assertEqual(relpath, "ignored.61707f5f4942.css")
-        with storage.staticfiles_storage.open(relpath) as relfile:
-            content = relfile.read()
-            self.assertIn(b"//foobar", content)
-
 
 @override_settings(
     STORAGES={
-        **settings.STORAGES,
         STATICFILES_STORAGE_ALIAS: {
             "BACKEND": "staticfiles_tests.storage.NoneHashStorage",
         },
@@ -669,7 +598,6 @@ class TestCollectionNoneHashStorage(CollectionTestCase):
 
 @override_settings(
     STORAGES={
-        **settings.STORAGES,
         STATICFILES_STORAGE_ALIAS: {
             "BACKEND": "staticfiles_tests.storage.NoPostProcessReplacedPathStorage",
         },
@@ -686,7 +614,6 @@ class TestCollectionNoPostProcessReplacedPaths(CollectionTestCase):
 
 @override_settings(
     STORAGES={
-        **settings.STORAGES,
         STATICFILES_STORAGE_ALIAS: {
             "BACKEND": "staticfiles_tests.storage.SimpleStorage",
         },
@@ -719,104 +646,6 @@ class TestCollectionSimpleStorage(CollectionTestCase):
             self.assertIn(b"other.deploy12345.css", content)
 
 
-class JSModuleImportAggregationManifestStorage(storage.ManifestStaticFilesStorage):
-    support_js_module_import_aggregation = True
-
-
-@override_settings(
-    STORAGES={
-        **settings.STORAGES,
-        STATICFILES_STORAGE_ALIAS: {
-            "BACKEND": (
-                "staticfiles_tests.test_storage."
-                "JSModuleImportAggregationManifestStorage"
-            ),
-        },
-    }
-)
-class TestCollectionJSModuleImportAggregationManifestStorage(CollectionTestCase):
-    hashed_file_path = hashed_file_path
-
-    def test_module_import(self):
-        relpath = self.hashed_file_path("cached/module.js")
-        self.assertEqual(relpath, "cached/module.9ffdb99eeda2.js")
-        tests = [
-            # Relative imports.
-            b'import testConst from "./module_test.477bbebe77f0.js";',
-            b'import relativeModule from "../nested/js/nested.866475c46bb4.js";',
-            b'import { firstConst, secondConst } from "./module_test.477bbebe77f0.js";',
-            # Absolute import.
-            b'import rootConst from "/static/absolute_root.5586327fe78c.js";',
-            # Dynamic import.
-            b'const dynamicModule = import("./module_test.477bbebe77f0.js");',
-            # Creating a module object.
-            b'import * as NewModule from "./module_test.477bbebe77f0.js";',
-            # Creating a minified module object.
-            b'import*as m from "./module_test.477bbebe77f0.js";',
-            b'import* as m from "./module_test.477bbebe77f0.js";',
-            b'import *as m from "./module_test.477bbebe77f0.js";',
-            b'import*  as  m from "./module_test.477bbebe77f0.js";',
-            # Aliases.
-            b'import { testConst as alias } from "./module_test.477bbebe77f0.js";',
-            b"import {\n"
-            b"    firstVar1 as firstVarAlias,\n"
-            b"    $second_var_2 as secondVarAlias\n"
-            b'} from "./module_test.477bbebe77f0.js";',
-            # Ignore block comments
-            b'/* export * from "./module_test_missing.js"; */',
-            b"/*\n"
-            b'import rootConst from "/static/absolute_root_missing.js";\n'
-            b'const dynamicModule = import("./module_test_missing.js");\n'
-            b"*/",
-            # Ignore line comments
-            b'// import testConst from "./module_test_missing.js";',
-            b'// const dynamicModule = import("./module_test_missing.js");',
-            # Ignore string literals
-            b"""const msg = 'import { foo } from "./module_test_missing.js";';""",
-            b"""const help = "import { bar } from './module_test_missing.js';";""",
-            b"""const tmpl = `import { baz } from "./module_test_missing.js";`;""",
-            b"""const dyn = 'const x = import("./module_test_missing.js");';""",
-            b"const multiLine = `\n"
-            b'import { baz } from "./module_test_missing.js";\n'
-            b"`;",
-            # export without from must not consume a subsequent import's from
-            b"export { testConst };",
-            b'import { firstConst } from "./module_test.477bbebe77f0.js";',
-            # Ignore imports in JSDoc block comments that follow a real import.
-            b'import"../nested/js/nested.866475c46bb4.js";',
-            b'import { something } from "./module_test_missing.js";',
-            # Automatic semicolon insertion
-            b'import * as m from "./module_test.477bbebe77f0.js"\n',
-            b'import { testConst as alias } from "./module_test.477bbebe77f0.js"\n',
-            # bare specifier imports should not be rewritten
-            b'import rootConst from "@vendor/package";',
-            b'import rootConst from "#utils";',
-            b'const buildModule = import("@vendor/package");',
-        ]
-        with storage.staticfiles_storage.open(relpath) as relfile:
-            content = relfile.read()
-            for module_import in tests:
-                with self.subTest(module_import=module_import):
-                    self.assertIn(module_import, content)
-
-    def test_aggregating_modules(self):
-        relpath = self.hashed_file_path("cached/module.js")
-        self.assertEqual(relpath, "cached/module.9ffdb99eeda2.js")
-        tests = [
-            b'export * from "./module_test.477bbebe77f0.js";',
-            b'export { testConst } from "./module_test.477bbebe77f0.js";',
-            b"export {\n"
-            b"    firstVar as firstVarAlias,\n"
-            b"    secondVar as secondVarAlias\n"
-            b'} from "./module_test.477bbebe77f0.js";',
-        ]
-        with storage.staticfiles_storage.open(relpath) as relfile:
-            content = relfile.read()
-            for module_import in tests:
-                with self.subTest(module_import=module_import):
-                    self.assertIn(module_import, content)
-
-
 class CustomManifestStorage(storage.ManifestStaticFilesStorage):
     def __init__(self, *args, manifest_storage=None, **kwargs):
         manifest_storage = storage.StaticFilesStorage(
@@ -827,13 +656,13 @@ class CustomManifestStorage(storage.ManifestStaticFilesStorage):
 
 class TestCustomManifestStorage(SimpleTestCase):
     def setUp(self):
-        manifest_path = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, manifest_path)
+        self.manifest_path = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.manifest_path)
 
         self.staticfiles_storage = CustomManifestStorage(
-            manifest_location=manifest_path,
+            manifest_location=self.manifest_path,
         )
-        self.manifest_file = manifest_path / self.staticfiles_storage.manifest_name
+        self.manifest_file = self.manifest_path / self.staticfiles_storage.manifest_name
         # Manifest without paths.
         self.manifest = {"version": self.staticfiles_storage.manifest_version}
         with self.manifest_file.open("w") as manifest_file:
@@ -887,9 +716,12 @@ class TestStaticFilePermissions(CollectionTestCase):
 
     def setUp(self):
         self.umask = 0o027
-        old_umask = os.umask(self.umask)
-        self.addCleanup(os.umask, old_umask)
+        self.old_umask = os.umask(self.umask)
         super().setUp()
+
+    def tearDown(self):
+        os.umask(self.old_umask)
+        super().tearDown()
 
     # Don't run collectstatic command in this test class.
     def run_collectstatic(self, **kwargs):
@@ -913,7 +745,7 @@ class TestStaticFilePermissions(CollectionTestCase):
         for directory in tests:
             with self.subTest(directory=directory):
                 dir_mode = directory.stat().st_mode & 0o777
-                self.assertEqual(dir_mode, 0o765 & ~self.umask)
+                self.assertEqual(dir_mode, 0o765)
 
     @override_settings(
         FILE_UPLOAD_PERMISSIONS=None,
@@ -939,7 +771,6 @@ class TestStaticFilePermissions(CollectionTestCase):
         FILE_UPLOAD_PERMISSIONS=0o655,
         FILE_UPLOAD_DIRECTORY_PERMISSIONS=0o765,
         STORAGES={
-            **settings.STORAGES,
             STATICFILES_STORAGE_ALIAS: {
                 "BACKEND": "staticfiles_tests.test_storage.CustomStaticFilesStorage",
             },
@@ -964,7 +795,6 @@ class TestStaticFilePermissions(CollectionTestCase):
 
 @override_settings(
     STORAGES={
-        **settings.STORAGES,
         STATICFILES_STORAGE_ALIAS: {
             "BACKEND": "django.contrib.staticfiles.storage.ManifestStaticFilesStorage",
         },
@@ -1022,221 +852,3 @@ class TestCollectionHashedFilesCache(CollectionTestCase):
                 content = relfile.read()
                 self.assertIn(b"foo.57a5cb9ba68d.png", content)
                 self.assertIn(b"xyz.57a5cb9ba68d.png", content)
-
-
-class GetIgnoredBlocksTests(SimpleTestCase):
-    storage = HashedFilesMixin()
-
-    # CSS positive tests.
-
-    def test_css_block_comment(self):
-        content = "/* comment */"
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "/* comment */")
-
-    def test_css_double_quoted_string(self):
-        content = '"url(fake.png)"'
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], '"url(fake.png)"')
-
-    def test_css_single_quoted_string(self):
-        content = "'url(fake.png)'"
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "'url(fake.png)'")
-
-    def test_css_string_with_whitespace(self):
-        content = "'url(fake.png) a' \"url(fake.png)\tb\""
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 2)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "'url(fake.png) a'")
-        start, end = blocks[1]
-        self.assertEqual(content[start:end], '"url(fake.png)\tb"')
-
-    def test_css_multiple_blocks(self):
-        content = '/* comment */ url(real.png) "url(fake.png)"'
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 2)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "/* comment */")
-        start, end = blocks[1]
-        self.assertEqual(content[start:end], '"url(fake.png)"')
-
-    def test_css_escape_sequence(self):
-        content = r".tw\'-\' url(real.png)"
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 2)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], r"\'")
-        start, end = blocks[1]
-        self.assertEqual(content[start:end], r"\'")
-
-    def test_css_block_comment_with_strings_inside(self):
-        content = "/* \"ignored\" 'ignored' */ url(real.png)"
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "/* \"ignored\" 'ignored' */")
-
-    def test_css_quote_inside_other_quote(self):
-        content = "\"a'b\" 'c\"d'"
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 2)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], '"a\'b"')
-        start, end = blocks[1]
-        self.assertEqual(content[start:end], "'c\"d'")
-
-    def test_css_string_with_comment_close(self):
-        content = '"a*/b"'
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], '"a*/b"')
-
-    def test_css_multiline_block_comment(self):
-        content = "/* line1\nline2\nline3 */"
-        blocks = self.storage.get_ignored_blocks(content, _css_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "/* line1\nline2\nline3 */")
-
-    # CSS negative tests.
-
-    def test_css_unquoted_url_not_ignored(self):
-        blocks = self.storage.get_ignored_blocks("url(image.png)", _css_ignored_re)
-        self.assertEqual(len(blocks), 0)
-
-    def test_css_property_not_ignored(self):
-        blocks = self.storage.get_ignored_blocks(
-            "font: 12px/1.5 sans-serif;", _css_ignored_re
-        )
-        self.assertEqual(len(blocks), 0)
-
-    # JS positive tests.
-
-    def test_js_line_comment(self):
-        content = "// line comment"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "// line comment")
-
-    def test_js_block_comment(self):
-        content = "/* block comment */"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "/* block comment */")
-
-    def test_js_template_literal(self):
-        content = "`template`"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "`template`")
-
-    def test_js_multiline_template_literal(self):
-        content = "`line1\nline2`"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "`line1\nline2`")
-
-    def test_js_escaped_quote_in_string(self):
-        content = "'it\\'s'"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "'it\\'s'")
-
-    def test_js_string_with_whitespace(self):
-        content = "'import(\"./a.js\") a' \"import('./b.js')\tb\""
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 2)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "'import(\"./a.js\") a'")
-        start, end = blocks[1]
-        self.assertEqual(content[start:end], "\"import('./b.js')\tb\"")
-
-    def test_js_template_with_quotes(self):
-        content = "`a'b\"c`"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "`a'b\"c`")
-
-    def test_js_template_with_escaped_backtick(self):
-        content = r"`a\`b`"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], r"`a\`b`")
-
-    def test_js_block_comment_with_line_comment(self):
-        content = "/* // not a line comment */"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "/* // not a line comment */")
-
-    def test_js_line_comment_with_block_comment_syntax(self):
-        content = "// /* not a block */"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "// /* not a block */")
-
-    def test_js_string_with_comment_syntax(self):
-        content = '"//" "/*"'
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 2)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], '"//"')
-        start, end = blocks[1]
-        self.assertEqual(content[start:end], '"/*"')
-
-    def test_js_line_comment_no_trailing_newline(self):
-        content = "// comment at eof"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "// comment at eof")
-
-    def test_js_line_comment_followed_by_string(self):
-        content = "// has 'apos\n'real'"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 2)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "// has 'apos")
-        start, end = blocks[1]
-        self.assertEqual(content[start:end], "'real'")
-
-    def test_js_quote_in_regex_literal(self):
-        # The ' in /can't/ cannot span the newline, so the false match is
-        # contained and only the import path is captured.
-        content = "var r = /can't/;\nimport('./a.js');"
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], "'./a.js'")
-        content = 'var r = /can"t/;\nimport("./a.js");'
-        blocks = self.storage.get_ignored_blocks(content, _js_ignored_re)
-        self.assertEqual(len(blocks), 1)
-        start, end = blocks[0]
-        self.assertEqual(content[start:end], '"./a.js"')
-
-    # JS negative tests.
-    def test_js_unquoted_url_not_ignored(self):
-        blocks = self.storage.get_ignored_blocks("url(image.png)", _js_ignored_re)
-        self.assertEqual(len(blocks), 0)
-
-    def test_js_division_not_a_comment(self):
-        blocks = self.storage.get_ignored_blocks("10 / 2", _js_ignored_re)
-        self.assertEqual(len(blocks), 0)

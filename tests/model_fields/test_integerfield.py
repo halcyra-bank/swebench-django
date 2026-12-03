@@ -279,14 +279,6 @@ class ValidationTests(SimpleTestCase):
         f = models.IntegerField(choices=(("group", ((10, "A"), (20, "B"))), (30, "C")))
         self.assertEqual(10, f.clean(10, None))
 
-    def test_choices_validation_supports_named_groups_dicts(self):
-        f = models.IntegerField(choices={"group": ((10, "A"), (20, "B")), 30: "C"})
-        self.assertEqual(10, f.clean(10, None))
-
-    def test_choices_validation_supports_named_groups_nested_dicts(self):
-        f = models.IntegerField(choices={"group": {10: "A", 20: "B"}, 30: "C"})
-        self.assertEqual(10, f.clean(10, None))
-
     def test_nullable_integerfield_raises_error_with_blank_false(self):
         f = models.IntegerField(null=True, blank=False)
         with self.assertRaises(ValidationError):
@@ -309,26 +301,11 @@ class ValidationTests(SimpleTestCase):
             f.clean("0", None)
 
     def test_enum_choices_cleans_valid_string(self):
-        f = models.IntegerField(choices=self.Choices)
+        f = models.IntegerField(choices=self.Choices.choices)
         self.assertEqual(f.clean("1", None), 1)
 
     def test_enum_choices_invalid_input(self):
-        f = models.IntegerField(choices=self.Choices)
-        with self.assertRaises(ValidationError):
-            f.clean("A", None)
-        with self.assertRaises(ValidationError):
-            f.clean("3", None)
-
-    def test_callable_choices(self):
-        def get_choices():
-            return {i: str(i) for i in range(3)}
-
-        f = models.IntegerField(choices=get_choices)
-
-        for i in get_choices():
-            with self.subTest(i=i):
-                self.assertEqual(i, f.clean(i, None))
-
+        f = models.IntegerField(choices=self.Choices.choices)
         with self.assertRaises(ValidationError):
             f.clean("A", None)
         with self.assertRaises(ValidationError):

@@ -22,7 +22,7 @@ Enabling messages
 Messages are implemented through a :doc:`middleware </ref/middleware>`
 class and corresponding :doc:`context processor </ref/templates/api>`.
 
-The default ``settings.py`` created by ``django startproject``
+The default ``settings.py`` created by ``django-admin startproject``
 already contains all the settings required to enable message functionality:
 
 * ``'django.contrib.messages'`` is in :setting:`INSTALLED_APPS`.
@@ -104,19 +104,19 @@ templates.
 The built-in levels, which can be imported from ``django.contrib.messages``
 directly, are:
 
-=========== =========================================================================================
+=========== ========
 Constant    Purpose
-=========== =========================================================================================
+=========== ========
 ``DEBUG``   Development-related messages that will be ignored (or removed) in a production deployment
 ``INFO``    Informational messages for the user
 ``SUCCESS`` An action was successful, e.g. "Your profile was updated successfully"
 ``WARNING`` A failure did not occur but may be imminent
 ``ERROR``   An action was **not** successful or some other failure occurred
-=========== =========================================================================================
+=========== ========
 
-The :setting:`MESSAGE_LEVEL` setting can be used to change the minimum recorded
-level (or it can be `changed per request`_). Attempts to add messages of a
-level less than this will be ignored.
+The :setting:`MESSAGE_LEVEL` setting can be used to change the minimum recorded level
+(or it can be `changed per request`_). Attempts to add messages of a level less
+than this will be ignored.
 
 .. _`changed per request`: `Changing the minimum recorded level per-request`_
 
@@ -238,7 +238,7 @@ instance of the configured storage backend.
 The ``Message`` class
 ---------------------
 
-.. class:: Message
+.. class:: storage.base.Message
 
     When you loop over the list of messages in a template, what you get are
     instances of the ``Message`` class. They have only a few attributes:
@@ -452,34 +452,3 @@ the session cookie settings:
 * :setting:`SESSION_COOKIE_DOMAIN`
 * :setting:`SESSION_COOKIE_SECURE`
 * :setting:`SESSION_COOKIE_HTTPONLY`
-
-Testing
-=======
-
-This module offers a tailored test assertion method, for testing messages
-attached to an :class:`~.HttpResponse`.
-
-To benefit from this assertion, add ``MessagesTestMixin`` to the class
-hierarchy::
-
-    from django.contrib.messages.test import MessagesTestMixin
-    from django.test import TestCase
-
-
-    class MsgTestCase(MessagesTestMixin, TestCase):
-        pass
-
-Then, inherit from the ``MsgTestCase`` in your tests.
-
-.. module:: django.contrib.messages.test
-
-.. method:: MessagesTestMixin.assertMessages(response, expected_messages, ordered=True)
-
-    Asserts that :mod:`~django.contrib.messages` added to the :class:`response
-    <django.http.HttpResponse>` matches ``expected_messages``.
-
-    ``expected_messages`` is a list of
-    :class:`~django.contrib.messages.Message` objects.
-
-    By default, the comparison is ordering dependent. You can disable this by
-    setting the ``ordered`` argument to ``False``.

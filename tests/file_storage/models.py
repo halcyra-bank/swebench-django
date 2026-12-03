@@ -11,7 +11,6 @@ from pathlib import Path
 
 from django.core.files.storage import FileSystemStorage, default_storage
 from django.db import models
-from django.utils.functional import LazyObject
 
 
 class CustomValidNameStorage(FileSystemStorage):
@@ -36,11 +35,6 @@ class CallableStorage(FileSystemStorage):
     def __call__(self):
         # no-op implementation.
         return self
-
-
-class LazyTempStorage(LazyObject):
-    def _setup(self):
-        self._wrapped = temp_storage
 
 
 class Storage(models.Model):
@@ -78,14 +72,10 @@ class Storage(models.Model):
     default = models.FileField(
         storage=temp_storage, upload_to="tests", default="tests/default.txt"
     )
-    db_default = models.FileField(
-        storage=temp_storage, upload_to="tests", db_default="tests/db_default.txt"
-    )
     empty = models.FileField(storage=temp_storage)
     limited_length = models.FileField(
         storage=temp_storage, upload_to="tests", max_length=20
     )
     extended_length = models.FileField(
-        storage=temp_storage, upload_to="tests", max_length=1024
+        storage=temp_storage, upload_to="tests", max_length=300
     )
-    lazy_storage = models.FileField(storage=LazyTempStorage(), upload_to="tests")
