@@ -1,107 +1,111 @@
 import warnings
 
 from django.contrib.postgres.fields import ArrayField
-from django.db.models import Aggregate
-from django.db.models import BitAnd as _BitAnd
-from django.db.models import BitOr as _BitOr
-from django.db.models import BitXor as _BitXor
-from django.db.models import BooleanField, JSONField
-from django.db.models import StringAgg as _StringAgg
-from django.db.models import Value
-from django.utils.deprecation import RemovedInDjango2028Warning
+from django.db.models import (
+    Aggregate, BooleanField, JSONField, TextField, Value,
+)
+from django.utils.deprecation import RemovedInDjango50Warning
+
+from .mixins import OrderableAggMixin
 
 __all__ = [
-    "ArrayAgg",
-    "BitAnd",  # RemovedInDjango2028Warning
-    "BitOr",  # RemovedInDjango2028Warning
-    "BitXor",  # RemovedInDjango2028Warning
-    "BoolAnd",
-    "BoolOr",
-    "JSONBAgg",
-    "StringAgg",  # RemovedInDjango2028Warning.
+    'ArrayAgg', 'BitAnd', 'BitOr', 'BitXor', 'BoolAnd', 'BoolOr', 'JSONBAgg',
+    'StringAgg',
 ]
 
 
-class ArrayAgg(Aggregate):
-    function = "ARRAY_AGG"
+# RemovedInDjango50Warning
+NOT_PROVIDED = object()
+
+
+class DeprecatedConvertValueMixin:
+    def __init__(self, *expressions, default=NOT_PROVIDED, **extra):
+        if default is NOT_PROVIDED:
+            default = None
+            self._default_provided = False
+        else:
+            self._default_provided = True
+        super().__init__(*expressions, default=default, **extra)
+
+    def convert_value(self, value, expression, connection):
+        if value is None and not self._default_provided:
+            warnings.warn(self.deprecation_msg, category=RemovedInDjango50Warning)
+            return self.deprecation_value
+        return value
+
+
+class ArrayAgg(DeprecatedConvertValueMixin, OrderableAggMixin, Aggregate):
+    function = 'ARRAY_AGG'
+    template = '%(function)s(%(distinct)s%(expressions)s %(ordering)s)'
     allow_distinct = True
-    allow_order_by = True
+
+    # RemovedInDjango50Warning
+    deprecation_value = property(lambda self: [])
+    deprecation_msg = (
+        'In Django 5.0, ArrayAgg() will return None instead of an empty list '
+        'if there are no rows. Pass default=None to opt into the new behavior '
+        'and silence this warning or default=Value([]) to keep the previous '
+        'behavior.'
+    )
 
     @property
     def output_field(self):
         return ArrayField(self.source_expressions[0].output_field)
 
 
-class BitAnd(_BitAnd):
-    def __init__(self, expression, **extra):
-        warnings.warn(
-            "The PostgreSQL-specific BitAnd function is deprecated. Use "
-            "django.db.models.aggregates.BitAnd instead.",
-            category=RemovedInDjango2028Warning,
-            stacklevel=2,
-        )
-        super().__init__(expression, **extra)
+class BitAnd(Aggregate):
+    function = 'BIT_AND'
 
 
-class BitOr(_BitOr):
-    def __init__(self, expression, **extra):
-        warnings.warn(
-            "The PostgreSQL-specific BitOr function is deprecated. Use "
-            "django.db.models.aggregates.BitOr instead.",
-            category=RemovedInDjango2028Warning,
-            stacklevel=2,
-        )
-        super().__init__(expression, **extra)
+class BitOr(Aggregate):
+    function = 'BIT_OR'
 
 
-class BitXor(_BitXor):
-    def __init__(self, expression, **extra):
-        warnings.warn(
-            "The PostgreSQL-specific BitXor function is deprecated. Use "
-            "django.db.models.aggregates.BitXor instead.",
-            category=RemovedInDjango2028Warning,
-            stacklevel=2,
-        )
-        super().__init__(expression, **extra)
+class BitXor(Aggregate):
+    function = 'BIT_XOR'
 
 
 class BoolAnd(Aggregate):
-    function = "BOOL_AND"
+    function = 'BOOL_AND'
     output_field = BooleanField()
 
 
 class BoolOr(Aggregate):
-    function = "BOOL_OR"
+    function = 'BOOL_OR'
     output_field = BooleanField()
 
 
-class JSONBAgg(Aggregate):
-    function = "JSONB_AGG"
+class JSONBAgg(DeprecatedConvertValueMixin, OrderableAggMixin, Aggregate):
+    function = 'JSONB_AGG'
+    template = '%(function)s(%(distinct)s%(expressions)s %(ordering)s)'
     allow_distinct = True
-    allow_order_by = True
     output_field = JSONField()
 
+    # RemovedInDjango50Warning
+    deprecation_value = '[]'
+    deprecation_msg = (
+        "In Django 5.0, JSONBAgg() will return None instead of an empty list "
+        "if there are no rows. Pass default=None to opt into the new behavior "
+        "and silence this warning or default=Value('[]') to keep the previous "
+        "behavior."
+    )
 
-# RemovedInDjango2028Warning: When the deprecation ends, remove completely.
-class StringAgg(_StringAgg):
+
+class StringAgg(DeprecatedConvertValueMixin, OrderableAggMixin, Aggregate):
+    function = 'STRING_AGG'
+    template = '%(function)s(%(distinct)s%(expressions)s %(ordering)s)'
+    allow_distinct = True
+    output_field = TextField()
+
+    # RemovedInDjango50Warning
+    deprecation_value = ''
+    deprecation_msg = (
+        "In Django 5.0, StringAgg() will return None instead of an empty "
+        "string if there are no rows. Pass default=None to opt into the new "
+        "behavior and silence this warning or default=Value('') to keep the "
+        "previous behavior."
+    )
 
     def __init__(self, expression, delimiter, **extra):
-        if isinstance(delimiter, str):
-            warnings.warn(
-                "delimiter: str will be resolved as a field reference instead "
-                "of a string literal on Django 2028. Pass "
-                f"`delimiter=Value({delimiter!r})` to preserve the previous behavior.",
-                category=RemovedInDjango2028Warning,
-                stacklevel=2,
-            )
-
-            delimiter = Value(delimiter)
-
-        warnings.warn(
-            "The PostgreSQL specific StringAgg function is deprecated. Use "
-            "django.db.models.aggregates.StringAgg instead.",
-            category=RemovedInDjango2028Warning,
-            stacklevel=2,
-        )
-
-        super().__init__(expression, delimiter, **extra)
+        delimiter_expr = Value(str(delimiter))
+        super().__init__(expression, delimiter_expr, **extra)
