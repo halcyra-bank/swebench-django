@@ -1,8 +1,8 @@
-====================
-How to deploy Django
-====================
+================
+Deploying Django
+================
 
-Django is full of shortcuts to make web developers' lives easier, but all
+Django is full of shortcuts to make Web developers' lives easier, but all
 those tools are of no use if you can't easily deploy your sites. Since Django's
 inception, ease of deployment has been a major goal.
 
@@ -12,12 +12,11 @@ the scope of what Django can give you as guidance.
 
 Django, being a web framework, needs a web server in order to operate. And
 since most web servers don't natively speak Python, we need an interface to
-make that communication happen. The :cli:`runserver` command starts a
-lightweight development server, which is not suitable for production.
+make that communication happen.
 
 Django currently supports two interfaces: WSGI and ASGI.
 
-* `WSGI`_ is the main Python standard for communicating between web servers and
+* `WSGI`_ is the main Python standard for communicating between Web servers and
   applications, but it only supports synchronous code.
 
 * `ASGI`_ is the new, asynchronous-friendly standard that will allow your
@@ -29,8 +28,8 @@ You should also consider how you will handle :doc:`static files
 :doc:`error reporting</howto/error-reporting>`.
 
 Finally, before you deploy your application to production, you should run
-through our :doc:`deployment checklist </howto/deployment/checklist>` to ensure
-that your configurations are suitable.
+through our :doc:`deployment checklist<checklist>` to ensure that your
+configurations are suitable.
 
 .. _WSGI: https://wsgi.readthedocs.io/en/latest/
 .. _ASGI: https://asgi.readthedocs.io/en/latest/
