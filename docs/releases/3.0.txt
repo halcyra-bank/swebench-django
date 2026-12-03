@@ -126,15 +126,15 @@ Minor features
 * Added :class:`~django.contrib.auth.backends.BaseBackend` class to ease
   customization of authentication backends.
 
-* Added :meth:`~django.contrib.auth.models.User.get_user_permissions` method
+* Added :meth:`~django.contrib.auth.models.User.get_user_permissions()` method
   to mirror the existing
-  :meth:`~django.contrib.auth.models.User.get_group_permissions` method.
+  :meth:`~django.contrib.auth.models.User.get_group_permissions()` method.
 
 * Added HTML ``autocomplete`` attribute to widgets of username, email, and
   password fields in :mod:`django.contrib.auth.forms` for better interaction
   with browser password managers.
 
-* :cli:`createsuperuser` now falls back to environment variables for
+* :djadmin:`createsuperuser` now falls back to environment variables for
   password and required fields, when a corresponding command line argument
   isn't provided in non-interactive mode.
 
@@ -182,7 +182,7 @@ Minor features
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 * The new
-  :meth:`~django.contrib.sessions.backends.base.SessionBase.get_session_cookie_age`
+  :meth:`~django.contrib.sessions.backends.base.SessionBase.get_session_cookie_age()`
   method allows dynamically specifying the session cookie age.
 
 :mod:`django.contrib.syndication`
@@ -190,7 +190,7 @@ Minor features
 
 * Added the ``language`` class attribute to the
   :class:`django.contrib.syndication.views.Feed` to customize a feed language.
-  The default value is :func:`~django.utils.translation.get_language` instead
+  The default value is :func:`~django.utils.translation.get_language()` instead
   of :setting:`LANGUAGE_CODE`.
 
 Cache
@@ -213,7 +213,7 @@ Forms
 * Formsets may control the widget used when ordering forms via
   :attr:`~django.forms.formsets.BaseFormSet.can_order` by setting the
   :attr:`~django.forms.formsets.BaseFormSet.ordering_widget` attribute or
-  overriding :attr:`~django.forms.formsets.BaseFormSet.get_ordering_widget`.
+  overriding :attr:`~django.forms.formsets.BaseFormSet.get_ordering_widget()`.
 
 Internationalization
 ~~~~~~~~~~~~~~~~~~~~
@@ -243,9 +243,9 @@ Management Commands
 * :option:`showmigrations --list` now shows the applied datetimes when
   ``--verbosity`` is 2 and above.
 
-* On PostgreSQL, :cli:`dbshell` now supports client-side TLS certificates.
+* On PostgreSQL, :djadmin:`dbshell` now supports client-side TLS certificates.
 
-* :cli:`inspectdb` now introspects :class:`~django.db.models.OneToOneField`
+* :djadmin:`inspectdb` now introspects :class:`~django.db.models.OneToOneField`
   when a foreign key has a unique or primary key constraint.
 
 * The new :option:`--skip-checks` option skips running system checks prior to
@@ -285,7 +285,7 @@ Models
 
 * The new :attr:`.Field.descriptor_class` attribute allows model fields to
   customize the get and set behavior by overriding their
-  :ref:`descriptors <descriptors>`.
+  :py:ref:`descriptors <descriptors>`.
 
 * :class:`~django.db.models.Avg` and :class:`~django.db.models.Sum` now support
   the ``distinct`` argument.
@@ -358,12 +358,18 @@ Tests
   new :option:`test -k` option.
 
 * HTML comparison, as used by
-  :meth:`~django.test.SimpleTestCase.assertHTMLEqual`, now treats text,
-  character references, and entity references that refer to the same character
-  as equivalent.
+  :meth:`~django.test.SimpleTestCase.assertHTMLEqual`, now treats text, character
+  references, and entity references that refer to the same character as
+  equivalent.
 
-* :class:`~django.test.runner.DiscoverRunner` can now spawn a debugger at each
-  error or failure using the :option:`test --pdb` option.
+* Django test runner now supports headless mode for selenium tests on supported
+  browsers. Add the ``--headless`` option to enable this mode.
+
+* Django test runner now supports ``--start-at`` and ``--start-after`` options
+  to run tests starting from a specific top-level module.
+
+* Django test runner now supports a ``--pdb`` option to spawn a debugger at
+  each error or failure.
 
 .. _backwards-incompatible-3.0:
 
@@ -386,12 +392,10 @@ existing row will result in an ``IntegrityError``.
 
 In order to update an existing model for a specific primary key value, use the
 :meth:`~django.db.models.query.QuerySet.update_or_create` method or
-``QuerySet.filter(pk=…).update(…)`` instead. For example:
+``QuerySet.filter(pk=…).update(…)`` instead. For example::
 
-.. code-block:: pycon
-
-    >>> MyModel.objects.update_or_create(pk=existing_pk, defaults={"name": "new name"})
-    >>> MyModel.objects.filter(pk=existing_pk).update(name="new name")
+    >>> MyModel.objects.update_or_create(pk=existing_pk, defaults={'name': 'new name'})
+    >>> MyModel.objects.filter(pk=existing_pk).update(name='new name')
 
 Database backend API
 --------------------
@@ -491,7 +495,7 @@ Django 3.0, we're removing these APIs at this time.
   Python 3.
 
 * ``django.utils.six`` - Remove usage of this vendored library or switch to
-  :pypi:`six`.
+  `six <https://pypi.org/project/six/>`_.
 
 * ``django.utils.encoding.python_2_unicode_compatible()`` - Alias of
   ``six.python_2_unicode_compatible()``.
@@ -555,7 +559,7 @@ Miscellaneous
 
 * Assigning a value to a model's :class:`~django.db.models.ForeignKey` or
   :class:`~django.db.models.OneToOneField` ``'_id'`` attribute now unsets the
-  corresponding field. Accessing the field afterward will result in a query.
+  corresponding field. Accessing the field afterwards will result in a query.
 
 * :func:`~django.utils.cache.patch_vary_headers` now handles an asterisk
   ``'*'`` according to :rfc:`7231#section-7.1.4`, i.e. if a list of header
