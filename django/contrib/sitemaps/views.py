@@ -35,7 +35,7 @@ def _get_latest_lastmod(current_lastmod, new_lastmod):
     if not isinstance(new_lastmod, datetime.datetime):
         new_lastmod = datetime.datetime.combine(new_lastmod, datetime.time.min)
     if timezone.is_naive(new_lastmod):
-        new_lastmod = timezone.make_aware(new_lastmod, datetime.UTC)
+        new_lastmod = timezone.make_aware(new_lastmod, datetime.timezone.utc)
     return new_lastmod if current_lastmod is None else max(current_lastmod, new_lastmod)
 
 
@@ -47,6 +47,7 @@ def index(
     content_type="application/xml",
     sitemap_url_name="django.contrib.sitemaps.views.sitemap",
 ):
+
     req_protocol = request.scheme
     req_site = get_current_site(request)
 
@@ -96,6 +97,7 @@ def sitemap(
     template_name="sitemap.xml",
     content_type="application/xml",
 ):
+
     req_protocol = request.scheme
     req_site = get_current_site(request)
 

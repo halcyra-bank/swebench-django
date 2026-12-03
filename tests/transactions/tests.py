@@ -12,13 +12,11 @@ from django.db import (
     transaction,
 )
 from django.test import (
-    SimpleTestCase,
     TestCase,
     TransactionTestCase,
     skipIfDBFeature,
     skipUnlessDBFeature,
 )
-from django.utils.deprecation import RemovedInDjango2028Warning
 
 from .models import Reporter
 
@@ -216,7 +214,7 @@ class AtomicTests(TransactionTestCase):
     def test_prevent_rollback(self):
         with transaction.atomic():
             reporter = Reporter.objects.create(first_name="Tintin")
-            sid = transaction.savepoint_create()
+            sid = transaction.savepoint()
             # trigger a database error inside an inner atomic without savepoint
             with self.assertRaises(DatabaseError):
                 with transaction.atomic(savepoint=False):
@@ -246,9 +244,7 @@ class AtomicTests(TransactionTestCase):
 
 
 class AtomicInsideTransactionTests(AtomicTests):
-    """
-    All basic tests for atomic should also pass within an existing transaction.
-    """
+    """All basic tests for atomic should also pass within an existing transaction."""
 
     def setUp(self):
         self.atomic = transaction.atomic()
@@ -259,16 +255,16 @@ class AtomicInsideTransactionTests(AtomicTests):
 
 
 class AtomicWithoutAutocommitTests(AtomicTests):
-    """
-    All basic tests for atomic should also pass when autocommit is turned off.
-    """
+    """All basic tests for atomic should also pass when autocommit is turned off."""
 
     def setUp(self):
         transaction.set_autocommit(False)
-        self.addCleanup(transaction.set_autocommit, True)
+
+    def tearDown(self):
         # The tests access the database after exercising 'atomic', initiating
         # a transaction ; a rollback is required before restoring autocommit.
-        self.addCleanup(transaction.rollback)
+        transaction.rollback()
+        transaction.set_autocommit(True)
 
 
 @skipUnlessDBFeature("uses_savepoints")
@@ -323,6 +319,7 @@ class AtomicMergeTests(TransactionTestCase):
 
 @skipUnlessDBFeature("uses_savepoints")
 class AtomicErrorsTests(TransactionTestCase):
+
     available_apps = ["transactions"]
     forbidden_atomic_msg = "This is forbidden when an 'atomic' block is active."
 
@@ -395,13 +392,12 @@ class AtomicErrorsTests(TransactionTestCase):
 @skipUnlessDBFeature("uses_savepoints")
 @skipUnless(connection.vendor == "mysql", "MySQL-specific behaviors")
 class AtomicMySQLTests(TransactionTestCase):
+
     available_apps = ["transactions"]
 
     @skipIf(threading is None, "Test requires threading")
     def test_implicit_savepoint_rollback(self):
-        """
-        MySQL implicitly rolls back savepoints when it deadlocks (#22291).
-        """
+        """MySQL implicitly rolls back savepoints when it deadlocks (#22291)."""
         Reporter.objects.create(id=1)
         Reporter.objects.create(id=2)
 
@@ -437,6 +433,7 @@ class AtomicMySQLTests(TransactionTestCase):
 
 
 class AtomicMiscTests(TransactionTestCase):
+
     available_apps = ["transactions"]
 
     def test_wrap_callable_instance(self):
@@ -456,27 +453,31 @@ class AtomicMiscTests(TransactionTestCase):
         # Expect an error when rolling back a savepoint that doesn't exist.
         # Done outside of the transaction block to ensure proper recovery.
         with self.assertRaises(Error):
+
             # Start a plain transaction.
             with transaction.atomic():
+
                 # Swallow the intentional error raised in the sub-transaction.
                 with self.assertRaisesMessage(Exception, "Oops"):
+
                     # Start a sub-transaction with a savepoint.
                     with transaction.atomic():
                         sid = connection.savepoint_ids[-1]
                         raise Exception("Oops")
 
-                # This is expected to fail because the savepoint no longer
-                # exists.
+                # This is expected to fail because the savepoint no longer exists.
                 connection.savepoint_rollback(sid)
 
-    @skipUnlessDBFeature("supports_transactions")
     def test_mark_for_rollback_on_error_in_transaction(self):
         with transaction.atomic(savepoint=False):
+
             # Swallow the intentional error raised.
             with self.assertRaisesMessage(Exception, "Oops"):
+
                 # Wrap in `mark_for_rollback_on_error` to check if the
                 # transaction is marked broken.
                 with transaction.mark_for_rollback_on_error():
+
                     # Ensure that we are still in a good state.
                     self.assertFalse(transaction.get_rollback())
 
@@ -499,32 +500,35 @@ class AtomicMiscTests(TransactionTestCase):
 
         # Swallow the intentional error raised.
         with self.assertRaisesMessage(Exception, "Oops"):
+
             # Wrap in `mark_for_rollback_on_error` to check if the transaction
             # is marked broken.
             with transaction.mark_for_rollback_on_error():
+
                 # Ensure that we are still in a good state.
                 self.assertFalse(transaction.get_connection().needs_rollback)
 
                 raise Exception("Oops")
 
-            # Ensure that `mark_for_rollback_on_error` did not mark the
-            # transaction as broken, since we are in autocommit mode …
+            # Ensure that `mark_for_rollback_on_error` did not mark the transaction
+            # as broken, since we are in autocommit mode …
             self.assertFalse(transaction.get_connection().needs_rollback)
 
         # … and further queries work nicely.
         Reporter.objects.create()
 
 
-@skipUnlessDBFeature("supports_transactions")
 class NonAutocommitTests(TransactionTestCase):
+
     available_apps = []
 
     def setUp(self):
         transaction.set_autocommit(False)
-        self.addCleanup(transaction.set_autocommit, True)
-        self.addCleanup(transaction.rollback)
 
-    @skipUnlessDBFeature("supports_foreign_keys")
+    def tearDown(self):
+        transaction.rollback()
+        transaction.set_autocommit(True)
+
     def test_orm_query_after_error_and_rollback(self):
         """
         ORM queries are allowed after an error and a rollback in non-autocommit
@@ -538,9 +542,7 @@ class NonAutocommitTests(TransactionTestCase):
         Reporter.objects.last()
 
     def test_orm_query_without_autocommit(self):
-        """
-        #24921 -- ORM queries must be possible after set_autocommit(False).
-        """
+        """#24921 -- ORM queries must be possible after set_autocommit(False)."""
         Reporter.objects.create(first_name="Tintin")
 
 
@@ -591,10 +593,3 @@ class DurableTransactionTests(DurableTestsBase, TransactionTestCase):
 
 class DurableTests(DurableTestsBase, TestCase):
     pass
-
-
-class SavepointTests(SimpleTestCase):
-    def test_deprecation_warning(self):
-        msg = "savepoint() is deprecated. Use savepoint_create() instead."
-        with self.assertRaisesMessage(RemovedInDjango2028Warning, msg):
-            transaction.savepoint()

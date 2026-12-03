@@ -1,11 +1,6 @@
 from django.core.handlers.wsgi import WSGIHandler
 from django.test import SimpleTestCase, override_settings
-from django.test.client import (
-    BOUNDARY,
-    MULTIPART_CONTENT,
-    FakePayload,
-    encode_multipart,
-)
+from django.test.client import FakePayload
 
 
 class ExceptionHandlerTests(SimpleTestCase):
@@ -28,28 +23,4 @@ class ExceptionHandlerTests(SimpleTestCase):
     @override_settings(DATA_UPLOAD_MAX_NUMBER_FIELDS=2)
     def test_data_upload_max_number_fields_exceeded(self):
         response = WSGIHandler()(self.get_suspicious_environ(), lambda *a, **k: None)
-        self.assertEqual(response.status_code, 400)
-
-    @override_settings(DATA_UPLOAD_MAX_NUMBER_FILES=2)
-    def test_data_upload_max_number_files_exceeded(self):
-        payload = FakePayload(
-            encode_multipart(
-                BOUNDARY,
-                {
-                    "a.txt": "Hello World!",
-                    "b.txt": "Hello Django!",
-                    "c.txt": "Hello Python!",
-                },
-            )
-        )
-        environ = {
-            "REQUEST_METHOD": "POST",
-            "CONTENT_TYPE": MULTIPART_CONTENT,
-            "CONTENT_LENGTH": len(payload),
-            "wsgi.input": payload,
-            "SERVER_NAME": "test",
-            "SERVER_PORT": "8000",
-        }
-
-        response = WSGIHandler()(environ, lambda *a, **k: None)
         self.assertEqual(response.status_code, 400)

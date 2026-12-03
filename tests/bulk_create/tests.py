@@ -1,4 +1,3 @@
-from datetime import datetime
 from math import ceil
 from operator import attrgetter
 
@@ -11,21 +10,17 @@ from django.db import (
     connection,
 )
 from django.db.models import FileField, Value
-from django.db.models.functions import Lower, Now
+from django.db.models.functions import Lower
 from django.test import (
     TestCase,
-    TransactionTestCase,
+    override_settings,
     skipIfDBFeature,
     skipUnlessDBFeature,
 )
-from django.test.utils import CaptureQueriesContext
-from django.utils import timezone
 
 from .models import (
     BigAutoFieldModel,
     Country,
-    DbDefaultModel,
-    DbDefaultPrimaryKey,
     FieldsWithDbColumns,
     NoFields,
     NullableFields,
@@ -217,11 +212,12 @@ class BulkCreateTests(TestCase):
 
     @skipUnlessDBFeature("has_bulk_insert")
     def test_large_batch_efficiency(self):
-        with CaptureQueriesContext(connection) as ctx:
+        with override_settings(DEBUG=True):
+            connection.queries_log.clear()
             TwoFields.objects.bulk_create(
                 [TwoFields(f1=i, f2=i + 1) for i in range(0, 1001)]
             )
-            self.assertLess(len(ctx), 10)
+            self.assertLess(len(connection.queries), 10)
 
     def test_large_batch_mixed(self):
         """
@@ -247,14 +243,15 @@ class BulkCreateTests(TestCase):
         Test inserting a large batch with objects having primary key set
         mixed together with objects without PK set.
         """
-        with CaptureQueriesContext(connection) as ctx:
+        with override_settings(DEBUG=True):
+            connection.queries_log.clear()
             TwoFields.objects.bulk_create(
                 [
                     TwoFields(id=i if i % 2 == 0 else None, f1=i, f2=i + 1)
                     for i in range(100000, 101000)
                 ]
             )
-            self.assertLess(len(ctx), 10)
+            self.assertLess(len(connection.queries), 10)
 
     def test_explicit_batch_size(self):
         objs = [TwoFields(f1=i, f2=i) for i in range(0, 4)]
@@ -293,14 +290,6 @@ class BulkCreateTests(TestCase):
             Country.objects.bulk_create(objs, batch_size=max_batch_size + 1)
 
     @skipUnlessDBFeature("has_bulk_insert")
-    def test_max_batch_size(self):
-        objs = [Country(name=f"Country {i}") for i in range(1000)]
-        fields = ["name", "iso_two_letter", "description"]
-        max_batch_size = connection.ops.bulk_batch_size(fields, objs)
-        with self.assertNumQueries(ceil(len(objs) / max_batch_size)):
-            Country.objects.bulk_create(objs)
-
-    @skipUnlessDBFeature("has_bulk_insert")
     def test_bulk_insert_expressions(self):
         Restaurant.objects.bulk_create(
             [
@@ -310,19 +299,6 @@ class BulkCreateTests(TestCase):
         )
         bbb = Restaurant.objects.filter(name="betty's beetroot bar")
         self.assertEqual(bbb.count(), 1)
-
-    @skipUnlessDBFeature("has_bulk_insert")
-    def test_bulk_insert_now(self):
-        NullableFields.objects.bulk_create(
-            [
-                NullableFields(datetime_field=Now()),
-                NullableFields(datetime_field=Now()),
-            ]
-        )
-        self.assertEqual(
-            NullableFields.objects.filter(datetime_field__isnull=False).count(),
-            2,
-        )
 
     @skipUnlessDBFeature("has_bulk_insert")
     def test_bulk_insert_nullable_fields(self):
@@ -438,13 +414,6 @@ class BulkCreateTests(TestCase):
         NullableFields.objects.bulk_create([child])
         child = NullableFields.objects.get(integer_field=88)
         self.assertEqual(child.auto_field, parent)
-
-    def test_pk_from_related_instance_saved_after_init(self):
-        country = Country(name="Syldavia", iso_two_letter="SW")
-        related = RelatedModel(country=country)
-        country.save()
-        RelatedModel.objects.bulk_create([related])
-        self.assertEqual(related.country_id, country.pk)
 
     def test_unsaved_parent(self):
         parent = NoFields()
@@ -600,16 +569,12 @@ class BulkCreateTests(TestCase):
             TwoFields(f1=1, f2=1, name="c"),
             TwoFields(f1=2, f2=2, name="d"),
         ]
-        results = TwoFields.objects.bulk_create(
+        TwoFields.objects.bulk_create(
             conflicting_objects,
             update_conflicts=True,
             unique_fields=unique_fields,
             update_fields=["name"],
         )
-        self.assertEqual(len(results), len(conflicting_objects))
-        if connection.features.can_return_rows_from_bulk_insert:
-            for instance in results:
-                self.assertIsNotNone(instance.pk)
         self.assertEqual(TwoFields.objects.count(), 2)
         self.assertCountEqual(
             TwoFields.objects.values("f1", "f2", "name"),
@@ -641,6 +606,7 @@ class BulkCreateTests(TestCase):
                 TwoFields(f1=2, f2=2, name="b"),
             ]
         )
+        self.assertEqual(TwoFields.objects.count(), 2)
 
         obj1 = TwoFields.objects.get(f1=1)
         obj2 = TwoFields.objects.get(f1=2)
@@ -648,16 +614,12 @@ class BulkCreateTests(TestCase):
             TwoFields(pk=obj1.pk, f1=3, f2=3, name="c"),
             TwoFields(pk=obj2.pk, f1=4, f2=4, name="d"),
         ]
-        results = TwoFields.objects.bulk_create(
+        TwoFields.objects.bulk_create(
             conflicting_objects,
             update_conflicts=True,
             unique_fields=["pk"],
             update_fields=["name"],
         )
-        self.assertEqual(len(results), len(conflicting_objects))
-        if connection.features.can_return_rows_from_bulk_insert:
-            for instance in results:
-                self.assertIsNotNone(instance.pk)
         self.assertEqual(TwoFields.objects.count(), 2)
         self.assertCountEqual(
             TwoFields.objects.values("f1", "f2", "name"),
@@ -705,16 +667,12 @@ class BulkCreateTests(TestCase):
                 description=("Japan is an island country in East Asia."),
             ),
         ]
-        results = Country.objects.bulk_create(
+        Country.objects.bulk_create(
             new_data,
             update_conflicts=True,
             update_fields=["description"],
             unique_fields=unique_fields,
         )
-        self.assertEqual(len(results), len(new_data))
-        if connection.features.can_return_rows_from_bulk_insert:
-            for instance in results:
-                self.assertIsNotNone(instance.pk)
         self.assertEqual(Country.objects.count(), 6)
         self.assertCountEqual(
             Country.objects.values("iso_two_letter", "description"),
@@ -772,16 +730,12 @@ class BulkCreateTests(TestCase):
             UpsertConflict(number=2, rank=2, name="Olivia"),
             UpsertConflict(number=3, rank=1, name="Hannah"),
         ]
-        results = UpsertConflict.objects.bulk_create(
+        UpsertConflict.objects.bulk_create(
             conflicting_objects,
             update_conflicts=True,
             update_fields=["name", "rank"],
             unique_fields=unique_fields,
         )
-        self.assertEqual(len(results), len(conflicting_objects))
-        if connection.features.can_return_rows_from_bulk_insert:
-            for instance in results:
-                self.assertIsNotNone(instance.pk)
         self.assertEqual(UpsertConflict.objects.count(), 3)
         self.assertCountEqual(
             UpsertConflict.objects.values("number", "rank", "name"),
@@ -792,16 +746,12 @@ class BulkCreateTests(TestCase):
             ],
         )
 
-        results = UpsertConflict.objects.bulk_create(
+        UpsertConflict.objects.bulk_create(
             conflicting_objects + [UpsertConflict(number=4, rank=4, name="Mark")],
             update_conflicts=True,
             update_fields=["name", "rank"],
             unique_fields=unique_fields,
         )
-        self.assertEqual(len(results), 4)
-        if connection.features.can_return_rows_from_bulk_insert:
-            for instance in results:
-                self.assertIsNotNone(instance.pk)
         self.assertEqual(UpsertConflict.objects.count(), 4)
         self.assertCountEqual(
             UpsertConflict.objects.values("number", "rank", "name"),
@@ -840,16 +790,12 @@ class BulkCreateTests(TestCase):
             FieldsWithDbColumns(rank=1, name="c"),
             FieldsWithDbColumns(rank=2, name="d"),
         ]
-        results = FieldsWithDbColumns.objects.bulk_create(
+        FieldsWithDbColumns.objects.bulk_create(
             conflicting_objects,
             update_conflicts=True,
             unique_fields=["rank"],
             update_fields=["name"],
         )
-        self.assertEqual(len(results), len(conflicting_objects))
-        if connection.features.can_return_rows_from_bulk_insert:
-            for instance in results:
-                self.assertIsNotNone(instance.pk)
         self.assertEqual(FieldsWithDbColumns.objects.count(), 2)
         self.assertCountEqual(
             FieldsWithDbColumns.objects.values("rank", "name"),
@@ -858,84 +804,3 @@ class BulkCreateTests(TestCase):
                 {"rank": 2, "name": "d"},
             ],
         )
-
-    @skipUnlessDBFeature("supports_expression_defaults")
-    def test_db_default_field_excluded(self):
-        # created_at is excluded when no db_default override is provided.
-        with self.assertNumQueries(1) as ctx:
-            DbDefaultModel.objects.bulk_create(
-                [DbDefaultModel(name="foo"), DbDefaultModel(name="bar")]
-            )
-        created_at_quoted_name = connection.ops.quote_name("created_at")
-        self.assertEqual(
-            ctx[0]["sql"].count(created_at_quoted_name),
-            1 if connection.features.can_return_rows_from_bulk_insert else 0,
-        )
-        # created_at is included when a db_default override is provided.
-        with self.assertNumQueries(1) as ctx:
-            DbDefaultModel.objects.bulk_create(
-                [
-                    DbDefaultModel(name="foo", created_at=timezone.now()),
-                    DbDefaultModel(name="bar"),
-                ]
-            )
-        self.assertEqual(
-            ctx[0]["sql"].count(created_at_quoted_name),
-            2 if connection.features.can_return_rows_from_bulk_insert else 1,
-        )
-
-    @skipUnlessDBFeature(
-        "can_return_rows_from_bulk_insert", "supports_expression_defaults"
-    )
-    def test_db_default_primary_key(self):
-        (obj,) = DbDefaultPrimaryKey.objects.bulk_create([DbDefaultPrimaryKey()])
-        self.assertIsInstance(obj.id, datetime)
-
-    @skipUnlessDBFeature(
-        "can_return_rows_from_bulk_insert", "supports_expression_defaults"
-    )
-    def test_db_expression_primary_key(self):
-        (obj,) = DbDefaultPrimaryKey.objects.bulk_create(
-            [DbDefaultPrimaryKey(id=Now())]
-        )
-        self.assertIsInstance(obj.id, datetime)
-
-
-@skipUnlessDBFeature("supports_transactions", "has_bulk_insert")
-class BulkCreateTransactionTests(TransactionTestCase):
-    available_apps = ["bulk_create"]
-
-    def get_unused_country_id(self):
-        # Find a serial ID that hasn't been used already and has enough of a
-        # buffer for the following `bulk_create` call without an explicit pk
-        # not to conflict.
-        return getattr(Country.objects.last(), "id", 10) + 100
-
-    def test_no_unnecessary_transaction(self):
-        unused_id = self.get_unused_country_id()
-        with self.assertNumQueries(1):
-            Country.objects.bulk_create(
-                [Country(id=unused_id, name="France", iso_two_letter="FR")]
-            )
-        with self.assertNumQueries(1):
-            Country.objects.bulk_create([Country(name="Canada", iso_two_letter="CA")])
-
-    def test_objs_with_and_without_pk(self):
-        unused_id = self.get_unused_country_id()
-        with self.assertNumQueries(4):
-            Country.objects.bulk_create(
-                [
-                    Country(id=unused_id, name="France", iso_two_letter="FR"),
-                    Country(name="Canada", iso_two_letter="CA"),
-                ]
-            )
-
-    def test_multiple_batches(self):
-        with self.assertNumQueries(4):
-            Country.objects.bulk_create(
-                [
-                    Country(name="France", iso_two_letter="FR"),
-                    Country(name="Canada", iso_two_letter="CA"),
-                ],
-                batch_size=1,
-            )

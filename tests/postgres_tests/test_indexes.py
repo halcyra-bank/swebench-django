@@ -1,3 +1,5 @@
+from unittest import mock
+
 from django.contrib.postgres.indexes import (
     BloomIndex,
     BrinIndex,
@@ -9,9 +11,10 @@ from django.contrib.postgres.indexes import (
     PostgresIndex,
     SpGistIndex,
 )
-from django.db import connection
+from django.db import NotSupportedError, connection
 from django.db.models import CharField, F, Index, Q
 from django.db.models.functions import Cast, Collate, Length, Lower
+from django.test import skipUnlessDBFeature
 from django.test.utils import register_lookup
 
 from . import PostgreSQLSimpleTestCase, PostgreSQLTestCase
@@ -140,29 +143,12 @@ class BTreeIndexTests(IndexTestMixin, PostgreSQLSimpleTestCase):
         self.assertEqual(BTreeIndex.suffix, "btree")
 
     def test_deconstruction(self):
-        index = BTreeIndex(fields=["title"], name="test_title_btree")
-        path, args, kwargs = index.deconstruct()
-        self.assertEqual(path, "django.contrib.postgres.indexes.BTreeIndex")
-        self.assertEqual(args, ())
-        self.assertEqual(kwargs, {"fields": ["title"], "name": "test_title_btree"})
-
-        index = BTreeIndex(
-            fields=["title"],
-            name="test_title_btree",
-            fillfactor=80,
-            deduplicate_items=False,
-        )
+        index = BTreeIndex(fields=["title"], name="test_title_btree", fillfactor=80)
         path, args, kwargs = index.deconstruct()
         self.assertEqual(path, "django.contrib.postgres.indexes.BTreeIndex")
         self.assertEqual(args, ())
         self.assertEqual(
-            kwargs,
-            {
-                "fields": ["title"],
-                "name": "test_title_btree",
-                "fillfactor": 80,
-                "deduplicate_items": False,
-            },
+            kwargs, {"fields": ["title"], "name": "test_title_btree", "fillfactor": 80}
         )
 
 
@@ -469,18 +455,13 @@ class SchemaTests(PostgreSQLTestCase):
         )
 
     def test_btree_parameters(self):
-        index_name = "integer_array_btree_parameters"
-        index = BTreeIndex(
-            fields=["field"], name=index_name, fillfactor=80, deduplicate_items=False
-        )
+        index_name = "integer_array_btree_fillfactor"
+        index = BTreeIndex(fields=["field"], name=index_name, fillfactor=80)
         with connection.schema_editor() as editor:
             editor.add_index(CharFieldModel, index)
         constraints = self.get_constraints(CharFieldModel._meta.db_table)
         self.assertEqual(constraints[index_name]["type"], BTreeIndex.suffix)
-        self.assertEqual(
-            constraints[index_name]["options"],
-            ["fillfactor=80", "deduplicate_items=off"],
-        )
+        self.assertEqual(constraints[index_name]["options"], ["fillfactor=80"])
         with connection.schema_editor() as editor:
             editor.remove_index(CharFieldModel, index)
         self.assertNotIn(
@@ -558,21 +539,6 @@ class SchemaTests(PostgreSQLTestCase):
             editor.remove_index(Scene, index)
         self.assertNotIn(index_name, self.get_constraints(table))
 
-    def test_search_vector(self):
-        """SearchVector generates IMMUTABLE SQL in order to be indexable."""
-        index_name = "test_search_vector"
-        index = Index(SearchVector("id", "scene", config="english"), name=index_name)
-        # Indexed function must be IMMUTABLE.
-        with connection.schema_editor() as editor:
-            editor.add_index(Scene, index)
-        constraints = self.get_constraints(Scene._meta.db_table)
-        self.assertIn(index_name, constraints)
-        self.assertIs(constraints[index_name]["index"], True)
-
-        with connection.schema_editor() as editor:
-            editor.remove_index(Scene, index)
-        self.assertNotIn(index_name, self.get_constraints(Scene._meta.db_table))
-
     def test_hash_index(self):
         # Ensure the table is there and doesn't have an index.
         self.assertNotIn("field", self.get_constraints(CharFieldModel._meta.db_table))
@@ -637,6 +603,7 @@ class SchemaTests(PostgreSQLTestCase):
             index_name, self.get_constraints(TextFieldModel._meta.db_table)
         )
 
+    @skipUnlessDBFeature("supports_covering_spgist_indexes")
     def test_spgist_include(self):
         index_name = "scene_spgist_include_setting"
         index = SpGistIndex(name=index_name, fields=["scene"], include=["setting"])
@@ -648,6 +615,20 @@ class SchemaTests(PostgreSQLTestCase):
         self.assertEqual(constraints[index_name]["columns"], ["scene", "setting"])
         with connection.schema_editor() as editor:
             editor.remove_index(Scene, index)
+        self.assertNotIn(index_name, self.get_constraints(Scene._meta.db_table))
+
+    def test_spgist_include_not_supported(self):
+        index_name = "spgist_include_exception"
+        index = SpGistIndex(fields=["scene"], name=index_name, include=["setting"])
+        msg = "Covering SP-GiST indexes require PostgreSQL 14+."
+        with self.assertRaisesMessage(NotSupportedError, msg):
+            with mock.patch(
+                "django.db.backends.postgresql.features.DatabaseFeatures."
+                "supports_covering_spgist_indexes",
+                False,
+            ):
+                with connection.schema_editor() as editor:
+                    editor.add_index(Scene, index)
         self.assertNotIn(index_name, self.get_constraints(Scene._meta.db_table))
 
     def test_custom_suffix(self):
@@ -664,30 +645,6 @@ class SchemaTests(PostgreSQLTestCase):
                 " USING gin ",
                 str(index.create_sql(CharFieldModel, editor)),
             )
-
-    def test_custom_sql(self):
-        class CustomSQLIndex(PostgresIndex):
-            sql_create_index = "SELECT 1"
-            sql_delete_index = "SELECT 2"
-
-            def create_sql(self, model, schema_editor, using="", **kwargs):
-                kwargs.setdefault("sql", self.sql_create_index)
-                return super().create_sql(model, schema_editor, using, **kwargs)
-
-            def remove_sql(self, model, schema_editor, **kwargs):
-                kwargs.setdefault("sql", self.sql_delete_index)
-                return super().remove_sql(model, schema_editor, **kwargs)
-
-        index = CustomSQLIndex(fields=["field"], name="custom_sql_idx")
-
-        operations = [
-            (index.create_sql, CustomSQLIndex.sql_create_index),
-            (index.remove_sql, CustomSQLIndex.sql_delete_index),
-        ]
-        for operation, expected in operations:
-            with self.subTest(operation=operation.__name__):
-                with connection.schema_editor() as editor:
-                    self.assertEqual(expected, str(operation(CharFieldModel, editor)))
 
     def test_op_class(self):
         index_name = "test_op_class"

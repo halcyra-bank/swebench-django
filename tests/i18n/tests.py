@@ -8,7 +8,7 @@ import tempfile
 from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
-from unittest import mock, skipUnless
+from unittest import mock
 
 from asgiref.local import Local
 
@@ -17,7 +17,6 @@ from django.apps import AppConfig
 from django.conf import settings
 from django.conf.locale import LANG_INFO
 from django.conf.urls.i18n import i18n_patterns
-from django.core.management.utils import find_command, popen_wrapper
 from django.template import Context, Template
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.utils import translation
@@ -59,10 +58,6 @@ from django.utils.translation.reloader import (
     translation_file_changed,
     watch_for_translation_changes,
 )
-from django.utils.translation.trans_real import (
-    LANGUAGE_CODE_MAX_LENGTH,
-    translation_catalog_exists,
-)
 
 from .forms import CompanyForm, I18nForm, SelectDateForm
 from .models import Company, TestModel
@@ -95,8 +90,7 @@ class TranslationTests(SimpleTestCase):
     @translation.override("fr")
     def test_plural(self):
         """
-        Test plurals with ngettext. French differs from English in that 0 is
-        singular.
+        Test plurals with ngettext. French differs from English in that 0 is singular.
         """
         self.assertEqual(
             ngettext("%(num)d year", "%(num)d years", 0) % {"num": 0},
@@ -104,7 +98,7 @@ class TranslationTests(SimpleTestCase):
         )
         self.assertEqual(
             ngettext("%(num)d year", "%(num)d years", 2) % {"num": 2},
-            "2 ans",
+            "2 années",
         )
         self.assertEqual(
             ngettext("%(size)d byte", "%(size)d bytes", 0) % {"size": 0}, "0 octet"
@@ -123,9 +117,9 @@ class TranslationTests(SimpleTestCase):
     @translation.override("fr")
     def test_multiple_plurals_per_language(self):
         """
-        Normally, French has 2 plurals. As
-        other/locale/fr/LC_MESSAGES/django.po has a different plural equation
-        with 3 plurals, this tests if those plural are honored.
+        Normally, French has 2 plurals. As other/locale/fr/LC_MESSAGES/django.po
+        has a different plural equation with 3 plurals, this tests if those
+        plural are honored.
         """
         self.assertEqual(ngettext("%d singular", "%d plural", 0) % 0, "0 pluriel1")
         self.assertEqual(ngettext("%d singular", "%d plural", 1) % 1, "1 singulier")
@@ -134,49 +128,6 @@ class TranslationTests(SimpleTestCase):
         # Internal _catalog can query subcatalogs (from different po files).
         self.assertEqual(french._catalog[("%d singular", 0)], "%d singulier")
         self.assertEqual(french._catalog[("%(num)d hour", 0)], "%(num)d heure")
-
-    @translation.override("fr")
-    @skipUnless(find_command("msgfmt"), "msgfmt is mandatory for this test")
-    def test_multiple_plurals_merge(self):
-        def _create_translation_from_string(content):
-            with tempfile.TemporaryDirectory() as dirname:
-                po_path = Path(dirname).joinpath("fr", "LC_MESSAGES", "django.po")
-                po_path.parent.mkdir(parents=True)
-                po_path.write_text(content)
-                errors = popen_wrapper(
-                    ["msgfmt", "-o", po_path.with_suffix(".mo"), po_path]
-                )[1]
-                if errors:
-                    self.fail(f"msgfmt compilation error: {errors}")
-                return gettext_module.translation(
-                    domain="django",
-                    localedir=dirname,
-                    languages=["fr"],
-                )
-
-        french = trans_real.catalog()
-        # Merge a new translation file with different plural forms.
-        catalog1 = _create_translation_from_string(
-            'msgid ""\n'
-            'msgstr ""\n'
-            '"Content-Type: text/plain; charset=UTF-8\\n"\n'
-            '"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n==0 ? 1 : 2);\\n"\n'
-            'msgid "I win"\n'
-            'msgstr "Je perds"\n'
-        )
-        french.merge(catalog1)
-        # Merge a second translation file with plural forms from django.conf.
-        catalog2 = _create_translation_from_string(
-            'msgid ""\n'
-            'msgstr ""\n'
-            '"Content-Type: text/plain; charset=UTF-8\\n"\n'
-            '"Plural-Forms: Plural-Forms: nplurals=2; plural=(n > 1);\\n"\n'
-            'msgid "I win"\n'
-            'msgstr "Je gagne"\n'
-        )
-        french.merge(catalog2)
-        # Translations from this last one are supposed to win.
-        self.assertEqual(french.gettext("I win"), "Je gagne")
 
     def test_override(self):
         activate("de")
@@ -419,8 +370,8 @@ class TranslationTests(SimpleTestCase):
     @override_settings(LOCALE_PATHS=extended_locale_paths)
     def test_safe_status(self):
         """
-        Translating a string requiring no auto-escaping with gettext or
-        pgettext shouldn't change the "safe" status.
+        Translating a string requiring no auto-escaping with gettext or pgettext
+        shouldn't change the "safe" status.
         """
         trans_real._active = Local()
         trans_real._translations = {}
@@ -1161,47 +1112,6 @@ class FormattingTests(SimpleTestCase):
                 ),
             )
 
-    def test_uncommon_locale_formats(self):
-        testcases = {
-            # French Canadian locale uses 'h' as time format separator.
-            ("fr-ca", time_format, (self.t, "TIME_FORMAT")): "10\xa0h\xa015",
-            (
-                "fr-ca",
-                date_format,
-                (self.dt, "DATETIME_FORMAT"),
-            ): "31 décembre 2009, 20\xa0h\xa050",
-            (
-                "fr-ca",
-                date_format,
-                (self.dt, "SHORT_DATETIME_FORMAT"),
-            ): "2009-12-31 20\xa0h\xa050",
-        }
-        for testcase, expected in testcases.items():
-            locale, format_function, format_args = testcase
-            with self.subTest(locale=locale, expected=expected):
-                with translation.override(locale, deactivate=True):
-                    self.assertEqual(expected, format_function(*format_args))
-
-    def test_basque_date_formats(self):
-        # Basque locale uses parenthetical suffixes for conditional declension:
-        # (e)ko for years and declined month/day forms.
-        with translation.override("eu", deactivate=True):
-            self.assertEqual(date_format(self.d), "2009(e)ko abe.k 31")
-            self.assertEqual(
-                date_format(self.dt, "DATETIME_FORMAT"),
-                "2009(e)ko abe.k 31, 20:50",
-            )
-            self.assertEqual(
-                date_format(self.d, "YEAR_MONTH_FORMAT"), "2009(e)ko abendua"
-            )
-            self.assertEqual(date_format(self.d, "MONTH_DAY_FORMAT"), "abenduaren 31a")
-            # Day 11 (hamaika in Basque) ends in 'a' as a word, but the
-            # numeral form does not, so appending 'a' is correct here.
-            self.assertEqual(
-                date_format(datetime.date(2009, 12, 11), "MONTH_DAY_FORMAT"),
-                "abenduaren 11a",
-            )
-
     def test_sub_locales(self):
         """
         Check if sublocales fall back to the main locale
@@ -1323,8 +1233,8 @@ class FormattingTests(SimpleTestCase):
         self.assertEqual(sanitize_separators(123), 123)
 
         with translation.override("ru", deactivate=True):
-            # Russian locale has non-breaking space (\xa0) as thousand
-            # separator Usual space is accepted too when sanitizing inputs
+            # Russian locale has non-breaking space (\xa0) as thousand separator
+            # Usual space is accepted too when sanitizing inputs
             with self.settings(USE_THOUSAND_SEPARATOR=True):
                 self.assertEqual(sanitize_separators("1\xa0234\xa0567"), "1234567")
                 self.assertEqual(sanitize_separators("77\xa0777,777"), "77777.777")
@@ -1392,8 +1302,7 @@ class FormattingTests(SimpleTestCase):
     def test_iter_format_modules_stability(self):
         """
         Tests the iter_format_modules function always yields format modules in
-        a stable and correct order in presence of both base ll and ll_CC
-        formats.
+        a stable and correct order in presence of both base ll and ll_CC formats.
         """
         en_format_mod = import_module("django.conf.locale.en.formats")
         en_gb_format_mod = import_module("django.conf.locale.en_GB.formats")
@@ -1410,8 +1319,7 @@ class FormattingTests(SimpleTestCase):
 
     def test_localize_templatetag_and_filter(self):
         """
-        Test the {% localize %} templatetag and the localize/unlocalize
-        filters.
+        Test the {% localize %} templatetag and the localize/unlocalize filters.
         """
         context = Context(
             {"int": 1455, "float": 3.14, "date": datetime.date(2016, 12, 31)}
@@ -1593,14 +1501,6 @@ class MiscTests(SimpleTestCase):
             ("de;q=0.", [("de", 0.0)]),
             ("en; q=1,", [("en", 1.0)]),
             ("en; q=1.0, * ; q=0.5", [("en", 1.0), ("*", 0.5)]),
-            (
-                "en" + "-x" * 20,
-                [("en-x-x-x-x-x-x-x-x-x-x-x-x-x-x-x-x-x-x-x-x", 1.0)],
-            ),
-            (
-                ", ".join(["en; q=1.0"] * 20),
-                [("en", 1.0)] * 20,
-            ),
             # Bad headers
             ("en-gb;q=1.0000", []),
             ("en;q=0.1234", []),
@@ -1617,10 +1517,6 @@ class MiscTests(SimpleTestCase):
             ("", []),
             ("en;q=1e0", []),
             ("en-au;q=１.０", []),
-            # Invalid as language-range value too long.
-            ("xxxxxxxx" + "-xxxxxxxx" * 500, []),
-            # Header value too long, only parse up to limit.
-            (", ".join(["en; q=1.0"] * 500), [("en", 1.0)] * 45),
         ]
         for value, expected in tests:
             with self.subTest(value=value):
@@ -1665,11 +1561,11 @@ class MiscTests(SimpleTestCase):
     )
     def test_support_for_deprecated_chinese_language_codes(self):
         """
-        Some browsers (Firefox, IE, etc.) use deprecated language codes. As
-        these language codes will be removed in Django 1.9, these will be
-        incorrectly matched. For example zh-tw (traditional) will be
-        interpreted as zh-hans (simplified), which is wrong. So we should also
-        accept these deprecated language codes.
+        Some browsers (Firefox, IE, etc.) use deprecated language codes. As these
+        language codes will be removed in Django 1.9, these will be incorrectly
+        matched. For example zh-tw (traditional) will be interpreted as zh-hans
+        (simplified), which is wrong. So we should also accept these deprecated
+        language codes.
 
         refs #18419 -- this is explicitly for browser compatibility
         """
@@ -1764,54 +1660,6 @@ class MiscTests(SimpleTestCase):
             g("xyz")
         with self.assertRaises(LookupError):
             g("xy-zz")
-        with self.assertRaises(LookupError):
-            g("x" * LANGUAGE_CODE_MAX_LENGTH)
-        with self.assertRaises(LookupError):
-            g("x" * (LANGUAGE_CODE_MAX_LENGTH + 1))
-        # 167 * 3 = 501 which is LANGUAGE_CODE_MAX_LENGTH + 1.
-        self.assertEqual(g("en-" * 167), "en")
-        with self.assertRaises(LookupError):
-            g("en-" * 167, strict=True)
-        self.assertEqual(g("en-" * 30000), "en")  # catastrophic test
-
-    def test_get_supported_language_variant_strict_long_lang_code_not_cached(self):
-        g = trans_real.get_supported_language_variant
-        g_cached = trans_real._get_supported_language_variant
-        self.addCleanup(g_cached.cache_clear)
-
-        for lang_code in (
-            "e" * 501,
-            "en-" * 167,  # Length 501 which is LANGUAGE_CODE_MAX_LENGTH + 1.
-            "en-" * 30000,
-        ):
-            g_cached.cache_clear()
-            with self.subTest(length=len(lang_code)):
-                with self.assertRaises(LookupError):
-                    g(lang_code, strict=True)
-
-                cache_info = g_cached.cache_info()
-                self.assertEqual(cache_info.currsize, 0)
-                self.assertEqual(cache_info.misses, 0)
-
-    def test_get_supported_language_variant_truncated_cache_key(self):
-        g = trans_real.get_supported_language_variant
-        g_cached = trans_real._get_supported_language_variant
-        self.addCleanup(g_cached.cache_clear)
-        g_cached.cache_clear()
-
-        long_code = "en-" * 167  # Length 501.
-        truncated_code = "en-" * 165 + "en"  # Length 497.
-        catastrophic_long_code = "en-" * 3000
-
-        for hits, code in enumerate(
-            [long_code, truncated_code, catastrophic_long_code]
-        ):
-            with self.subTest(code_length=len(code)):
-                self.assertEqual(g(code), "en")
-                cache_info = g_cached.cache_info()
-                self.assertEqual(cache_info.currsize, 1)
-                self.assertEqual(cache_info.hits, hits)
-                self.assertEqual(cache_info.misses, 1)
 
     def test_get_supported_language_variant_null(self):
         g = trans_null.get_supported_language_variant
@@ -1863,7 +1711,6 @@ class MiscTests(SimpleTestCase):
             ("/i-mingo/", "i-mingo"),
             ("/kl-tunumiit/", "kl-tunumiit"),
             ("/nan-hani-tw/", "nan-hani-tw"),
-            (f"/{'a' * 501}/", None),
         ]
         for path, language in tests:
             with self.subTest(path=path):
@@ -1897,7 +1744,10 @@ class ResolutionOrderI18NTests(SimpleTestCase):
     def setUp(self):
         super().setUp()
         activate("de")
-        self.addCleanup(deactivate)
+
+    def tearDown(self):
+        deactivate()
+        super().tearDown()
 
     def assertGettext(self, msgid, msgstr):
         result = gettext(msgid)
@@ -2001,8 +1851,8 @@ class TestLanguageInfo(SimpleTestCase):
 
     def test_fallback_language_code(self):
         """
-        get_language_info return the first fallback language info if the
-        lang_info struct does not contain the 'name' key.
+        get_language_info return the first fallback language info if the lang_info
+        struct does not contain the 'name' key.
         """
         li = get_language_info("zh-my")
         self.assertEqual(li["code"], "zh-hans")
@@ -2049,24 +1899,31 @@ class UnprefixedDefaultLanguageTests(SimpleTestCase):
     def test_default_lang_without_prefix(self):
         """
         With i18n_patterns(..., prefix_default_language=False), the default
-        language (settings.LANGUAGE_CODE) should be accessible without a
-        prefix.
+        language (settings.LANGUAGE_CODE) should be accessible without a prefix.
         """
         response = self.client.get("/simple/")
-        self.assertEqual(response.content, b"Yes")
-
-    @override_settings(LANGUAGE_CODE="en-us")
-    def test_default_lang_fallback_without_prefix(self):
-        response = self.client.get("/simple/")
-        self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b"Yes")
 
     def test_other_lang_with_prefix(self):
         response = self.client.get("/fr/simple/")
         self.assertEqual(response.content, b"Oui")
 
-    def test_unprefixed_language_other_than_accept_language(self):
-        response = self.client.get("/simple/", HTTP_ACCEPT_LANGUAGE="fr")
+    def test_unprefixed_language_with_accept_language(self):
+        """'Accept-Language' is respected."""
+        response = self.client.get("/simple/", headers={"accept-language": "fr"})
+        self.assertRedirects(response, "/fr/simple/")
+
+    def test_unprefixed_language_with_cookie_language(self):
+        """A language set in the cookies is respected."""
+        self.client.cookies.load({settings.LANGUAGE_COOKIE_NAME: "fr"})
+        response = self.client.get("/simple/")
+        self.assertRedirects(response, "/fr/simple/")
+
+    def test_unprefixed_language_with_non_valid_language(self):
+        response = self.client.get("/simple/", headers={"accept-language": "fi"})
+        self.assertEqual(response.content, b"Yes")
+        self.client.cookies.load({settings.LANGUAGE_COOKIE_NAME: "fi"})
+        response = self.client.get("/simple/")
         self.assertEqual(response.content, b"Yes")
 
     def test_page_with_dash(self):
@@ -2077,8 +1934,8 @@ class UnprefixedDefaultLanguageTests(SimpleTestCase):
     def test_no_redirect_on_404(self):
         """
         A request for a nonexistent URL shouldn't cause a redirect to
-        /<default_language>/<request_url> when prefix_default_language=False
-        and /<default_language>/<request_url> has a URL match (#27402).
+        /<default_language>/<request_url> when prefix_default_language=False and
+        /<default_language>/<request_url> has a URL match (#27402).
         """
         # A match for /group1/group2/ must exist for this to act as a
         # regression test.
@@ -2123,25 +1980,6 @@ class CountrySpecificLanguageTests(SimpleTestCase):
         self.assertFalse(check_for_language("tr-TR.UTF8"))
         self.assertFalse(check_for_language("de-DE.utf-8"))
 
-    def test_check_for_language_lang_code_max_length(self):
-        self.addCleanup(translation_catalog_exists.cache_clear)
-
-        # Overly long codes are rejected before the cached lookup, so they are
-        # not retained as cache keys, potentially consuming too much memory.
-        # Codes at the maximum length can reach the cached lookup.
-        for length, cache_size in [
-            (LANGUAGE_CODE_MAX_LENGTH - 1, 1),
-            (LANGUAGE_CODE_MAX_LENGTH, 1),
-            (LANGUAGE_CODE_MAX_LENGTH + 1, 0),
-        ]:
-            translation_catalog_exists.cache_clear()
-            with self.subTest(length=length):
-                self.assertIs(check_for_language("a" * length), False)
-                self.assertEqual(
-                    translation_catalog_exists.cache_info().currsize,
-                    cache_size,
-                )
-
     def test_check_for_language_null(self):
         self.assertIs(trans_null.check_for_language("en"), True)
 
@@ -2159,17 +1997,9 @@ class CountrySpecificLanguageTests(SimpleTestCase):
         lang = get_language_from_request(request)
         self.assertEqual("bg", lang)
 
-    def test_get_language_from_request_code_too_long(self):
-        request = self.rf.get("/", headers={"accept-language": "a" * 501})
-        lang = get_language_from_request(request)
-        self.assertEqual("en-us", lang)
-
     def test_get_language_from_request_null(self):
         lang = trans_null.get_language_from_request(None)
-        self.assertEqual(lang, "en")
-        with override_settings(LANGUAGE_CODE="de"):
-            lang = trans_null.get_language_from_request(None)
-            self.assertEqual(lang, "de")
+        self.assertEqual(lang, None)
 
     def test_specific_language_codes(self):
         # issue 11915

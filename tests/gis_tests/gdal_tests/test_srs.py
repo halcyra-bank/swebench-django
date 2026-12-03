@@ -1,6 +1,3 @@
-from os.path import relpath
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import skipIf
 
 from django.contrib.gis.gdal import (
@@ -38,11 +35,7 @@ srlist = (
         ang_name="degree",
         lin_units=1.0,
         ang_units=0.0174532925199,
-        auth={
-            None: ("EPSG", "4326"),  # Top-level authority.
-            "GEOGCS": ("EPSG", "4326"),
-            "spheroid": ("EPSG", "7030"),
-        },
+        auth={"GEOGCS": ("EPSG", "4326"), "spheroid": ("EPSG", "7030")},
         attr=(
             ("DATUM", "WGS_1984"),
             (("SPHEROID", 1), "6378137"),
@@ -71,7 +64,6 @@ srlist = (
         lin_units=1.0,
         ang_units=0.0174532925199,
         auth={
-            None: ("EPSG", "32140"),  # Top-level authority.
             "PROJCS": ("EPSG", "32140"),
             "spheroid": ("EPSG", "7019"),
             "unit": ("EPSG", "9001"),
@@ -105,18 +97,14 @@ srlist = (
         ang_name="Degree",
         lin_units=0.3048006096012192,
         ang_units=0.0174532925199,
-        auth={
-            None: (None, None),  # Top-level authority.
-            "PROJCS": (None, None),
-        },
+        auth={"PROJCS": (None, None)},
         attr=(
             ("PROJCS|GeOgCs|spheroid", "GRS 1980"),
             (("projcs", 9), "UNIT"),
             (("projcs", 11), "AXIS"),
         ),
     ),
-    # This is really ESRI format, not WKT -- but the import should work the
-    # same
+    # This is really ESRI format, not WKT -- but the import should work the same
     TestSRS(
         'LOCAL_CS["Non-Earth (Meter)",LOCAL_DATUM["Local Datum",32767],'
         'UNIT["Meter",1],AXIS["X",EAST],AXIS["Y",NORTH]]',
@@ -360,9 +348,9 @@ class SpatialRefTest(SimpleTestCase):
             self.assertEqual(srs.name, "DHDN / Soldner 39 Langschoß")
             self.assertEqual(srs.wkt, wkt)
             self.assertIn("Langschoß", srs.pretty_wkt)
-            if GDAL_VERSION < (3, 9):
-                self.assertIn("Langschoß", srs.xml)
+            self.assertIn("Langschoß", srs.xml)
 
+    @skipIf(GDAL_VERSION < (3, 0), "GDAL >= 3.0 is required")
     def test_axis_order(self):
         wgs84_trad = SpatialReference(4326, axis_order=AxisOrder.TRADITIONAL)
         wgs84_auth = SpatialReference(4326, axis_order=AxisOrder.AUTHORITY)
@@ -384,6 +372,12 @@ class SpatialRefTest(SimpleTestCase):
         with self.assertRaisesMessage(ValueError, msg):
             SpatialReference(4326, axis_order="other")
 
+    @skipIf(GDAL_VERSION > (3, 0), "GDAL < 3.0 doesn't support authority.")
+    def test_axis_order_non_traditional_invalid(self):
+        msg = "AxisOrder.AUTHORITY is not supported in GDAL < 3.0."
+        with self.assertRaisesMessage(ValueError, msg):
+            SpatialReference(4326, axis_order=AxisOrder.AUTHORITY)
+
     def test_esri(self):
         srs = SpatialReference("NAD83")
         pre_esri_wkt = srs.wkt
@@ -392,59 +386,3 @@ class SpatialRefTest(SimpleTestCase):
         self.assertIn('DATUM["D_North_American_1983"', srs.wkt)
         srs.from_esri()
         self.assertIn('DATUM["North_American_Datum_1983"', srs.wkt)
-
-    def test_srid(self):
-        """The srid property returns top-level authority code."""
-        for s in srlist:
-            if hasattr(s, "epsg"):
-                srs = SpatialReference(s.wkt)
-                self.assertEqual(srs.srid, s.epsg)
-
-    def test_no_dictionary_access(self):
-        # GDAL searches for dictionary files relative to the working directory.
-        tmpdir = self.enterContext(TemporaryDirectory(dir="."))
-        dictionary = Path(relpath(tmpdir)) / "srs.wkt"
-        dictionary.write_text(f"4326,{srlist[0].wkt}\n", encoding="utf-8")
-        msg = "Spatial references from dictionaries are not supported."
-        for prefix in (
-            "DICT:",
-            "dict:",
-            "DiCt:",
-            "ESRI::DICT:",
-            "esri::dict:",
-            "eSrI::DiCt:",
-        ):
-            for whitespace in ("", " ", "\t\r\n\v\f"):
-                user_input = f"{whitespace}{prefix}{dictionary},4326"
-                with (
-                    self.subTest(user_input=user_input),
-                    self.assertRaisesMessage(GDALException, msg),
-                ):
-                    SpatialReference(user_input)
-
-    def test_esri_prefixed_wkt(self):
-        wkt = srlist[0].wkt
-        expected = SpatialReference(wkt)
-        for prefix in ("ESRI::", "esri::", " \teSrI::"):
-            with self.subTest(prefix=prefix):
-                srs = SpatialReference(prefix + wkt)
-                self.assertEqual(srs.wkt, expected.wkt)
-
-    @skipIf(GDAL_VERSION < (3, 9), "OSRSetFromUserInputEx() is new in 3.9.")
-    def test_no_file_access(self):
-        cities_prj = Path(__file__).parent.parent / "data" / "cities" / "cities.prj"
-        with (
-            self.assertRaises(GDALException),
-            self.assertLogs("django.contrib.gis", "ERROR") as cm,
-        ):
-            SpatialReference(str(cities_prj))
-        self.assertIn("due to ALLOW_FILE_ACCESS=NO", cm.records[0].getMessage())
-
-    @skipIf(GDAL_VERSION < (3, 9), "OSRSetFromUserInputEx() is new in 3.9.")
-    def test_no_network_access(self):
-        with (
-            self.assertRaises(GDALException),
-            self.assertLogs("django.contrib.gis", "ERROR") as cm,
-        ):
-            SpatialReference("https://spatialreference.org/ref/epsg/2796/")
-        self.assertIn("due to ALLOW_NETWORK_ACCESS=NO", cm.records[0].getMessage())

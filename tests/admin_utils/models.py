@@ -1,14 +1,10 @@
 from django.contrib import admin
-from django.contrib.auth.base_user import AbstractBaseUser
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 
 class Site(models.Model):
     domain = models.CharField(max_length=100)
-    parent = models.ForeignKey(
-        "self", models.CASCADE, related_name="children", blank=True, null=True
-    )
 
     def __str__(self):
         return self.domain
@@ -44,25 +40,9 @@ class ArticleProxy(Article):
         proxy = True
 
 
-class Cascade(models.Model):
+class Count(models.Model):
     num = models.PositiveSmallIntegerField()
     parent = models.ForeignKey("self", models.CASCADE, null=True)
-
-    class Meta:
-        ordering = ("num",)
-
-    @admin.display(ordering="num")
-    def __str__(self):
-        return str(self.num)
-
-
-class DBCascade(models.Model):
-    num = models.PositiveSmallIntegerField()
-    parent = models.ForeignKey("self", models.DB_CASCADE, null=True)
-
-    class Meta:
-        ordering = ("num",)
-        required_db_features = {"supports_on_delete_db_cascade"}
 
     def __str__(self):
         return str(self.num)
@@ -106,15 +86,3 @@ class VehicleMixin(Vehicle):
 
 class Car(VehicleMixin):
     pass
-
-
-class ParentUser(AbstractBaseUser):
-    pass
-
-
-class ChildUser(ParentUser):
-    pass
-
-
-class MinimalPasswordUser(models.Model):
-    password = models.CharField(max_length=128)

@@ -22,6 +22,10 @@ platform-specific instructions if you are on :ref:`macos` or :ref:`windows`.
 .. _PostGIS requirements: https://postgis.net/docs/postgis_installation.html#install_requirements
 .. _build from source: https://postgis.net/docs/postgis_installation.html#install_short_version
 
+.. versionchanged:: 4.2
+
+    Support for ``psycopg`` 3.1.8+ was added.
+
 Post-installation
 =================
 
@@ -30,29 +34,30 @@ Post-installation
 Creating a spatial database
 ---------------------------
 
-PostGIS includes an extension for PostgreSQL that's used to enable spatial
-functionality:
-
-.. code-block:: shell
+PostGIS 2 includes an extension for PostgreSQL that's used to enable spatial
+functionality::
 
     $ createdb  <db name>
     $ psql <db name>
     > CREATE EXTENSION postgis;
 
 The database user must be a superuser in order to run
-``CREATE EXTENSION postgis;``. The command is run during the :cli:`migrate`
+``CREATE EXTENSION postgis;``. The command is run during the :djadmin:`migrate`
 process. An alternative is to use a migration operation in your project::
 
     from django.contrib.postgres.operations import CreateExtension
     from django.db import migrations
 
-
     class Migration(migrations.Migration):
-        operations = [CreateExtension("postgis"), ...]
 
-If you plan to use PostGIS raster functionality, you should also activate the
-``postgis_raster`` extension. You can install the extension using the
-:class:`~django.contrib.postgres.operations.CreateExtension` migration
+        operations = [
+            CreateExtension('postgis'),
+            ...
+        ]
+
+If you plan to use PostGIS raster functionality on PostGIS 3+, you should also
+activate the ``postgis_raster`` extension. You can install the extension using
+the :class:`~django.contrib.postgres.operations.CreateExtension` migration
 operation, or directly by running ``CREATE EXTENSION postgis_raster;``.
 
 GeoDjango does not currently leverage any `PostGIS topology functionality`__.
@@ -69,9 +74,7 @@ To administer the database, you can either use the pgAdmin III program
 (:menuselection:`Start --> PostgreSQL X --> pgAdmin III`) or the SQL Shell
 (:menuselection:`Start --> PostgreSQL X --> SQL Shell`). For example, to create
 a ``geodjango`` spatial database and user, the following may be executed from
-the SQL Shell as the ``postgres`` user:
-
-.. code-block:: psql
+the SQL Shell as the ``postgres`` user::
 
     postgres# CREATE USER geodjango PASSWORD 'my_passwd';
     postgres# CREATE DATABASE geodjango OWNER geodjango;

@@ -1,9 +1,4 @@
-from datetime import datetime
-from functools import partial
-from unittest import mock
-
 from django.core.exceptions import FieldError
-from django.db import connection
 from django.db.models import (
     BooleanField,
     Exists,
@@ -14,16 +9,9 @@ from django.db.models import (
     Value,
 )
 from django.db.models.expressions import NegatedExpression, RawSQL
-from django.db.models.functions import ExtractDay, Lower, TruncDate
-from django.db.models.lookups import (
-    Exact,
-    IntegerFieldExact,
-    IntegerLessThanOrEqual,
-    IsNull,
-)
+from django.db.models.functions import Lower
 from django.db.models.sql.where import NothingNode
 from django.test import SimpleTestCase, TestCase
-from django.utils.text import trim_value
 
 from .models import Tag
 
@@ -212,44 +200,6 @@ class QTests(SimpleTestCase):
         path, args, kwargs = q.deconstruct()
         self.assertEqual(Q(*args, **kwargs), q)
 
-    def test_equal(self):
-        self.assertEqual(Q(), Q())
-        self.assertEqual(
-            Q(("pk__in", (1, 2))),
-            Q(("pk__in", [1, 2])),
-        )
-        self.assertEqual(
-            Q(("pk__in", (1, 2))),
-            Q(pk__in=[1, 2]),
-        )
-        self.assertEqual(
-            Q(("pk__in", (1, 2))),
-            Q(("pk__in", {1: "first", 2: "second"}.keys())),
-        )
-        self.assertNotEqual(
-            Q(name__iexact=F("other_name")),
-            Q(name=Lower(F("other_name"))),
-        )
-
-    def test_hash(self):
-        self.assertEqual(hash(Q()), hash(Q()))
-        self.assertEqual(
-            hash(Q(("pk__in", (1, 2)))),
-            hash(Q(("pk__in", [1, 2]))),
-        )
-        self.assertEqual(
-            hash(Q(("pk__in", (1, 2)))),
-            hash(Q(pk__in=[1, 2])),
-        )
-        self.assertEqual(
-            hash(Q(("pk__in", (1, 2)))),
-            hash(Q(("pk__in", {1: "first", 2: "second"}.keys()))),
-        )
-        self.assertNotEqual(
-            hash(Q(name__iexact=F("other_name"))),
-            hash(Q(name=Lower(F("other_name")))),
-        )
-
     def test_flatten(self):
         q = Q()
         self.assertEqual(list(q.flatten()), [q])
@@ -274,91 +224,6 @@ class QTests(SimpleTestCase):
                     Q.create(items, connector=connector),
                     Q(*items, _connector=connector),
                 )
-
-    def test_connector_validation(self):
-        msg = f"connector must be one of {Q.AND!r}, {Q.OR!r}, {Q.XOR!r}, or None."
-        with self.assertRaisesMessage(ValueError, msg):
-            Q(_connector="evil")
-
-    def test_referenced_base_fields(self):
-        # Make sure Q.referenced_base_fields retrieves all base fields from
-        # both filters and F expressions.
-        tests = [
-            (Q(field_1=1) & Q(field_2=1), {"field_1", "field_2"}),
-            (
-                Q(Exact(F("field_3"), IsNull(F("field_4"), True))),
-                {"field_3", "field_4"},
-            ),
-            (Q(Exact(Q(field_5=F("field_6")), True)), {"field_5", "field_6"}),
-            (Q(field_2=1), {"field_2"}),
-            (Q(field_7__lookup=True), {"field_7"}),
-            (Q(field_7__joined_field__lookup=True), {"field_7"}),
-        ]
-        combined_q = Q(1)
-        combined_q_base_fields = set()
-        for q, expected_base_fields in tests:
-            combined_q &= q
-            combined_q_base_fields |= expected_base_fields
-        tests.append((combined_q, combined_q_base_fields))
-        for q, expected_base_fields in tests:
-            with self.subTest(q=q):
-                self.assertEqual(
-                    q.referenced_base_fields,
-                    expected_base_fields,
-                )
-
-    def test_replace_expressions(self):
-        replacements = {F("timestamp"): Value(None)}
-        self.assertEqual(
-            Q(timestamp__date__day=25).replace_expressions(replacements),
-            Q(timestamp__date__day=25),
-        )
-        replacements = {F("timestamp"): Value(datetime(2025, 10, 23))}
-        self.assertEqual(
-            Q(timestamp__date__day=13).replace_expressions(replacements),
-            Q(
-                IntegerFieldExact(
-                    ExtractDay(TruncDate(Value(datetime(2025, 10, 23)))),
-                    13,
-                )
-            ),
-        )
-        self.assertEqual(
-            Q(timestamp__date__day__lte=25).replace_expressions(replacements),
-            Q(
-                IntegerLessThanOrEqual(
-                    ExtractDay(TruncDate(Value(datetime(2025, 10, 23)))),
-                    25,
-                )
-            ),
-        )
-        self.assertEqual(
-            (
-                Q(Q(timestamp__date__day__lte=25), timestamp__date__day=13)
-            ).replace_expressions(replacements),
-            (
-                Q(
-                    Q(
-                        IntegerLessThanOrEqual(
-                            ExtractDay(TruncDate(Value(datetime(2025, 10, 23)))),
-                            25,
-                        )
-                    ),
-                    IntegerFieldExact(
-                        ExtractDay(TruncDate(Value(datetime(2025, 10, 23)))),
-                        13,
-                    ),
-                )
-            ),
-        )
-        self.assertEqual(
-            Q(timestamp=None).replace_expressions(replacements),
-            Q(IsNull(Value(datetime(2025, 10, 23)), True)),
-        )
-        self.assertEqual(
-            Q(timestamp__date__day__invalid=25).replace_expressions(replacements),
-            Q(timestamp__date__day__invalid=25),
-        )
 
 
 class QCheckTests(TestCase):
@@ -396,42 +261,3 @@ class QCheckTests(TestCase):
             f"Got a database error calling check() on {q!r}: ",
             cm.records[0].getMessage(),
         )
-
-        # We must leave the connection in a usable state (#35712).
-        self.assertTrue(connection.is_usable())
-
-    def missing_column(self, name):
-        # SQLite treats unknown double-quoted identifiers as string literals.
-        if connection.vendor == "sqlite":
-            return f"[{name}]"
-        return connection.ops.quote_name(name)
-
-    def test_database_error_logged_escaped(self):
-        column = self.missing_column("price\nother")
-        q = Q(RawSQL(f"{column} > %s", params=(20,), output_field=BooleanField()))
-        prefix = f"Got a database error calling check() on {q!r}: "
-        with self.assertLogs("django.db.models", "WARNING") as cm:
-            self.assertIs(q.check({"price": 10}), True)
-        message = cm.records[0].getMessage()
-        self.assertIs(message.startswith(prefix), True)
-        # Some backends upper-case quoted identifiers in error messages.
-        error = message.removeprefix(prefix).lower()
-        # MySQL error messages are already escaped before being logged.
-        self.assertRegex(error, r"price\\+nother")
-        self.assertNotIn("\n", error)
-
-    def test_database_error_logged_trimmed(self):
-        column = self.missing_column("price")
-        q = Q(RawSQL(f"{column} > %s", params=(20,), output_field=BooleanField()))
-        prefix = f"Got a database error calling check() on {q!r}: "
-        # Lower the trim limit, since database error messages are short.
-        with (
-            mock.patch(
-                "django.db.models.query_utils.trim_value",
-                partial(trim_value, limit=10),
-            ),
-            self.assertLogs("django.db.models", "WARNING") as cm,
-        ):
-            self.assertIs(q.check({"price": 10}), True)
-        error = cm.records[0].getMessage().removeprefix(prefix)
-        self.assertRegex(error, r"^.{10}… <trimmed \d+ chars out of \d+>$")

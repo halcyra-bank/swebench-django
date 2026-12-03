@@ -1,7 +1,4 @@
-import logging
 import time
-
-from logging_tests.tests import LoggingAssertionMixin
 
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse
@@ -29,11 +26,6 @@ class SimplePostView(SimpleView):
 class PostOnlyView(View):
     def post(self, request):
         return HttpResponse("This view only accepts POST")
-
-
-class QueryView(View):
-    def query(self, request):
-        return HttpResponse(request.body)
 
 
 class CustomizableView(SimpleView):
@@ -71,7 +63,7 @@ class InstanceView(View):
         return self
 
 
-class ViewTest(LoggingAssertionMixin, SimpleTestCase):
+class ViewTest(SimpleTestCase):
     rf = RequestFactory()
 
     def _assert_simple(self, response):
@@ -119,8 +111,7 @@ class ViewTest(LoggingAssertionMixin, SimpleTestCase):
 
     def test_get_and_head(self):
         """
-        Test a view which supplies a GET method also responds correctly to
-        HEAD.
+        Test a view which supplies a GET method also responds correctly to HEAD.
         """
         self._assert_simple(SimpleView.as_view()(self.rf.get("/")))
         response = SimpleView.as_view()(self.rf.head("/"))
@@ -135,28 +126,10 @@ class ViewTest(LoggingAssertionMixin, SimpleTestCase):
 
     def test_head_no_get(self):
         """
-        Test a view which supplies no GET method responds to HEAD with HTTP
-        405.
+        Test a view which supplies no GET method responds to HEAD with HTTP 405.
         """
         response = PostOnlyView.as_view()(self.rf.head("/"))
         self.assertEqual(response.status_code, 405)
-
-    def test_query(self):
-        """
-        A view supplying a query() method responds to QUERY with the query
-        content available as request.body.
-        """
-        response = QueryView.as_view()(self.rf.query("/", data=b"q=django"))
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.content, b"q=django")
-
-    def test_query_not_allowed(self):
-        """
-        A view supplying no query() method responds to QUERY with HTTP 405.
-        """
-        response = SimpleView.as_view()(self.rf.query("/"))
-        self.assertEqual(response.status_code, 405)
-        self.assertNotIn("QUERY", response.headers["Allow"])
 
     def test_get_and_post(self):
         """
@@ -324,28 +297,10 @@ class ViewTest(LoggingAssertionMixin, SimpleTestCase):
         response = view.dispatch(self.rf.head("/"))
         self.assertEqual(response.status_code, 405)
 
-    def test_method_not_allowed_response_logged(self):
-        for path, escaped in [
-            ("/foo/", "/foo/"),
-            (r"/%1B[1;31mNOW IN RED!!!1B[0m/", r"/\x1b[1;31mNOW IN RED!!!1B[0m/"),
-        ]:
-            with self.subTest(path=path):
-                request = self.rf.get(path, REQUEST_METHOD="BOGUS")
-                with self.assertLogs("django.request", "WARNING") as handler:
-                    response = SimpleView.as_view()(request)
-
-                self.assertLogRecord(
-                    handler,
-                    f"Method Not Allowed (BOGUS): {escaped}",
-                    logging.WARNING,
-                    405,
-                    request,
-                )
-                self.assertEqual(response.status_code, 405)
-
 
 @override_settings(ROOT_URLCONF="generic_views.urls")
 class TemplateViewTest(SimpleTestCase):
+
     rf = RequestFactory()
 
     def _assert_about(self, response):
@@ -471,7 +426,8 @@ class TemplateViewTest(SimpleTestCase):
 
 
 @override_settings(ROOT_URLCONF="generic_views.urls")
-class RedirectViewTest(LoggingAssertionMixin, SimpleTestCase):
+class RedirectViewTest(SimpleTestCase):
+
     rf = RequestFactory()
 
     def test_no_url(self):
@@ -499,20 +455,6 @@ class RedirectViewTest(LoggingAssertionMixin, SimpleTestCase):
             self.rf.get("/foo/")
         )
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.url, "/bar/")
-
-    def test_preserve_request_temporary_redirect(self):
-        response = RedirectView.as_view(url="/bar/", preserve_request=True)(
-            self.rf.get("/foo/")
-        )
-        self.assertEqual(response.status_code, 307)
-        self.assertEqual(response.url, "/bar/")
-
-    def test_preserve_request_permanent_redirect(self):
-        response = RedirectView.as_view(
-            url="/bar/", preserve_request=True, permanent=True
-        )(self.rf.get("/foo/"))
-        self.assertEqual(response.status_code, 308)
         self.assertEqual(response.url, "/bar/")
 
     def test_include_args(self):
@@ -594,12 +536,6 @@ class RedirectViewTest(LoggingAssertionMixin, SimpleTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, "/bar/")
 
-    def test_redirect_QUERY(self):
-        "Default is a temporary redirect"
-        response = RedirectView.as_view(url="/bar/")(self.rf.query("/foo/"))
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.url, "/bar/")
-
     def test_redirect_when_meta_contains_no_query_string(self):
         "regression for #16705"
         # we can't use self.rf.get because it always sets QUERY_STRING
@@ -614,45 +550,6 @@ class RedirectViewTest(LoggingAssertionMixin, SimpleTestCase):
         view = RedirectView()
         response = view.dispatch(self.rf.head("/foo/"))
         self.assertEqual(response.status_code, 410)
-
-    def test_gone_response_logged(self):
-        for path, escaped in [
-            ("/foo/", "/foo/"),
-            (r"/%1B[1;31mNOW IN RED!!!1B[0m/", r"/\x1b[1;31mNOW IN RED!!!1B[0m/"),
-        ]:
-            with self.subTest(path=path):
-                request = self.rf.get(path)
-                with self.assertLogs("django.request", "WARNING") as handler:
-                    RedirectView().dispatch(request)
-
-                self.assertLogRecord(
-                    handler, f"Gone: {escaped}", logging.WARNING, 410, request
-                )
-
-    def test_redirect_with_querry_string_in_destination(self):
-        response = RedirectView.as_view(url="/bar/?pork=spam", query_string=True)(
-            self.rf.get("/foo")
-        )
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers["Location"], "/bar/?pork=spam")
-
-    def test_redirect_with_query_string_in_destination_and_request(self):
-        response = RedirectView.as_view(url="/bar/?pork=spam", query_string=True)(
-            self.rf.get("/foo/?utm_source=social")
-        )
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(
-            response.headers["Location"], "/bar/?pork=spam&utm_source=social"
-        )
-
-    def test_redirect_with_same_query_string_param_will_append_not_replace(self):
-        response = RedirectView.as_view(url="/bar/?pork=spam", query_string=True)(
-            self.rf.get("/foo/?utm_source=social&pork=ham")
-        )
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(
-            response.headers["Location"], "/bar/?pork=spam&utm_source=social&pork=ham"
-        )
 
 
 class GetContextDataTest(SimpleTestCase):
@@ -677,8 +574,7 @@ class GetContextDataTest(SimpleTestCase):
         self.assertEqual(context["pony"], test_view.object)
 
     def test_object_in_get_context_data(self):
-        # Checks 'object' key presence in dict returned by get_context_date
-        # #20234
+        # Checks 'object' key presence in dict returned by get_context_date #20234
         test_view = views.CustomSingleObjectView()
         context = test_view.get_context_data()
         self.assertEqual(context["object"], test_view.object)
@@ -713,9 +609,8 @@ class SingleObjectTemplateResponseMixinTest(SimpleTestCase):
         """
         view = views.TemplateResponseWithoutTemplate()
         msg = (
-            "SingleObjectTemplateResponseMixin requires a definition "
-            "of 'template_name', 'template_name_field', or 'model'; "
-            "or an implementation of 'get_template_names()'."
+            "TemplateResponseMixin requires either a definition of "
+            "'template_name' or an implementation of 'get_template_names()'"
         )
         with self.assertRaisesMessage(ImproperlyConfigured, msg):
             view.get_template_names()

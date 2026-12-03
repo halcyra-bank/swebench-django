@@ -1,17 +1,15 @@
 """
 SQLite backend for the sqlite3 module in the standard library.
 """
-
 import datetime
 import decimal
 import warnings
 from collections.abc import Mapping
 from itertools import chain, tee
-from pathlib import Path
 from sqlite3 import dbapi2 as Database
 
 from django.core.exceptions import ImproperlyConfigured
-from django.db import IntegrityError, InterfaceError
+from django.db import IntegrityError
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.utils.asyncio import async_unsafe
 from django.utils.dateparse import parse_date, parse_datetime, parse_time
@@ -41,12 +39,6 @@ def adapt_datetime(val):
     return val.isoformat(" ")
 
 
-def _get_varchar_column(data):
-    if data["max_length"] is None:
-        return "varchar"
-    return "varchar(%(max_length)s)" % data
-
-
 Database.register_converter("bool", b"1".__eq__)
 Database.register_converter("date", decoder(parse_date))
 Database.register_converter("time", decoder(parse_time))
@@ -61,15 +53,15 @@ Database.register_adapter(datetime.datetime, adapt_datetime)
 class DatabaseWrapper(BaseDatabaseWrapper):
     vendor = "sqlite"
     display_name = "SQLite"
-    # SQLite doesn't actually support most of these types, but it "does the
-    # right thing" given more verbose field definitions, so leave them as is so
-    # that schema inspection is more useful.
+    # SQLite doesn't actually support most of these types, but it "does the right
+    # thing" given more verbose field definitions, so leave them as is so that
+    # schema inspection is more useful.
     data_types = {
         "AutoField": "integer",
         "BigAutoField": "integer",
         "BinaryField": "BLOB",
         "BooleanField": "bool",
-        "CharField": _get_varchar_column,
+        "CharField": "varchar(%(max_length)s)",
         "DateField": "date",
         "DateTimeField": "datetime",
         "DecimalField": "decimal",
@@ -82,6 +74,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
         "IPAddressField": "char(15)",
         "GenericIPAddressField": "char(39)",
         "JSONField": "text",
+        "OneToOneField": "integer",
         "PositiveBigIntegerField": "bigint unsigned",
         "PositiveIntegerField": "integer unsigned",
         "PositiveSmallIntegerField": "smallint unsigned",
@@ -124,13 +117,13 @@ class DatabaseWrapper(BaseDatabaseWrapper):
     }
 
     # The patterns below are used to generate SQL pattern lookup clauses when
-    # the right-hand side of the lookup isn't a raw string (it might be an
-    # expression or the result of a bilateral transformation). In those cases,
-    # special characters for LIKE operators (e.g. \, *, _) should be escaped on
-    # database side.
+    # the right-hand side of the lookup isn't a raw string (it might be an expression
+    # or the result of a bilateral transformation).
+    # In those cases, special characters for LIKE operators (e.g. \, *, _) should be
+    # escaped on database side.
     #
-    # Note: we use str.format() here for readability as '%' is used as a
-    # wildcard for the LIKE operator.
+    # Note: we use str.format() here for readability as '%' is used as a wildcard for
+    # the LIKE operator.
     pattern_esc = r"REPLACE(REPLACE(REPLACE({}, '\', '\\'), '%%', '\%%'), '_', '\_')"
     pattern_ops = {
         "contains": r"LIKE '%%' || {} || '%%' ESCAPE '\'",
@@ -140,8 +133,6 @@ class DatabaseWrapper(BaseDatabaseWrapper):
         "endswith": r"LIKE '%%' || {} ESCAPE '\'",
         "iendswith": r"LIKE '%%' || UPPER({}) ESCAPE '\'",
     }
-
-    transaction_modes = frozenset(["DEFERRED", "EXCLUSIVE", "IMMEDIATE"])
 
     Database = Database
     SchemaEditorClass = DatabaseSchemaEditor
@@ -179,23 +170,6 @@ class DatabaseWrapper(BaseDatabaseWrapper):
                 RuntimeWarning,
             )
         kwargs.update({"check_same_thread": False, "uri": True})
-        transaction_mode = kwargs.pop("transaction_mode", None)
-        if (
-            transaction_mode is not None
-            and transaction_mode.upper() not in self.transaction_modes
-        ):
-            allowed_transaction_modes = ", ".join(
-                [f"{mode!r}" for mode in sorted(self.transaction_modes)]
-            )
-            raise ImproperlyConfigured(
-                f"settings.DATABASES[{self.alias!r}]['OPTIONS']['transaction_mode'] "
-                f"is improperly configured to '{transaction_mode}'. Use one of "
-                f"{allowed_transaction_modes}, or None."
-            )
-        self.transaction_mode = transaction_mode.upper() if transaction_mode else None
-
-        init_command = kwargs.pop("init_command", "")
-        self.init_commands = init_command.split(";")
         return kwargs
 
     def get_database_version(self):
@@ -203,21 +177,13 @@ class DatabaseWrapper(BaseDatabaseWrapper):
 
     @async_unsafe
     def get_new_connection(self, conn_params):
-        if not self.is_in_memory_db():
-            try:
-                Path(conn_params["database"]).parent.mkdir(exist_ok=True, parents=True)
-            except OSError as e:
-                raise InterfaceError(f"Error creating path to SQLite database: {e}.")
         conn = Database.connect(**conn_params)
         register_functions(conn)
 
         conn.execute("PRAGMA foreign_keys = ON")
         # The macOS bundled SQLite defaults legacy_alter_table ON, which
-        # prevents atomic table renames.
+        # prevents atomic table renames (feature supports_atomic_references_rename)
         conn.execute("PRAGMA legacy_alter_table = OFF")
-        for init_command in self.init_commands:
-            if init_command := init_command.strip():
-                conn.execute(init_command)
         return conn
 
     def create_cursor(self, name=None):
@@ -331,10 +297,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
         Staying in autocommit mode works around a bug of sqlite3 that breaks
         savepoints when autocommit is disabled.
         """
-        if self.transaction_mode is None:
-            self.cursor().execute("BEGIN")
-        else:
-            self.cursor().execute(f"BEGIN {self.transaction_mode}")
+        self.cursor().execute("BEGIN")
 
     def is_in_memory_db(self):
         return self.creation.is_in_memory_db(self.settings_dict["NAME"])

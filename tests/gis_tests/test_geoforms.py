@@ -1,18 +1,12 @@
-import json
 import re
-from unittest import mock
 
 from django.contrib.gis import forms
 from django.contrib.gis.forms import BaseGeometryWidget, OpenLayersWidget
 from django.contrib.gis.geos import GEOSGeometry
-from django.contrib.gis.geos.prototypes.io import MAX_GEOM_COLLECTIONS
-from django.core.exceptions import SuspiciousOperation, ValidationError
-from django.template.defaultfilters import json_script
+from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, override_settings
+from django.utils.deprecation import RemovedInDjango51Warning
 from django.utils.html import escape
-
-from .data.invalid.external_crs import EXTERNAL_CRS_FIXTURES
-from .data.rasters.textrasters import JSON_RASTER
 
 
 class GeometryFieldTest(SimpleTestCase):
@@ -40,129 +34,12 @@ class GeometryFieldTest(SimpleTestCase):
         xform_geom = GEOSGeometry(
             "POINT (951640.547328465 4219369.26171664)", srid=32140
         )
-        # The cleaned geometry is transformed to 32140 (the widget map_srid is
-        # 3857).
+        # The cleaned geometry is transformed to 32140 (the widget map_srid is 3857).
         cleaned_geom = fld.clean(
             "SRID=3857;POINT (-10615777.40976205 3473169.895707852)"
         )
         self.assertEqual(cleaned_geom.srid, 32140)
         self.assertTrue(xform_geom.equals_exact(cleaned_geom, tol))
-
-    def test_widgets_reject_external_crs(self):
-        msg = "GeoJSON input specified an external CRS."
-        # No deserialize() on TextInput: it falls back to to_python().
-        for fld in forms.GeometryField(), forms.GeometryField(widget=forms.TextInput):
-            with (
-                self.subTest(widget=type(fld.widget).__name__),
-                self.assertRaisesMessage(SuspiciousOperation, msg),
-            ):
-                fld.clean(EXTERNAL_CRS_FIXTURES["root"])
-
-    def test_nested_external_crs_rejected(self):
-        fld = forms.GeometryField()
-        msg = "GeoJSON input specified an external CRS."
-        for name, payload in EXTERNAL_CRS_FIXTURES.items():
-            if name == "root":
-                continue
-            with (
-                self.subTest(fixture=name),
-                self.assertRaisesMessage(SuspiciousOperation, msg),
-            ):
-                fld.clean(payload)
-
-    def test_external_crs_variants_rejected(self):
-        msg = "GeoJSON input specified an external CRS."
-        external_crs = EXTERNAL_CRS_FIXTURES["root"]
-        cases = {
-            "json-escaped type": external_crs.replace(
-                "type", "\\u0074\\u0079\\u0070\\u0065"
-            ),
-            "json-escaped link": external_crs.replace(
-                "link", "\\u006c\\u0069\\u006e\\u006b"
-            ),
-            "json-escaped uppercase": external_crs.replace(
-                "link", "\\u004c\\u0049\\u004e\\u004b"
-            ),
-            "uppercase key": external_crs.replace('"type"', '"TYPE"'),
-            "uppercase value": external_crs.replace('"link"', '"LINK"'),
-            "prefix matching": external_crs.replace('"link"', '"linkSuffix"'),
-            "trailing space": external_crs.replace('"link"', '"link "'),
-            "URL type": external_crs.replace('"link"', '"url"'),
-            "NUL in key": external_crs.replace('"type"', r'"type\u0000suffix"'),
-        }
-
-        fld = forms.GeometryField()
-        for label, payload in cases.items():
-            with (
-                self.subTest(label=label),
-                self.assertRaisesMessage(SuspiciousOperation, msg),
-            ):
-                fld.clean(payload)
-
-    def test_geojson_comments(self):
-        """GDAL allows comments in JSON; GeoDjango does not."""
-        fld = forms.GeometryField()
-        payload = EXTERNAL_CRS_FIXTURES["root"].replace(
-            '"link"', '/* comment */ "link"'
-        )
-        with self.assertRaises(ValidationError):
-            fld.clean(payload)
-
-    def test_geojson_single_quotes(self):
-        """GDAL allows single quotes in JSON; GeoDjango does not."""
-        fld = forms.GeometryField()
-        payload = EXTERNAL_CRS_FIXTURES["root"].replace('"', "'")
-        with self.assertRaises(ValidationError):
-            fld.clean(payload)
-
-    def test_max_geom_collections_default(self):
-        """The limit has a default and reaches the widget."""
-        fld = forms.GeometryField()
-        self.assertEqual(fld.max_geom_collections, MAX_GEOM_COLLECTIONS)
-        self.assertEqual(fld.widget.max_geom_collections, MAX_GEOM_COLLECTIONS)
-
-    def test_max_geom_collections_override(self):
-        """A per-field limit is enforced when cleaning nested collections."""
-        fld = forms.GeometryField(max_geom_collections=5)
-        # The override is propagated to the widget that does the parsing.
-        self.assertEqual(fld.widget.max_geom_collections, 5)
-
-        def make_geom(depth):
-            return "GEOMETRYCOLLECTION(" * depth + "POINT(0 0)" + ")" * depth
-
-        with self.assertRaisesMessage(ValidationError, "Invalid geometry value."):
-            fld.clean(make_geom(6))
-        self.assertIsNotNone(fld.clean(make_geom(5)))
-
-    def test_max_geom_collections_widget_without_deserialize(self):
-        # A widget without deserialize() (e.g. TextInput) uses to_python's
-        # fallback, which still applies the field's limit.
-        fld = forms.GeometryField(max_geom_collections=5, widget=forms.TextInput)
-
-        def make_geom(depth):
-            return "GEOMETRYCOLLECTION(" * depth + "POINT(0 0)" + ")" * depth
-
-        with self.assertRaisesMessage(ValidationError, "Invalid geometry value."):
-            fld.clean(make_geom(6))
-        self.assertIsNotNone(fld.clean(make_geom(5)))
-
-    def test_max_geom_collections_custom_widget_uses_default(self):
-        # A custom widget overriding deserialize() and ignoring the field's
-        # max_geom_collections still gets the default limit via GEOSGeometry.
-        class IgnoringWidget(BaseGeometryWidget):
-            def deserialize(self, value):
-                return GEOSGeometry(value)  # no limit -> default applies
-
-        fld = forms.GeometryField(max_geom_collections=5, widget=IgnoringWidget)
-
-        def make_geom(depth):
-            return "GEOMETRYCOLLECTION(" * depth + "POINT(0 0)" + ")" * depth
-
-        # The field's low limit (5) is ignored by the widget...
-        self.assertIsNotNone(fld.clean(make_geom(6)))
-        # ...but the default (198) still guards against deeper input.
-        with self.assertRaises(ValueError):
-            fld.clean(make_geom(MAX_GEOM_COLLECTIONS + 1))
 
     def test_null(self):
         "Testing GeometryField's handling of null (None) geometries."
@@ -196,8 +73,7 @@ class GeometryFieldTest(SimpleTestCase):
             GEOSGeometry("POINT(5 23)", srid=pnt_fld.widget.map_srid),
             pnt_fld.clean("POINT(5 23)"),
         )
-        # a WKT for any other geom_type will be properly transformed by
-        # `to_python`
+        # a WKT for any other geom_type will be properly transformed by `to_python`
         self.assertEqual(
             GEOSGeometry("LINESTRING(0 0, 1 1)", srid=pnt_fld.widget.map_srid),
             pnt_fld.to_python("LINESTRING(0 0, 1 1)"),
@@ -205,38 +81,6 @@ class GeometryFieldTest(SimpleTestCase):
         # but rejected by `clean`
         with self.assertRaises(ValidationError):
             pnt_fld.clean("LINESTRING(0 0, 1 1)")
-
-    def test_raster_types(self):
-        fld = forms.GeometryField()
-        for value in (
-            JSON_RASTER,
-            str(JSON_RASTER),
-            "/vsicurl/http://example.com/raster.tif",
-        ):
-            with (
-                self.subTest(value=value),
-                self.assertRaisesMessage(ValidationError, "Invalid geometry value."),
-            ):
-                fld.clean(value)
-
-    def test_geojson_deeply_nested(self):
-        payload = '{"type": "Point", "coordinates": [[[]]]}'
-        fld = forms.GeometryField()
-        with (
-            mock.patch.object(json, "loads", side_effect=RecursionError),
-            self.assertRaisesMessage(ValidationError, "Invalid geometry value."),
-        ):
-            fld.clean(payload)
-
-    def test_geojson_deeply_nested_text_input(self):
-        # Test widget without deserialize() method.
-        payload = '{"type": "Point", "coordinates": [[[]]]}'
-        fld = forms.GeometryField(widget=forms.TextInput)
-        with (
-            mock.patch.object(json, "loads", side_effect=RecursionError),
-            self.assertRaisesMessage(ValidationError, "Invalid geometry value."),
-        ):
-            fld.clean(payload)
 
     def test_to_python(self):
         """
@@ -340,37 +184,6 @@ class GeometryFieldTest(SimpleTestCase):
             "unrecognized as WKT EWKT, and HEXEWKB.)",
         )
 
-    def test_override_attrs(self):
-        self.assertIsNone(forms.BaseGeometryWidget.base_layer)
-        self.assertEqual(forms.BaseGeometryWidget.geom_type, "GEOMETRY")
-        self.assertEqual(forms.BaseGeometryWidget.map_srid, 4326)
-        self.assertIs(forms.BaseGeometryWidget.display_raw, False)
-
-        class PointForm(forms.Form):
-            p = forms.PointField(
-                widget=forms.OpenLayersWidget(
-                    attrs={
-                        "base_layer": "some-test-file",
-                        "map_srid": 1234,
-                    }
-                ),
-            )
-
-        form = PointForm()
-        rendered = form.as_p()
-
-        attrs = {
-            "base_layer": "some-test-file",
-            "geom_type": "POINT",
-            "map_srid": 1234,
-            "display_raw": False,
-            "required": True,
-            "id": "id_p",
-            "geom_name": "Point",
-        }
-        expected = json_script(attrs, "id_p_mapwidget_options")
-        self.assertInHTML(expected, rendered)
-
 
 class SpecializedFieldTest(SimpleTestCase):
     def setUp(self):
@@ -438,29 +251,15 @@ class SpecializedFieldTest(SimpleTestCase):
             ),
         }
 
-    def assertMapWidget(self, form_instance, geom_name):
+    def assertMapWidget(self, form_instance):
         """
         Make sure the MapWidget js is passed in the form media and a MapWidget
         is actually created
         """
         self.assertTrue(form_instance.is_valid())
         rendered = form_instance.as_p()
-
-        map_fields = [
-            f for f in form_instance if isinstance(f.field, forms.GeometryField)
-        ]
-        for map_field in map_fields:
-            attrs = {
-                "base_layer": "nasaWorldview",
-                "geom_type": map_field.field.geom_type,
-                "map_srid": 3857,
-                "display_raw": False,
-                "required": True,
-                "id": map_field.id_for_label,
-                "geom_name": geom_name,
-            }
-            expected = json_script(attrs, f"{map_field.id_for_label}_mapwidget_options")
-            self.assertInHTML(expected, rendered)
+        self.assertIn("new MapWidget(options);", rendered)
+        self.assertIn("map_srid: 3857,", rendered)
         self.assertIn("gis/js/OLMapWidget.js", str(form_instance.media))
 
     def assertTextarea(self, geom, rendered):
@@ -481,7 +280,7 @@ class SpecializedFieldTest(SimpleTestCase):
         geom = self.geometries["point"]
         form = PointForm(data={"p": geom})
         self.assertTextarea(geom, form.as_p())
-        self.assertMapWidget(form, "Point")
+        self.assertMapWidget(form)
         self.assertFalse(PointForm().is_valid())
         invalid = PointForm(data={"p": "some invalid geom"})
         self.assertFalse(invalid.is_valid())
@@ -497,7 +296,7 @@ class SpecializedFieldTest(SimpleTestCase):
         geom = self.geometries["multipoint"]
         form = PointForm(data={"p": geom})
         self.assertTextarea(geom, form.as_p())
-        self.assertMapWidget(form, "MultiPoint")
+        self.assertMapWidget(form)
         self.assertFalse(PointForm().is_valid())
 
         for invalid in [
@@ -512,7 +311,7 @@ class SpecializedFieldTest(SimpleTestCase):
         geom = self.geometries["linestring"]
         form = LineStringForm(data={"f": geom})
         self.assertTextarea(geom, form.as_p())
-        self.assertMapWidget(form, "LineString")
+        self.assertMapWidget(form)
         self.assertFalse(LineStringForm().is_valid())
 
         for invalid in [
@@ -527,7 +326,7 @@ class SpecializedFieldTest(SimpleTestCase):
         geom = self.geometries["multilinestring"]
         form = LineStringForm(data={"f": geom})
         self.assertTextarea(geom, form.as_p())
-        self.assertMapWidget(form, "MultiLineString")
+        self.assertMapWidget(form)
         self.assertFalse(LineStringForm().is_valid())
 
         for invalid in [
@@ -542,7 +341,7 @@ class SpecializedFieldTest(SimpleTestCase):
         geom = self.geometries["polygon"]
         form = PolygonForm(data={"p": geom})
         self.assertTextarea(geom, form.as_p())
-        self.assertMapWidget(form, "Polygon")
+        self.assertMapWidget(form)
         self.assertFalse(PolygonForm().is_valid())
 
         for invalid in [
@@ -557,7 +356,7 @@ class SpecializedFieldTest(SimpleTestCase):
         geom = self.geometries["multipolygon"]
         form = PolygonForm(data={"p": geom})
         self.assertTextarea(geom, form.as_p())
-        self.assertMapWidget(form, "MultiPolygon")
+        self.assertMapWidget(form)
         self.assertFalse(PolygonForm().is_valid())
 
         for invalid in [
@@ -572,7 +371,7 @@ class SpecializedFieldTest(SimpleTestCase):
         geom = self.geometries["geometrycollection"]
         form = GeometryForm(data={"g": geom})
         self.assertTextarea(geom, form.as_p())
-        self.assertMapWidget(form, "GeometryCollection")
+        self.assertMapWidget(form)
         self.assertFalse(GeometryForm().is_valid())
 
         for invalid in [
@@ -595,8 +394,8 @@ class OSMWidgetTest(SimpleTestCase):
         form = PointForm(data={"p": geom})
         rendered = form.as_p()
 
-        self.assertIn('"base_layer": "osm"', rendered)
-        self.assertIn('<textarea id="id_p"', rendered)
+        self.assertIn("ol.source.OSM()", rendered)
+        self.assertIn("id: 'id_p',", rendered)
 
     def test_default_lat_lon(self):
         self.assertEqual(forms.OSMWidget.default_lon, 5)
@@ -617,20 +416,9 @@ class OSMWidgetTest(SimpleTestCase):
         form = PointForm()
         rendered = form.as_p()
 
-        attrs = {
-            "base_layer": "osm",
-            "geom_type": "POINT",
-            "map_srid": 3857,
-            "display_raw": False,
-            "default_lon": 20,
-            "default_lat": 30,
-            "default_zoom": 17,
-            "required": True,
-            "id": "id_p",
-            "geom_name": "Point",
-        }
-        expected = json_script(attrs, "id_p_mapwidget_options")
-        self.assertInHTML(expected, rendered)
+        self.assertIn("options['default_lon'] = 20;", rendered)
+        self.assertIn("options['default_lat'] = 30;", rendered)
+        self.assertIn("options['default_zoom'] = 17;", rendered)
 
 
 class GeometryWidgetTests(SimpleTestCase):
@@ -638,61 +426,15 @@ class GeometryWidgetTests(SimpleTestCase):
         # The Widget.get_context() attrs argument overrides self.attrs.
         widget = BaseGeometryWidget(attrs={"geom_type": "POINT"})
         context = widget.get_context("point", None, attrs={"geom_type": "POINT2"})
-        self.assertEqual(context["widget"]["attrs"]["geom_type"], "POINT2")
+        self.assertEqual(context["geom_type"], "POINT2")
         # Widget.get_context() returns expected name for geom_type.
         widget = BaseGeometryWidget(attrs={"geom_type": "POLYGON"})
         context = widget.get_context("polygon", None, None)
-        self.assertEqual(context["widget"]["attrs"]["geom_name"], "Polygon")
+        self.assertEqual(context["geom_type"], "Polygon")
         # Widget.get_context() returns 'Geometry' instead of 'Unknown'.
         widget = BaseGeometryWidget(attrs={"geom_type": "GEOMETRY"})
         context = widget.get_context("geometry", None, None)
-        self.assertEqual(context["widget"]["attrs"]["geom_name"], "Geometry")
-
-    def test_invalid_values(self):
-        bad_inputs = [
-            "POINT(5)",
-            "MULTI   POLYGON(((0 0, 0 1, 1 1, 1 0, 0 0)))",
-            "BLAH(0 0, 1 1)",
-            '{"type": "FeatureCollection", "features": ['
-            '{"geometry": {"type": "Point", "coordinates": [508375, 148905]}, '
-            '"type": "Feature"}]}',
-        ]
-        for input in bad_inputs:
-            with self.subTest(input=input):
-                self.assertIsNone(BaseGeometryWidget().deserialize(input))
-
-    def test_deserialize_logs_escaped_value(self):
-        # log_message() is fully covered by logging_tests in
-        # LogResponseRealLoggerTests.test_unicode_escape_escaping().
-        test_cases = [
-            ("line\nbreak", "line\\nbreak"),
-            ("map 🗺️", "map \\U0001f5fa\\ufe0f"),
-            ("escape\x1b[31mred\x1b[0m", "escape\\x1b[31mred\\x1b[0m"),
-        ]
-        for value, escaped_value in test_cases:
-            with (
-                self.subTest(value=value),
-                self.assertLogs("django.contrib.gis", "ERROR") as logs,
-            ):
-                self.assertIsNone(BaseGeometryWidget().deserialize(value))
-                message = logs.records[0].getMessage()
-                self.assertEqual(
-                    message,
-                    f"Error creating geometry from value '{escaped_value}' "
-                    "(String input unrecognized as WKT EWKT, and HEXEWKB.)",
-                )
-
-    def test_deserialize_logs_trimmed_value(self):
-        value = "x" * 5000
-        with self.assertLogs("django.contrib.gis", "ERROR") as logs:
-            self.assertIsNone(BaseGeometryWidget().deserialize(value))
-        self.maxDiff = None
-        self.assertEqual(
-            logs.records[0].getMessage(),
-            "Error creating geometry from value "
-            "'%s… <trimmed 904 chars out of 5000>' "
-            "(String input unrecognized as WKT EWKT, and HEXEWKB.)" % ("x" * 4096),
-        )
+        self.assertEqual(context["geom_type"], "Geometry")
 
     def test_subwidgets(self):
         widget = forms.BaseGeometryWidget()
@@ -702,11 +444,11 @@ class GeometryWidgetTests(SimpleTestCase):
                 {
                     "is_hidden": False,
                     "attrs": {
-                        "base_layer": None,
-                        "display_raw": False,
                         "map_srid": 4326,
-                        "geom_name": "Geometry",
+                        "map_width": 600,
                         "geom_type": "GEOMETRY",
+                        "map_height": 400,
+                        "display_raw": False,
                     },
                     "name": "name",
                     "template_name": "",
@@ -744,3 +486,19 @@ class GeometryWidgetTests(SimpleTestCase):
         form = PointForm(data={"p": point.json})
         self.assertTrue(form.is_valid())
         self.assertEqual(form.cleaned_data["p"].srid, 4326)
+
+    def test_deprecated_width_and_height(self):
+        class CustomGeometryWidget(forms.BaseGeometryWidget):
+            map_height = 300
+            map_width = 550
+
+        msg = (
+            "The map_height and map_width widget attributes are deprecated. Please use "
+            "CSS to size map widgets."
+        )
+        with self.assertRaisesMessage(RemovedInDjango51Warning, msg):
+            CustomGeometryWidget()
+        with self.assertRaisesMessage(RemovedInDjango51Warning, msg):
+            forms.BaseGeometryWidget({"map_width": 400})
+        with self.assertRaisesMessage(RemovedInDjango51Warning, msg):
+            forms.BaseGeometryWidget({"map_height": 600})

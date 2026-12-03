@@ -2,7 +2,7 @@ from datetime import datetime
 
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models.functions import Lower, Now
+from django.db.models.functions import Lower
 
 
 def validate_answer_to_universe(value):
@@ -48,24 +48,8 @@ class ModelToValidate(models.Model):
 
 class UniqueFieldsModel(models.Model):
     unique_charfield = models.CharField(max_length=100, unique=True)
-    unique_integerfield = models.IntegerField(unique=True, db_default=42)
+    unique_integerfield = models.IntegerField(unique=True)
     non_unique_field = models.IntegerField()
-
-
-class UniqueDbDefaultExpressionModel(models.Model):
-    unique_created = models.DateTimeField(unique=True, db_default=Now())
-
-    class Meta:
-        required_db_features = {"supports_expression_defaults"}
-
-
-class UniqueTogetherDbDefaultExpressionModel(models.Model):
-    number = models.IntegerField()
-    created = models.DateTimeField(db_default=Now())
-
-    class Meta:
-        required_db_features = {"supports_expression_defaults"}
-        unique_together = [("number", "created")]
 
 
 class CustomPKModel(models.Model):
@@ -189,7 +173,7 @@ class Product(models.Model):
         }
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(price__gt=models.F("discounted_price")),
+                check=models.Q(price__gt=models.F("discounted_price")),
                 name="price_gt_discounted_price_validation",
             ),
         ]

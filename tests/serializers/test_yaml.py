@@ -6,7 +6,7 @@ from django.core import management, serializers
 from django.core.serializers.base import DeserializationError
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
-from .models import Article, Author
+from .models import Author
 from .tests import SerializersTestBase, SerializersTransactionTestBase
 
 try:
@@ -25,7 +25,7 @@ class YamlImportModuleMock:
     In order to run tests that verify the behavior of the YAML serializer
     when run on a system that has yaml installed (like the django CI server),
     mock import_module, so that it raises an ImportError when the yaml
-    serializer is being imported. The importlib.import_module() call is
+    serializer is being imported.  The importlib.import_module() call is
     being made in the serializers.register_serializer().
 
     Refs: #12756
@@ -113,7 +113,6 @@ class YamlSerializerTestCase(SerializersTestBase, TestCase):
         )
         + """
     meta_data: []
-    topics: []
 """
     )
 
@@ -154,11 +153,6 @@ class YamlSerializerTestCase(SerializersTestBase, TestCase):
         with self.assertRaises(DeserializationError):
             for obj in serializers.deserialize("yaml", "{"):
                 pass
-
-    def test_sort_keys_option(self):
-        output = serializers.serialize("yaml", Article.objects.all(), sort_keys=True)
-        # "headline" precedes "categories" on the model but sorts later.
-        self.assertGreater(output.index("headline"), output.index("categories"))
 
 
 @unittest.skipUnless(HAS_YAML, "No yaml library detected")

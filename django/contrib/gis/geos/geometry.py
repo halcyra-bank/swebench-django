@@ -1,8 +1,7 @@
 """
-This module contains the 'base' GEOSGeometry object -- all GEOS Geometries
-inherit from this object.
+ This module contains the 'base' GEOSGeometry object -- all GEOS Geometries
+ inherit from this object.
 """
-
 import re
 from ctypes import addressof, byref, c_double
 
@@ -15,19 +14,13 @@ from django.contrib.gis.geos.error import GEOSException
 from django.contrib.gis.geos.libgeos import GEOM_PTR, geos_version_tuple
 from django.contrib.gis.geos.mutable_list import ListMixin
 from django.contrib.gis.geos.prepared import PreparedGeometry
-from django.contrib.gis.geos.prototypes.io import (
-    MAX_GEOM_COLLECTIONS,
-    ewkb_w,
-    wkb_r,
-    wkb_w,
-    wkt_r,
-    wkt_w,
-)
+from django.contrib.gis.geos.prototypes.io import ewkb_w, wkb_r, wkb_w, wkt_r, wkt_w
 from django.utils.deconstruct import deconstructible
 from django.utils.encoding import force_bytes, force_str
 
 
 class GEOSGeometryBase(GEOSBase):
+
     _GEOS_CLASSES = None
 
     ptr_type = GEOM_PTR
@@ -40,35 +33,31 @@ class GEOSGeometryBase(GEOSBase):
         # Setting the class type (e.g., Point, Polygon, etc.)
         if type(self) in (GEOSGeometryBase, GEOSGeometry):
             if cls is None:
-                cls = self._get_geos_classes()[self.geom_typeid]
+                if GEOSGeometryBase._GEOS_CLASSES is None:
+                    # Inner imports avoid import conflicts with GEOSGeometry.
+                    from .collections import (
+                        GeometryCollection,
+                        MultiLineString,
+                        MultiPoint,
+                        MultiPolygon,
+                    )
+                    from .linestring import LinearRing, LineString
+                    from .point import Point
+                    from .polygon import Polygon
+
+                    GEOSGeometryBase._GEOS_CLASSES = {
+                        0: Point,
+                        1: LineString,
+                        2: LinearRing,
+                        3: Polygon,
+                        4: MultiPoint,
+                        5: MultiLineString,
+                        6: MultiPolygon,
+                        7: GeometryCollection,
+                    }
+                cls = GEOSGeometryBase._GEOS_CLASSES[self.geom_typeid]
             self.__class__ = cls
         self._post_init()
-
-    @staticmethod
-    def _get_geos_classes():
-        if GEOSGeometryBase._GEOS_CLASSES is None:
-            # Inner imports avoid import conflicts with GEOSGeometry.
-            from .collections import (
-                GeometryCollection,
-                MultiLineString,
-                MultiPoint,
-                MultiPolygon,
-            )
-            from .linestring import LinearRing, LineString
-            from .point import Point
-            from .polygon import Polygon
-
-            GEOSGeometryBase._GEOS_CLASSES = {
-                0: Point,
-                1: LineString,
-                2: LinearRing,
-                3: Polygon,
-                4: MultiPoint,
-                5: MultiLineString,
-                6: MultiPolygon,
-                7: GeometryCollection,
-            }
-        return GEOSGeometryBase._GEOS_CLASSES
 
     def _post_init(self):
         "Perform post-initialization setup."
@@ -87,10 +76,9 @@ class GEOSGeometryBase(GEOSBase):
 
     def __deepcopy__(self, memodict):
         """
-        The `deepcopy` routine is used by the `Node` class of
-        django.utils.tree; thus, the protocol routine needs to be implemented
-        to return correct copies (clones) of these GEOS objects, which use C
-        pointers.
+        The `deepcopy` routine is used by the `Node` class of django.utils.tree;
+        thus, the protocol routine needs to be implemented to return correct
+        copies (clones) of these GEOS objects, which use C pointers.
         """
         return self.clone()
 
@@ -125,8 +113,8 @@ class GEOSGeometryBase(GEOSBase):
         self.srid = srid
 
     @classmethod
-    def _from_wkb(cls, wkb, max_geom_collections=MAX_GEOM_COLLECTIONS):
-        return wkb_r().read(wkb, max_geom_collections)
+    def _from_wkb(cls, wkb):
+        return wkb_r().read(wkb)
 
     @staticmethod
     def from_ewkt(ewkt):
@@ -146,8 +134,8 @@ class GEOSGeometryBase(GEOSBase):
         return GEOSGeometry(GEOSGeometry._from_wkt(wkt), srid=srid)
 
     @staticmethod
-    def _from_wkt(wkt, max_geom_collections=MAX_GEOM_COLLECTIONS):
-        return wkt_r().read(wkt, max_geom_collections)
+    def _from_wkt(wkt):
+        return wkt_r().read(wkt)
 
     @classmethod
     def from_gml(cls, gml_string):
@@ -226,7 +214,7 @@ class GEOSGeometryBase(GEOSBase):
 
     @property
     def num_points(self):
-        "Return the number of points, or coordinates, in the Geometry."
+        "Return the number points, or coordinates, in the Geometry."
         return self.num_coords
 
     @property
@@ -251,6 +239,8 @@ class GEOSGeometryBase(GEOSBase):
         Attempt to create a valid representation of a given invalid geometry
         without losing any of the input vertices.
         """
+        if geos_version_tuple() < (3, 8):
+            raise GEOSException("GEOSGeometry.make_valid() requires GEOS >= 3.8.0.")
         return GEOSGeometry(capi.geos_makevalid(self.ptr), srid=self.srid)
 
     # #### Unary predicates ####
@@ -264,15 +254,8 @@ class GEOSGeometryBase(GEOSBase):
 
     @property
     def hasz(self):
-        "Return whether the geometry has a Z dimension."
+        "Return whether the geometry has a 3D dimension."
         return capi.geos_hasz(self.ptr)
-
-    @property
-    def hasm(self):
-        "Return whether the geometry has a M dimension."
-        if geos_version_tuple() < (3, 12):
-            raise GEOSException("GEOSGeometry.hasm requires GEOS >= 3.12.0.")
-        return capi.geos_hasm(self.ptr)
 
     @property
     def ring(self):
@@ -338,16 +321,6 @@ class GEOSGeometryBase(GEOSBase):
         """
         return capi.geos_equalsexact(self.ptr, other.ptr, float(tolerance))
 
-    def equals_identical(self, other):
-        """
-        Return true if the two Geometries are point-wise equivalent.
-        """
-        if geos_version_tuple() < (3, 12):
-            raise GEOSException(
-                "GEOSGeometry.equals_identical() requires GEOS >= 3.12.0."
-            )
-        return capi.geos_equalsidentical(self.ptr, other.ptr)
-
     def intersects(self, other):
         "Return true if disjoint return false."
         return capi.geos_intersects(self.ptr, other.ptr)
@@ -355,8 +328,7 @@ class GEOSGeometryBase(GEOSBase):
     def overlaps(self, other):
         """
         Return true if the DE-9IM intersection matrix for the two Geometries
-        is T*T***T** (for two points or two surfaces) 1*T***T** (for two
-        curves).
+        is T*T***T** (for two points or two surfaces) 1*T***T** (for two curves).
         """
         return capi.geos_overlaps(self.ptr, other.ptr)
 
@@ -366,7 +338,7 @@ class GEOSGeometryBase(GEOSBase):
         two Geometries match the elements in pattern.
         """
         if not isinstance(pattern, str) or len(pattern) > 9:
-            raise GEOSException("Invalid intersection matrix pattern.")
+            raise GEOSException("invalid intersection matrix pattern")
         return capi.geos_relatepattern(self.ptr, other.ptr, force_bytes(pattern))
 
     def touches(self, other):
@@ -519,9 +491,7 @@ class GEOSGeometryBase(GEOSBase):
             # source SRS.
             srid = None
         elif srid is None or srid < 0:
-            raise GEOSException(
-                "Calling transform() with no SRID set is not supported."
-            )
+            raise GEOSException("Calling transform() with no SRID set is not supported")
 
         # Creating an OGR Geometry, which is then transformed.
         g = gdal.OGRGeometry(self._ogr_ptr(), srid)
@@ -555,9 +525,9 @@ class GEOSGeometryBase(GEOSBase):
         """
         Return a geometry that represents all points whose distance from this
         Geometry is less than or equal to distance. Calculations are in the
-        Spatial Reference System of this Geometry. The optional third parameter
-        sets the number of segment used to approximate a quarter circle
-        (defaults to 8). (Text from PostGIS documentation at ch. 6.1.3)
+        Spatial Reference System of this Geometry. The optional third parameter sets
+        the number of segment used to approximate a quarter circle (defaults to 8).
+        (Text from PostGIS documentation at ch. 6.1.3)
         """
         return self._topology(capi.geos_buffer(self.ptr, width, quadsegs))
 
@@ -580,9 +550,9 @@ class GEOSGeometryBase(GEOSBase):
     @property
     def centroid(self):
         """
-        The centroid is equal to the centroid of the set of component
-        Geometries of highest dimension (since the lower-dimension geometries
-        contribute zero "weight" to the centroid).
+        The centroid is equal to the centroid of the set of component Geometries
+        of highest dimension (since the lower-dimension geometries contribute zero
+        "weight" to the centroid).
         """
         return self._topology(capi.geos_centroid(self.ptr))
 
@@ -607,10 +577,7 @@ class GEOSGeometryBase(GEOSBase):
         return self._topology(capi.geos_envelope(self.ptr))
 
     def intersection(self, other):
-        """
-        Return a Geometry representing the points shared by this Geometry and
-        other.
-        """
+        "Return a Geometry representing the points shared by this Geometry and other."
         return self._topology(capi.geos_intersection(self.ptr, other.ptr))
 
     @property
@@ -619,15 +586,13 @@ class GEOSGeometryBase(GEOSBase):
         return self._topology(capi.geos_pointonsurface(self.ptr))
 
     def relate(self, other):
-        """
-        Return the DE-9IM intersection matrix for this Geometry and the other.
-        """
+        "Return the DE-9IM intersection matrix for this Geometry and the other."
         return capi.geos_relate(self.ptr, other.ptr).decode()
 
     def simplify(self, tolerance=0.0, preserve_topology=False):
         """
         Return the Geometry, simplified using the Douglas-Peucker algorithm
-        to the specified tolerance (higher tolerance => less points). If no
+        to the specified tolerance (higher tolerance => less points).  If no
         tolerance provided, defaults to 0.
 
         By default, don't preserve topology - e.g. polygons can be split,
@@ -654,10 +619,7 @@ class GEOSGeometryBase(GEOSBase):
         return self._topology(capi.geos_unary_union(self.ptr))
 
     def union(self, other):
-        """
-        Return a Geometry representing all the points in this Geometry and
-        other.
-        """
+        "Return a Geometry representing all the points in this Geometry and other."
         return self._topology(capi.geos_union(self.ptr, other.ptr))
 
     # #### Other Routines ####
@@ -750,9 +712,7 @@ class LinearGeometryMixin:
 class GEOSGeometry(GEOSGeometryBase, ListMixin):
     "A class that, generally, encapsulates a GEOS geometry."
 
-    def __init__(
-        self, geo_input, srid=None, *, max_geom_collections=MAX_GEOM_COLLECTIONS
-    ):
+    def __init__(self, geo_input, srid=None):
         """
         The base constructor for GEOS geometry objects. It may take the
         following inputs:
@@ -766,10 +726,6 @@ class GEOSGeometry(GEOSGeometryBase, ListMixin):
 
         The `srid` keyword specifies the Source Reference Identifier (SRID)
         number for this Geometry. If not provided, it defaults to None.
-
-        The `max_geom_collections` keyword limits how many nested geometry
-        collections the input may contain before parsing is refused, guarding
-        against segfaults from deeply nested input.
         """
         input_srid = None
         if isinstance(geo_input, bytes):
@@ -780,10 +736,10 @@ class GEOSGeometry(GEOSGeometryBase, ListMixin):
                 # Handle WKT input.
                 if wkt_m["srid"]:
                     input_srid = int(wkt_m["srid"])
-                g = self._from_wkt(force_bytes(wkt_m["wkt"]), max_geom_collections)
+                g = self._from_wkt(force_bytes(wkt_m["wkt"]))
             elif hex_regex.match(geo_input):
                 # Handle HEXEWKB input.
-                g = wkb_r().read(force_bytes(geo_input), max_geom_collections)
+                g = wkb_r().read(force_bytes(geo_input))
             elif json_regex.match(geo_input):
                 # Handle GeoJSON input.
                 ogr = gdal.OGRGeometry.from_json(geo_input)
@@ -796,7 +752,7 @@ class GEOSGeometry(GEOSGeometryBase, ListMixin):
             g = geo_input
         elif isinstance(geo_input, memoryview):
             # When the input is a memoryview (WKB).
-            g = wkb_r().read(geo_input, max_geom_collections)
+            g = wkb_r().read(geo_input)
         elif isinstance(geo_input, GEOSGeometry):
             g = capi.geom_clone(geo_input.ptr)
         else:

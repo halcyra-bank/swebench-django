@@ -1,5 +1,4 @@
 import json
-from unittest import mock
 
 from django.core import checks, exceptions, serializers
 from django.db import connection
@@ -92,13 +91,13 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_contained_by(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__contained_by={"a": "b", "c": "d"}),
             self.objs[:4],
         )
 
     def test_contains(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__contains={"a": "b"}), self.objs[:2]
         )
 
@@ -111,7 +110,7 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_has_key(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__has_key="c"), self.objs[1:3]
         )
 
@@ -121,16 +120,18 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_has_any_keys(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__has_any_keys=["a", "c"]), self.objs[:3]
         )
 
     def test_key_transform(self):
-        self.assertCountEqual(HStoreModel.objects.filter(field__a="b"), self.objs[:2])
+        self.assertSequenceEqual(
+            HStoreModel.objects.filter(field__a="b"), self.objs[:2]
+        )
 
     def test_key_transform_raw_expression(self):
         expr = RawSQL("%s::hstore", ["x => b, y => c"])
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__a=KeyTransform("x", expr)), self.objs[:2]
         )
 
@@ -152,7 +153,7 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_field_chaining_contains(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__a__contains="b"), self.objs[:2]
         )
 
@@ -169,7 +170,7 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_field_chaining_istartswith(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__cat__istartswith="kit"),
             self.objs[7:],
         )
@@ -181,13 +182,13 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_field_chaining_iendswith(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__cat__iendswith="ou"),
             self.objs[5:7],
         )
 
     def test_field_chaining_iexact(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__breed__iexact="persian"),
             self.objs[7:],
         )
@@ -199,7 +200,7 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_field_chaining_iregex(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__cat__iregex=r"oU$"),
             self.objs[5:7],
         )
@@ -217,27 +218,27 @@ class TestQuerying(PostgreSQLTestCase):
         )
 
     def test_keys_contains(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__keys__contains=["a"]), self.objs[:2]
         )
 
     def test_values_overlap(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__values__overlap=["b", "d"]), self.objs[:3]
         )
 
     def test_key_isnull(self):
         obj = HStoreModel.objects.create(field={"a": None})
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__a__isnull=True),
             self.objs[2:9] + [obj],
         )
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(field__a__isnull=False), self.objs[:2]
         )
 
     def test_usage_in_subquery(self):
-        self.assertCountEqual(
+        self.assertSequenceEqual(
             HStoreModel.objects.filter(id__in=HStoreModel.objects.filter(field__a="b")),
             self.objs[:2],
         )
@@ -262,7 +263,7 @@ class TestQuerying(PostgreSQLTestCase):
                 HStoreModel.objects.filter(pk=OuterRef("pk")).values("field")
             ),
         ).filter(value__a="b")
-        self.assertCountEqual(qs, self.objs[:2])
+        self.assertSequenceEqual(qs, self.objs[:2])
 
 
 @isolate_apps("postgres_tests")
@@ -296,53 +297,39 @@ class TestChecks(PostgreSQLSimpleTestCase):
 
 
 class TestSerialization(PostgreSQLSimpleTestCase):
-    field_values = [
-        ({"a": "b"}, [{"a": "b"}, {"b": "a"}]),
-        (
-            {"все": "Трурль и Клапауций"},
-            [{"Трурль": "Клапауций"}, {"Клапауций": "Трурль"}],
-        ),
-    ]
-
-    @staticmethod
-    def create_json_data(field_value, array_field_value):
-        fields = {
-            "field": json.dumps(field_value, ensure_ascii=False),
-            "array_field": json.dumps(
-                [json.dumps(item, ensure_ascii=False) for item in array_field_value],
-                ensure_ascii=False,
-            ),
-        }
-        return json.dumps(
-            [{"model": "postgres_tests.hstoremodel", "pk": None, "fields": fields}]
-        )
+    test_data = json.dumps(
+        [
+            {
+                "model": "postgres_tests.hstoremodel",
+                "pk": None,
+                "fields": {
+                    "field": json.dumps({"a": "b"}),
+                    "array_field": json.dumps(
+                        [
+                            json.dumps({"a": "b"}),
+                            json.dumps({"b": "a"}),
+                        ]
+                    ),
+                },
+            }
+        ]
+    )
 
     def test_dumping(self):
-        for field_value, array_field_value in self.field_values:
-            with self.subTest(field_value=field_value, array_value=array_field_value):
-                instance = HStoreModel(field=field_value, array_field=array_field_value)
-                data = serializers.serialize("json", [instance])
-                json_data = self.create_json_data(field_value, array_field_value)
-                self.assertEqual(json.loads(data), json.loads(json_data))
+        instance = HStoreModel(field={"a": "b"}, array_field=[{"a": "b"}, {"b": "a"}])
+        data = serializers.serialize("json", [instance])
+        self.assertEqual(json.loads(data), json.loads(self.test_data))
 
     def test_loading(self):
-        for field_value, array_field_value in self.field_values:
-            with self.subTest(field_value=field_value, array_value=array_field_value):
-                json_data = self.create_json_data(field_value, array_field_value)
-                instance = list(serializers.deserialize("json", json_data))[0].object
-                self.assertEqual(instance.field, field_value)
-                self.assertEqual(instance.array_field, array_field_value)
+        instance = list(serializers.deserialize("json", self.test_data))[0].object
+        self.assertEqual(instance.field, {"a": "b"})
+        self.assertEqual(instance.array_field, [{"a": "b"}, {"b": "a"}])
 
     def test_roundtrip_with_null(self):
-        for field_value in [
-            {"a": "b", "c": None},
-            {"Енеїда": "Ти знаєш, він який суціга", "Зефір": None},
-        ]:
-            with self.subTest(field_value=field_value):
-                instance = HStoreModel(field=field_value)
-                data = serializers.serialize("json", [instance])
-                new_instance = list(serializers.deserialize("json", data))[0].object
-                self.assertEqual(instance.field, new_instance.field)
+        instance = HStoreModel(field={"a": "b", "c": None})
+        data = serializers.serialize("json", [instance])
+        new_instance = list(serializers.deserialize("json", data))[0].object
+        self.assertEqual(instance.field, new_instance.field)
 
 
 class TestValidation(PostgreSQLSimpleTestCase):
@@ -372,13 +359,6 @@ class TestFormField(PostgreSQLSimpleTestCase):
         with self.assertRaises(exceptions.ValidationError) as cm:
             field.clean('{"a": "b"')
         self.assertEqual(cm.exception.messages[0], "Could not load JSON data.")
-        self.assertEqual(cm.exception.code, "invalid_json")
-
-    def test_invalid_json_deeply_nested(self):
-        field = forms.HStoreField()
-        with mock.patch.object(json, "loads", side_effect=RecursionError):
-            with self.assertRaises(exceptions.ValidationError) as cm:
-                field.clean('{"a": [[[]]]}')
         self.assertEqual(cm.exception.code, "invalid_json")
 
     def test_non_dict_json(self):
@@ -429,13 +409,6 @@ class TestFormField(PostgreSQLSimpleTestCase):
 
         form_w_hstore = HStoreFormTest({"f1": '{"a": 2}'}, initial={"f1": {"a": 1}})
         self.assertTrue(form_w_hstore.has_changed())
-
-    def test_prepare_value(self):
-        field = forms.HStoreField()
-        self.assertEqual(
-            field.prepare_value({"aira_maplayer": "Αρδευτικό δίκτυο"}),
-            '{"aira_maplayer": "Αρδευτικό δίκτυο"}',
-        )
 
 
 class TestValidator(PostgreSQLSimpleTestCase):

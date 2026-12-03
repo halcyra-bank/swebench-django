@@ -1,5 +1,4 @@
 import datetime
-import zoneinfo
 
 from django.test import TestCase
 from django.test.utils import override_settings, requires_tz_support
@@ -138,9 +137,7 @@ class TimesinceTests(TestCase):
         self.assertEqual(timeuntil(now_tz, now_tz_i), "0\xa0minutes")
 
     def test_date_objects(self):
-        """
-        Both timesince and timeuntil should work on date objects (#17937).
-        """
+        """Both timesince and timeuntil should work on date objects (#17937)."""
         today = datetime.date.today()
         self.assertEqual(timesince(today + self.oneday), "0\xa0minutes")
         self.assertEqual(timeuntil(today - self.oneday), "0\xa0minutes")
@@ -243,40 +240,6 @@ class TimesinceTests(TestCase):
         msg = "depth must be greater than 0."
         with self.assertRaisesMessage(ValueError, msg):
             timesince(self.t, self.t, depth=0)
-
-    @requires_tz_support
-    def test_less_than_a_day_with_zoneinfo(self):
-        now_with_zoneinfo = timezone.now().astimezone(
-            zoneinfo.ZoneInfo(key="Asia/Kathmandu")  # UTC+05:45
-        )
-        tests = [
-            (now_with_zoneinfo, "0\xa0minutes"),
-            (now_with_zoneinfo - self.onemicrosecond, "0\xa0minutes"),
-            (now_with_zoneinfo - self.onesecond, "0\xa0minutes"),
-            (now_with_zoneinfo - self.oneminute, "1\xa0minute"),
-            (now_with_zoneinfo - self.onehour, "1\xa0hour"),
-        ]
-        for value, expected in tests:
-            with self.subTest(value):
-                self.assertEqual(timesince(value), expected)
-
-    @requires_tz_support
-    def test_less_than_a_day_cross_day_with_zoneinfo(self):
-        now_with_zoneinfo = timezone.make_aware(
-            datetime.datetime(2023, 4, 14, 1, 30, 30),
-            zoneinfo.ZoneInfo(key="Asia/Kathmandu"),  # UTC+05:45
-        )
-        now_utc = now_with_zoneinfo.astimezone(datetime.UTC)
-        tests = [
-            (now_with_zoneinfo, "0\xa0minutes"),
-            (now_with_zoneinfo - self.onemicrosecond, "0\xa0minutes"),
-            (now_with_zoneinfo - self.onesecond, "0\xa0minutes"),
-            (now_with_zoneinfo - self.oneminute, "1\xa0minute"),
-            (now_with_zoneinfo - self.onehour, "1\xa0hour"),
-        ]
-        for value, expected in tests:
-            with self.subTest(value):
-                self.assertEqual(timesince(value, now_utc), expected)
 
 
 @requires_tz_support

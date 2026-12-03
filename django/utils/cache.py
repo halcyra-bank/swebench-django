@@ -14,7 +14,6 @@ cache keys to prevent delivery of wrong content.
 An example: i18n middleware would need to distinguish caches by the
 "Accept-language" header.
 """
-
 import time
 from collections import defaultdict
 from hashlib import md5
@@ -22,16 +21,13 @@ from hashlib import md5
 from django.conf import settings
 from django.core.cache import caches
 from django.http import HttpResponse, HttpResponseNotModified
-from django.utils.http import (
-    http_date,
-    parse_etags,
-    parse_http_date_safe,
-    quote_etag,
-    split_header_value,
-)
+from django.utils.http import http_date, parse_etags, parse_http_date_safe, quote_etag
 from django.utils.log import log_response
+from django.utils.regex_helper import _lazy_re_compile
 from django.utils.timezone import get_current_timezone_name
 from django.utils.translation import get_language
+
+cc_delim_re = _lazy_re_compile(r"\s*,\s*")
 
 
 def patch_cache_control(response, **kwargs):
@@ -50,7 +46,7 @@ def patch_cache_control(response, **kwargs):
     def dictitem(s):
         t = s.split("=", 1)
         if len(t) > 1:
-            return (t[0].strip().lower(), t[1])
+            return (t[0].lower(), t[1])
         else:
             return (t[0].lower(), True)
 
@@ -62,7 +58,7 @@ def patch_cache_control(response, **kwargs):
 
     cc = defaultdict(set)
     if response.get("Cache-Control"):
-        for field in split_header_value(response.headers["Cache-Control"]):
+        for field in cc_delim_re.split(response.headers["Cache-Control"]):
             directive, value = dictitem(field)
             if directive == "no-cache":
                 # no-cache supports multiple field names.
@@ -82,7 +78,7 @@ def patch_cache_control(response, **kwargs):
     elif "public" in cc and "private" in kwargs:
         del cc["public"]
 
-    for k, v in kwargs.items():
+    for (k, v) in kwargs.items():
         directive = k.replace("_", "-")
         if directive == "no-cache":
             # no-cache supports multiple field names.
@@ -111,7 +107,7 @@ def get_max_age(response):
     if not response.has_header("Cache-Control"):
         return
     cc = dict(
-        _to_tuple(el) for el in split_header_value(response.headers["Cache-Control"])
+        _to_tuple(el) for el in cc_delim_re.split(response.headers["Cache-Control"])
     )
     try:
         return int(cc["max-age"])
@@ -195,7 +191,7 @@ def get_conditional_response(request, etag=None, last_modified=None, response=No
 
     # Step 3: Test the If-None-Match precondition.
     if if_none_match_etags and not _if_none_match_passes(etag, if_none_match_etags):
-        if request.method in ("GET", "HEAD", "QUERY"):
+        if request.method in ("GET", "HEAD"):
             return _not_modified(request, response)
         else:
             return _precondition_failed(request)
@@ -205,13 +201,12 @@ def get_conditional_response(request, etag=None, last_modified=None, response=No
         not if_none_match_etags
         and if_modified_since
         and not _if_modified_since_passes(last_modified, if_modified_since)
-        and request.method in ("GET", "HEAD", "QUERY")
+        and request.method in ("GET", "HEAD")
     ):
         return _not_modified(request, response)
 
     # Step 5: Test the If-Range precondition (not supported).
-    # Step 6: Return original response since there isn't a conditional
-    # response.
+    # Step 6: Return original response since there isn't a conditional response.
     return response
 
 
@@ -311,12 +306,11 @@ def patch_vary_headers(response, newheaders):
     # implementations may rely on the order of the Vary contents in, say,
     # computing an MD5 hash.
     if response.has_header("Vary"):
-        vary_headers = list(split_header_value(response.headers["Vary"]))
+        vary_headers = cc_delim_re.split(response.headers["Vary"])
     else:
         vary_headers = []
     # Use .lower() here so we treat headers as case-insensitive.
     existing_headers = {header.lower() for header in vary_headers}
-    newheaders = [newheader.strip() for newheader in newheaders]
     additional_headers = [
         newheader
         for newheader in newheaders
@@ -335,8 +329,9 @@ def has_vary_header(response, header_query):
     """
     if not response.has_header("Vary"):
         return False
-    existing_headers = {h.lower() for h in split_header_value(response.headers["Vary"])}
-    return header_query.lower().strip() in existing_headers
+    vary_headers = cc_delim_re.split(response.headers["Vary"])
+    existing_headers = {header.lower() for header in vary_headers}
+    return header_query.lower() in existing_headers
 
 
 def _i18n_cache_key_suffix(request, cache_key):
@@ -356,15 +351,8 @@ def _generate_cache_key(request, method, headerlist, key_prefix):
     ctx = md5(usedforsecurity=False)
     for header in headerlist:
         value = request.META.get(header)
-        if value is None:
-            # An absent field must not share a cache key with a field that is
-            # present but empty (RFC 9111, Section 4.1). Emit a marker that
-            # cannot collide with any netstring.
-            ctx.update(b"-,")
-            continue
-        data = value.encode()
-        # Use the netstring delimiter (with trailing comma).
-        ctx.update(b"%d:%s," % (len(data), data))
+        if value is not None:
+            ctx.update(value.encode())
     url = md5(request.build_absolute_uri().encode("ascii"), usedforsecurity=False)
     cache_key = "views.decorators.cache.cache_page.%s.%s.%s.%s" % (
         key_prefix,
@@ -434,7 +422,7 @@ def learn_cache_key(request, response, cache_timeout=None, key_prefix=None, cach
         # in that case and would result in storing the same content under
         # multiple keys in the cache. See #18191 for details.
         headerlist = []
-        for header in split_header_value(response.headers["Vary"]):
+        for header in cc_delim_re.split(response.headers["Vary"]):
             header = header.upper().replace("-", "_")
             if header != "ACCEPT_LANGUAGE" or not is_accept_language_redundant:
                 headerlist.append("HTTP_" + header)
@@ -451,5 +439,5 @@ def learn_cache_key(request, response, cache_timeout=None, key_prefix=None, cach
 def _to_tuple(s):
     t = s.split("=", 1)
     if len(t) == 2:
-        return t[0].strip().lower(), t[1]
+        return t[0].lower(), t[1]
     return t[0].lower(), True

@@ -4,7 +4,6 @@ Multi-part parsing for file uploads.
 Exposes one class, ``MultiPartParser``, which feeds chunks of uploaded data to
 file upload handlers for processing.
 """
-
 import base64
 import binascii
 import collections
@@ -15,7 +14,6 @@ from django.core.exceptions import (
     RequestDataTooBig,
     SuspiciousMultipartForm,
     TooManyFieldsSent,
-    TooManyFilesSent,
 )
 from django.core.files.uploadhandler import SkipFile, StopFutureHandlers, StopUpload
 from django.utils.datastructures import MultiValueDict
@@ -41,8 +39,6 @@ class InputStreamExhausted(Exception):
 RAW = "raw"
 FILE = "file"
 FIELD = "field"
-FIELD_TYPES = frozenset([FIELD, RAW])
-MAX_TOTAL_HEADER_SIZE = 1024
 
 
 class MultiPartParser:
@@ -107,7 +103,7 @@ class MultiPartParser:
         # For compatibility with low-level network APIs (with 32-bit integers),
         # the chunk size should be < 2^31, but still divisible by 4.
         possible_sizes = [x.chunk_size for x in upload_handlers if x.chunk_size]
-        self._chunk_size = min([2**31 - 4, *possible_sizes])
+        self._chunk_size = min([2**31 - 4] + possible_sizes)
 
         self._meta = META
         self._encoding = encoding or settings.DEFAULT_CHARSET
@@ -115,22 +111,6 @@ class MultiPartParser:
         self._upload_handlers = upload_handlers
 
     def parse(self):
-        # Call the actual parse routine and close all open files in case of
-        # errors. This is needed because if exceptions are thrown the
-        # MultiPartParser will not be garbage collected immediately and
-        # resources would be kept alive. This is only needed for errors because
-        # the Request object closes all uploaded files at the end of the
-        # request.
-        try:
-            return self._parse()
-        except Exception:
-            if hasattr(self, "_files"):
-                for _, files in self._files.lists():
-                    for fileobj in files:
-                        fileobj.close()
-            raise
-
-    def _parse(self):
         """
         Parse the POST data and break it into a FILES MultiValueDict and a POST
         MultiValueDict.
@@ -168,8 +148,7 @@ class MultiPartParser:
         # Instantiate the parser and stream:
         stream = LazyStream(ChunkIter(self._input_data, self._chunk_size))
 
-        # Whether or not to signal a file-completion at the beginning of the
-        # loop.
+        # Whether or not to signal a file-completion at the beginning of the loop.
         old_field_name = None
         counters = [0] * len(handlers)
 
@@ -177,8 +156,6 @@ class MultiPartParser:
         num_bytes_read = 0
         # To count the number of keys in the request.
         num_post_keys = 0
-        # To count the number of files in the request.
-        num_files = 0
         # To limit the amount of data read from the request.
         read_size = None
         # Whether a file upload is finished.
@@ -194,20 +171,6 @@ class MultiPartParser:
                     old_field_name = None
                     uploaded_file = True
 
-                if (
-                    item_type in FIELD_TYPES
-                    and settings.DATA_UPLOAD_MAX_NUMBER_FIELDS is not None
-                ):
-                    # Avoid storing more than DATA_UPLOAD_MAX_NUMBER_FIELDS.
-                    num_post_keys += 1
-                    # 2 accounts for empty raw fields before and after the
-                    # last boundary.
-                    if settings.DATA_UPLOAD_MAX_NUMBER_FIELDS + 2 < num_post_keys:
-                        raise TooManyFieldsSent(
-                            "The number of GET/POST parameters exceeded "
-                            "settings.DATA_UPLOAD_MAX_NUMBER_FIELDS."
-                        )
-
                 try:
                     disposition = meta_data["content-disposition"][1]
                     field_name = disposition["name"].strip()
@@ -220,6 +183,17 @@ class MultiPartParser:
                 field_name = force_str(field_name, encoding, errors="replace")
 
                 if item_type == FIELD:
+                    # Avoid storing more than DATA_UPLOAD_MAX_NUMBER_FIELDS.
+                    num_post_keys += 1
+                    if (
+                        settings.DATA_UPLOAD_MAX_NUMBER_FIELDS is not None
+                        and settings.DATA_UPLOAD_MAX_NUMBER_FIELDS < num_post_keys
+                    ):
+                        raise TooManyFieldsSent(
+                            "The number of GET/POST parameters exceeded "
+                            "settings.DATA_UPLOAD_MAX_NUMBER_FIELDS."
+                        )
+
                     # Avoid reading more than DATA_UPLOAD_MAX_MEMORY_SIZE.
                     if settings.DATA_UPLOAD_MAX_MEMORY_SIZE is not None:
                         read_size = (
@@ -231,7 +205,7 @@ class MultiPartParser:
                         raw_data = field_stream.read(size=read_size)
                         num_bytes_read += len(raw_data)
                         try:
-                            data = base64.b64decode(raw_data, validate=True)
+                            data = base64.b64decode(raw_data)
                         except binascii.Error:
                             data = raw_data
                     else:
@@ -254,16 +228,6 @@ class MultiPartParser:
                         field_name, force_str(data, encoding, errors="replace")
                     )
                 elif item_type == FILE:
-                    # Avoid storing more than DATA_UPLOAD_MAX_NUMBER_FILES.
-                    num_files += 1
-                    if (
-                        settings.DATA_UPLOAD_MAX_NUMBER_FILES is not None
-                        and num_files > settings.DATA_UPLOAD_MAX_NUMBER_FILES
-                    ):
-                        raise TooManyFilesSent(
-                            "The number of files exceeded "
-                            "settings.DATA_UPLOAD_MAX_NUMBER_FILES."
-                        )
                     # This is a file, use the handler...
                     file_name = disposition.get("filename")
                     if file_name:
@@ -299,27 +263,24 @@ class MultiPartParser:
                             except StopFutureHandlers:
                                 break
 
-                        base64_remainder = b""
                         for chunk in field_stream:
                             if transfer_encoding == "base64":
                                 # We only special-case base64 transfer encoding
                                 # We should always decode base64 chunks by
-                                # multiple of 4, ignoring whitespace. Carry the
-                                # trailing 1-3 bytes over to the next chunk
-                                # rather than reading ahead, so that memory use
-                                # stays bounded by the chunk size.
-                                stripped_chunk = base64_remainder + b"".join(
-                                    chunk.split()
-                                )
-                                aligned_length = len(stripped_chunk) // 4 * 4
-                                base64_remainder = stripped_chunk[aligned_length:]
-                                if not aligned_length:
-                                    continue
+                                # multiple of 4, ignoring whitespace.
+
+                                stripped_chunk = b"".join(chunk.split())
+
+                                remaining = len(stripped_chunk) % 4
+                                while remaining != 0:
+                                    over_chunk = field_stream.read(4 - remaining)
+                                    if not over_chunk:
+                                        break
+                                    stripped_chunk += b"".join(over_chunk.split())
+                                    remaining = len(stripped_chunk) % 4
 
                                 try:
-                                    chunk = base64.b64decode(
-                                        stripped_chunk[:aligned_length], validate=True
-                                    )
+                                    chunk = base64.b64decode(stripped_chunk)
                                 except Exception as exc:
                                     # Since this is only a chunk, any error is
                                     # an unfixable error.
@@ -336,10 +297,6 @@ class MultiPartParser:
                                     # the handler is None.
                                     break
 
-                        if base64_remainder:
-                            # Leftover bytes mean the base64 data is truncated.
-                            raise MultiPartParserError("Could not decode base64 data.")
-
                     except SkipFile:
                         self._close_files()
                         # Just use up the rest of this file...
@@ -348,13 +305,8 @@ class MultiPartParser:
                         # Handle file upload completions on next iteration.
                         old_field_name = field_name
                 else:
-                    # If this is neither a FIELD nor a FILE, exhaust the field
-                    # stream. Note: There could be an error here at some point,
-                    # but there will be at least two RAW types (before and
-                    # after the other boundaries). This branch is usually not
-                    # reached at all, because a missing content-disposition
-                    # header will skip the whole boundary.
-                    exhaust(field_stream)
+                    # If this is neither a FIELD or a FILE, just exhaust the stream.
+                    exhaust(stream)
         except StopUpload as e:
             self._close_files()
             if not e.connection_reset:
@@ -413,8 +365,8 @@ class MultiPartParser:
 
     def _close_files(self):
         # Free up all file handles.
-        # FIXME: this currently assumes that upload handlers store the file as
-        # 'file'. We should document that...
+        # FIXME: this currently assumes that upload handlers store the file as 'file'
+        # We should document that...
         # (Maybe add handler.free_file to complement new_file)
         for handler in self._upload_handlers:
             if hasattr(handler, "file"):
@@ -426,8 +378,8 @@ class LazyStream:
     The LazyStream wrapper allows one to get and "unget" bytes from a stream.
 
     Given a producer object (an iterator that yields bytestrings), the
-    LazyStream object will support iteration, reading, and keeping a
-    "look-back" variable in case you need to "unget" some bytes.
+    LazyStream object will support iteration, reading, and keeping a "look-back"
+    variable in case you need to "unget" some bytes.
     """
 
     def __init__(self, producer, length=None):
@@ -519,7 +471,7 @@ class LazyStream:
         """
         Update the unget history as a sanity check to see if we've pushed
         back the same number of bytes in one chunk. If we keep ungetting the
-        same number of bytes many times (here, 50), we're most likely in an
+        same number of bytes many times (here, 50), we're mostly likely in an
         infinite loop of some sort. This is usually caused by a
         maliciously-malformed MIME request.
         """
@@ -692,30 +644,21 @@ def parse_boundary_stream(stream, max_header_size):
     """
     Parse one and exactly one stream that encapsulates a boundary.
     """
+    # Stream at beginning of header, look for end of header
+    # and parse it if found. The header must fit within one
+    # chunk.
+    chunk = stream.read(max_header_size)
 
-    # Look for the end of headers and if not found extend the search to double
-    # the size up to the MAX_TOTAL_HEADER_SIZE.
-    headers_chunk_size = 1024
-    while True:
-        if headers_chunk_size > max_header_size:
-            raise MultiPartParserError("Request max total header size exceeded.")
+    # 'find' returns the top of these four bytes, so we'll
+    # need to munch them later to prevent them from polluting
+    # the payload.
+    header_end = chunk.find(b"\r\n\r\n")
 
-        # Stream at beginning of header, look for end of header and parse it if
-        # found. The header must fit within one chunk.
-        chunk = stream.read(headers_chunk_size)
-        # 'find' returns the top of these four bytes, so munch them later to
-        # prevent them from polluting the payload.
-        header_end = chunk.find(b"\r\n\r\n")
-        if header_end != -1:
-            break
-
-        # Find no header, mark this fact and pass on the stream verbatim.
+    if header_end == -1:
+        # we find no header, so we just mark this fact and pass on
+        # the stream verbatim
         stream.unget(chunk)
-        # No more data to read.
-        if len(chunk) < headers_chunk_size:
-            return (RAW, {}, stream)
-        # Double the chunk size.
-        headers_chunk_size *= 2
+        return (RAW, {}, stream)
 
     header = chunk[:header_end]
 
@@ -728,12 +671,13 @@ def parse_boundary_stream(stream, max_header_size):
 
     # Eliminate blank lines
     for line in header.split(b"\r\n"):
+        # This terminology ("main value" and "dictionary of
+        # parameters") is from the Python docs.
         try:
-            header_name, value_and_params = line.decode().split(":", 1)
-            name = header_name.lower().rstrip(" ")
-            value, params = parse_header_parameters(value_and_params.lstrip(" "))
+            main_value_pair, params = parse_header_parameters(line.decode())
+            name, value = main_value_pair.split(":", 1)
             params = {k: v.encode() for k, v in params.items()}
-        except (ValueError, LookupError):  # Invalid header.
+        except ValueError:  # Invalid header.
             continue
 
         if name == "content-disposition":
@@ -758,4 +702,4 @@ class Parser:
         boundarystream = InterBoundaryIter(self._stream, self._separator)
         for sub_stream in boundarystream:
             # Iterate over each part
-            yield parse_boundary_stream(sub_stream, MAX_TOTAL_HEADER_SIZE)
+            yield parse_boundary_stream(sub_stream, 1024)

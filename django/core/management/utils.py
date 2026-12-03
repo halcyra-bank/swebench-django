@@ -2,8 +2,6 @@ import fnmatch
 import os
 import shutil
 import subprocess
-import sys
-import traceback
 from pathlib import Path
 from subprocess import run
 
@@ -36,7 +34,7 @@ def handle_extensions(extensions):
     Organize multiple extensions that are separated with commas or passed by
     using --extension/-e multiple times.
 
-    For example: running 'django makemessages -e js,txt -e xhtml -a'
+    For example: running 'django-admin makemessages -e js,txt -e xhtml -a'
     would result in an extension list: ['.js', '.txt', '.xhtml']
 
     >>> handle_extensions(['.html', 'html,js,py,py,py,.py', 'py,.py'])
@@ -163,7 +161,7 @@ def find_formatters():
     return {"black_path": shutil.which("black")}
 
 
-def run_formatters(written_files, black_path=(sentinel := object()), stderr=sys.stderr):
+def run_formatters(written_files, black_path=(sentinel := object())):
     """
     Run the black formatter on the specified files.
     """
@@ -171,11 +169,7 @@ def run_formatters(written_files, black_path=(sentinel := object()), stderr=sys.
     if black_path is sentinel:
         black_path = shutil.which("black")
     if black_path:
-        try:
-            subprocess.run(
-                [black_path, "--fast", "--", *written_files],
-                capture_output=True,
-            )
-        except OSError:
-            stderr.write("Formatters failed to launch:")
-            traceback.print_exc(file=stderr)
+        subprocess.run(
+            [black_path, "--fast", "--", *written_files],
+            capture_output=True,
+        )

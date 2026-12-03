@@ -1,7 +1,3 @@
 pyenchant
-Sphinx>=8.2.0
-pydata-sphinx-theme
+Sphinx>=4.5.0
 sphinxcontrib-spelling
-blacken-docs
-sphinx-lint
-epubcheck

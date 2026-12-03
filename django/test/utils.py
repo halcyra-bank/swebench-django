@@ -1,5 +1,4 @@
 import collections
-import gc
 import logging
 import os
 import re
@@ -8,12 +7,13 @@ import time
 import warnings
 from contextlib import contextmanager
 from functools import wraps
-from inspect import iscoroutinefunction
 from io import StringIO
 from itertools import chain
 from types import SimpleNamespace
 from unittest import TestCase, skipIf, skipUnless
 from xml.dom.minidom import Node, parseString
+
+from asgiref.sync import iscoroutinefunction
 
 from django.apps import apps
 from django.apps.registry import Apps
@@ -23,11 +23,10 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.signals import request_started, setting_changed
 from django.db import DEFAULT_DB_ALIAS, connections, reset_queries
 from django.db.models.options import Options
-from django.template import PartialTemplate, Template
+from django.template import Template
 from django.test.signals import template_rendered
 from django.urls import get_script_prefix, set_script_prefix
 from django.utils.translation import deactivate
-from django.utils.version import PYPY
 
 try:
     import jinja2
@@ -39,7 +38,6 @@ __all__ = (
     "Approximate",
     "ContextList",
     "isolate_lru_cache",
-    "garbage_collect",
     "get_runner",
     "CaptureQueriesContext",
     "ignore_warnings",
@@ -142,22 +140,11 @@ def setup_test_environment(debug=None):
     saved_data.debug = settings.DEBUG
     settings.DEBUG = debug
 
-    # RemovedInDjango2028Warning: Override MAILERS unconditionally;
-    # remove EMAIL_BACKEND override.
-    if hasattr(settings, "MAILERS"):
-        saved_data.mailers = settings.MAILERS
-        settings.MAILERS = {
-            alias: {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}
-            for alias in settings.MAILERS
-        }
-    else:
-        saved_data.email_backend = settings.EMAIL_BACKEND
-        settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+    saved_data.email_backend = settings.EMAIL_BACKEND
+    settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 
     saved_data.template_render = Template._render
-    saved_data.partial_template_render = PartialTemplate._render
     Template._render = instrumented_test_render
-    PartialTemplate._render = instrumented_test_render
 
     mail.outbox = []
 
@@ -173,14 +160,8 @@ def teardown_test_environment():
 
     settings.ALLOWED_HOSTS = saved_data.allowed_hosts
     settings.DEBUG = saved_data.debug
-    # RemovedInDjango2028Warning: Restore MAILERS unconditionally;
-    # remove EMAIL_BACKEND support.
-    if hasattr(saved_data, "mailers"):
-        settings.MAILERS = saved_data.mailers
-    if hasattr(saved_data, "email_backend"):
-        settings.EMAIL_BACKEND = saved_data.email_backend
+    settings.EMAIL_BACKEND = saved_data.email_backend
     Template._render = saved_data.template_render
-    PartialTemplate._render = saved_data.partial_template_render
 
     del _TestState.saved_data
     del mail.outbox
@@ -205,7 +186,6 @@ def setup_databases(
     test_databases, mirrored_aliases = get_unique_databases_and_mirrors(aliases)
 
     old_names = []
-    serialize_connections = []
 
     for db_name, aliases in test_databases.values():
         first_alias = None
@@ -217,13 +197,15 @@ def setup_databases(
             if first_alias is None:
                 first_alias = alias
                 with time_keeper.timed("  Creating '%s'" % alias):
+                    serialize_alias = (
+                        serialized_aliases is None or alias in serialized_aliases
+                    )
                     connection.creation.create_test_db(
                         verbosity=verbosity,
                         autoclobber=not interactive,
                         keepdb=keepdb,
+                        serialize=serialize_alias,
                     )
-                    if serialized_aliases is None or alias in serialized_aliases:
-                        serialize_connections.append(connection)
                 if parallel > 1:
                     for index in range(parallel):
                         with time_keeper.timed("  Cloning '%s'" % alias):
@@ -242,16 +224,6 @@ def setup_databases(
     for alias, mirror_alias in mirrored_aliases.items():
         connections[alias].creation.set_as_test_mirror(
             connections[mirror_alias].settings_dict
-        )
-
-    # Serialize content of test databases only once all of them are setup to
-    # account for database mirroring and routing during serialization. This
-    # slightly horrific process is so people who are testing on databases
-    # without transactions or using TransactionTestCase still get a clean
-    # database on every test run.
-    for serialize_connection in serialize_connections:
-        serialize_connection._test_serialized_contents = (
-            serialize_connection.creation.serialize_db_to_string()
         )
 
     if debug_sql:
@@ -600,7 +572,7 @@ class modify_settings(override_settings):
             except KeyError:
                 value = list(getattr(settings, name, []))
             for action, items in operations.items():
-                # items may be a single value or an iterable.
+                # items my be a single value or an iterable.
                 if isinstance(items, str):
                     items = [items]
                 if action == "append":
@@ -653,8 +625,7 @@ def compare_xml(want, got):
     important. Ignore comment nodes, processing instructions, document type
     node, and leading and trailing whitespaces.
 
-    Based on
-    https://github.com/lxml/lxml/blob/master/src/lxml/doctestcompare.py
+    Based on https://github.com/lxml/lxml/blob/master/src/lxml/doctestcompare.py
     """
     _norm_whitespace_re = re.compile(r"[ \t\n][ \t\n]+")
 
@@ -745,64 +716,30 @@ class CaptureQueriesContext:
         self.connection.ensure_connection()
         self.initial_queries = len(self.connection.queries_log)
         self.final_queries = None
-        self.reset_queries_disconnected = request_started.disconnect(reset_queries)
+        request_started.disconnect(reset_queries)
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.connection.force_debug_cursor = self.force_debug_cursor
-        if self.reset_queries_disconnected:
-            request_started.connect(reset_queries)
+        request_started.connect(reset_queries)
         if exc_type is not None:
             return
         self.final_queries = len(self.connection.queries_log)
 
 
 class ignore_warnings(TestContextDecorator):
-    """
-    Ignore warnings matching the given criteria, as a decorator or context
-    manager.
-
-    Use the optional `message` argument to match a literal, case-sensitive
-    substring of the warning message. Alternatively, use the optional
-    `message_re` argument to match a case-insensitive regular expression at
-    the start of the warning message.
-
-    The optional `category`, `module`, and `lineno` arguments are passed to
-    warnings.filterwarnings().
-    """
-
-    def __init__(
-        self,
-        category=None,
-        message=None,
-        *,
-        module=None,
-        lineno=None,
-        message_re=None,
-    ):
-        if message is not None and message_re is not None:
-            raise TypeError("Cannot specify both message and message_re.")
-
-        self.ignore_kwargs = {}
-        if category is not None:
-            self.ignore_kwargs["category"] = category
-        if message is not None:
-            # Allow any prefix, including newlines, and disable the
-            # case-insensitive matching used by warnings.filterwarnings().
-            self.ignore_kwargs["message"] = rf"(?s:.*)(?-i:{re.escape(message)})"
-        if message_re is not None:
-            self.ignore_kwargs["message"] = message_re
-        if module is not None:
-            self.ignore_kwargs["module"] = module
-        if lineno is not None:
-            self.ignore_kwargs["lineno"] = lineno
-
+    def __init__(self, **kwargs):
+        self.ignore_kwargs = kwargs
+        if "message" in self.ignore_kwargs or "module" in self.ignore_kwargs:
+            self.filter_func = warnings.filterwarnings
+        else:
+            self.filter_func = warnings.simplefilter
         super().__init__()
 
     def enable(self):
         self.catch_warnings = warnings.catch_warnings()
         self.catch_warnings.__enter__()
-        warnings.filterwarnings("ignore", **self.ignore_kwargs)
+        self.filter_func("ignore", **self.ignore_kwargs)
 
     def disable(self):
         self.catch_warnings.__exit__(*sys.exc_info())
@@ -817,17 +754,6 @@ requires_tz_support = skipUnless(
     TZ_SUPPORT,
     "This test relies on the ability to run a program in an arbitrary "
     "time zone, but your operating system isn't able to do that.",
-)
-
-
-requires_gil = skipUnless(
-    # sys._is_gil_enabled() is available on Python 3.13+, and only returns
-    # False on a free-threaded build with the GIL disabled. Assume the GIL is
-    # enabled otherwise.
-    getattr(sys, "_is_gil_enabled", lambda: True)(),
-    "This test relies on CPython's reference counting to free objects as soon "
-    "as they become unreachable, which isn't guaranteed on a free-threaded "
-    "build where the cyclic garbage collector may reclaim them instead.",
 )
 
 
@@ -1056,10 +982,3 @@ def register_lookup(field, *lookups, lookup_name=None):
     finally:
         for lookup in lookups:
             field._unregister_lookup(lookup, lookup_name)
-
-
-def garbage_collect():
-    gc.collect()
-    if PYPY:
-        # Collecting weakreferences can take two collections on PyPy.
-        gc.collect()

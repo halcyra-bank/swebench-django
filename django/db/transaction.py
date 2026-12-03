@@ -1,7 +1,4 @@
-import warnings
 from contextlib import ContextDecorator, contextmanager
-from functools import wraps
-from inspect import iscoroutinefunction
 
 from django.db import (
     DEFAULT_DB_ALIAS,
@@ -10,8 +7,6 @@ from django.db import (
     ProgrammingError,
     connections,
 )
-from django.utils.deprecation import RemovedInDjango2028Warning
-from django.utils.warnings import django_file_prefixes
 
 
 class TransactionManagementError(ProgrammingError):
@@ -51,15 +46,6 @@ def rollback(using=None):
 
 
 def savepoint(using=None):
-    warnings.warn(
-        "savepoint() is deprecated. Use savepoint_create() instead.",
-        category=RemovedInDjango2028Warning,
-        skip_file_prefixes=django_file_prefixes(),
-    )
-    return savepoint_create(using=using)
-
-
-def savepoint_create(using=None):
     """
     Create a savepoint (if supported and required by the backend) inside the
     current transaction. Return an identifier for the savepoint that will be
@@ -170,7 +156,7 @@ class Atomic(ContextDecorator):
     It's possible to disable the creation of savepoints if the goal is to
     ensure that some code runs within a transaction without creating overhead.
 
-    A stack of savepoint identifiers is maintained as an attribute of the
+    A stack of savepoints identifiers is maintained as an attribute of the
     connection. None denotes the absence of a savepoint.
 
     This allows reentrancy even if the same AtomicWrapper is reused. For
@@ -179,10 +165,10 @@ class Atomic(ContextDecorator):
 
     Since database connections are thread-local, this is thread-safe.
 
-    An atomic block can be tagged as durable. In this case, a RuntimeError is
-    raised if it's nested within another atomic block. This guarantees
+    An atomic block can be tagged as durable. In this case, raise a
+    RuntimeError if it's nested within another atomic block. This guarantees
     that database changes in a durable block are committed to the database when
-    the block exits without error.
+    the block exists without error.
 
     This is a private API.
     """
@@ -266,9 +252,9 @@ class Atomic(ContextDecorator):
                                 # minimize overhead for the database server.
                                 connection.savepoint_commit(sid)
                             except Error:
-                                # If rolling back to a savepoint fails, mark
-                                # for rollback at a higher level and avoid
-                                # shadowing the original exception.
+                                # If rolling back to a savepoint fails, mark for
+                                # rollback at a higher level and avoid shadowing
+                                # the original exception.
                                 connection.needs_rollback = True
                             raise
                 else:
@@ -284,8 +270,8 @@ class Atomic(ContextDecorator):
                             connection.close()
                         raise
             else:
-                # This flag will be set to True again if there isn't a
-                # savepoint allowing to perform the rollback at this level.
+                # This flag will be set to True again if there isn't a savepoint
+                # allowing to perform the rollback at this level.
                 connection.needs_rollback = False
                 if connection.in_atomic_block:
                     # Roll back to savepoint if there is one, mark for rollback
@@ -339,24 +325,10 @@ def atomic(using=None, savepoint=True, durable=False):
 
 def _non_atomic_requests(view, using):
     try:
-        databases = view._non_atomic_requests | {using}
+        view._non_atomic_requests.add(using)
     except AttributeError:
-        databases = {using}
-
-    if iscoroutinefunction(view):
-
-        @wraps(view)
-        async def wrapper(*args, **kwargs):
-            return await view(*args, **kwargs)
-
-    else:
-
-        @wraps(view)
-        def wrapper(*args, **kwargs):
-            return view(*args, **kwargs)
-
-    wrapper._non_atomic_requests = databases
-    return wrapper
+        view._non_atomic_requests = {using}
+    return view
 
 
 def non_atomic_requests(using=None):

@@ -28,7 +28,7 @@ Bug fixes
   (#21568).
 * Fixed ``django.contrib.humanize`` translations where the Unicode sequence
   for the non-breaking space was returned verbatim (#21415).
-* Fixed :cli:`loaddata` error when fixture file name contained any dots
+* Fixed :djadmin:`loaddata` error when fixture file name contained any dots
   not related to file extensions (#21457) or when fixture path was relative
   but located in a subdirectory (#21551).
 * Fixed display of inline instances in formsets when parent has 0 for primary
@@ -50,11 +50,10 @@ Bug fixes
   (#21530).
 * Re-added missing search result count and reset link in changelist admin view
   (#21510).
-* The current language is no longer saved to the session by
-  ``LocaleMiddleware`` on every response, but rather only after a logout
-  (#21473).
-* Fixed a crash when executing ``runserver`` on non-English systems and when
-  the formatted date in its output contained non-ASCII characters (#21358).
+* The current language is no longer saved to the session by ``LocaleMiddleware``
+  on every response, but rather only after a logout (#21473).
+* Fixed a crash when executing ``runserver`` on non-English systems and when the
+  formatted date in its output contained non-ASCII characters (#21358).
 * Fixed a crash in the debug view after an exception occurred on Python ≥ 3.3
   (#21443).
 * Fixed a crash in :class:`~django.db.models.ImageField` on some platforms

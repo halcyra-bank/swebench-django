@@ -1,8 +1,7 @@
 import time
 import traceback
 from datetime import date, datetime, timedelta
-from threading import Event, Thread, Timer
-from unittest.mock import patch
+from threading import Thread
 
 from django.core.exceptions import FieldError
 from django.db import DatabaseError, IntegrityError, connection
@@ -125,8 +124,7 @@ class GetOrCreateTests(TestCase):
         # Create an Author not tied to any books.
         Author.objects.create(name="Ted")
 
-        # There should be three Authors in total. The book object should have
-        # two.
+        # There should be three Authors in total. The book object should have two.
         self.assertEqual(Author.objects.count(), 3)
         self.assertEqual(book.authors.count(), 2)
 
@@ -229,6 +227,19 @@ class GetOrCreateTestsWithManualPKs(TestCase):
             ManualPrimaryKeyTest.objects.get_or_create(id=1, data="Different")
         self.assertEqual(ManualPrimaryKeyTest.objects.get(id=1).data, "Original")
 
+    def test_get_or_create_raises_IntegrityError_plus_traceback(self):
+        """
+        get_or_create should raise IntegrityErrors with the full traceback.
+        This is tested by checking that a known method call is in the traceback.
+        We cannot use assertRaises here because we need to inspect
+        the actual traceback. Refs #16340.
+        """
+        try:
+            ManualPrimaryKeyTest.objects.get_or_create(id=1, data="Different")
+        except IntegrityError:
+            formatted_traceback = traceback.format_exc()
+            self.assertIn("obj.save", formatted_traceback)
+
     def test_savepoint_rollback(self):
         """
         The database connection is still usable after a DatabaseError in
@@ -251,6 +262,7 @@ class GetOrCreateTestsWithManualPKs(TestCase):
 
 
 class GetOrCreateTransactionTests(TransactionTestCase):
+
     available_apps = ["get_or_create"]
 
     def test_get_or_create_integrityerror(self):
@@ -319,24 +331,15 @@ class UpdateOrCreateTests(TestCase):
         self.assertEqual(p.birthday, date(1940, 10, 10))
 
     def test_create_twice(self):
-        p, created = Person.objects.update_or_create(
-            first_name="John",
-            last_name="Lennon",
-            create_defaults={"birthday": date(1940, 10, 10)},
-            defaults={"birthday": date(1950, 2, 2)},
-        )
-        self.assertIs(created, True)
-        self.assertEqual(p.birthday, date(1940, 10, 10))
-        # If we execute the exact same statement, it won't create a Person, but
-        # will update the birthday.
-        p, created = Person.objects.update_or_create(
-            first_name="John",
-            last_name="Lennon",
-            create_defaults={"birthday": date(1940, 10, 10)},
-            defaults={"birthday": date(1950, 2, 2)},
-        )
-        self.assertIs(created, False)
-        self.assertEqual(p.birthday, date(1950, 2, 2))
+        params = {
+            "first_name": "John",
+            "last_name": "Lennon",
+            "birthday": date(1940, 10, 10),
+        }
+        Person.objects.update_or_create(**params)
+        # If we execute the exact same statement, it won't create a Person.
+        p, created = Person.objects.update_or_create(**params)
+        self.assertFalse(created)
 
     def test_integrity(self):
         """
@@ -372,9 +375,9 @@ class UpdateOrCreateTests(TestCase):
     def test_error_contains_full_traceback(self):
         """
         update_or_create should raise IntegrityErrors with the full traceback.
-        This is tested by checking that a known method call is in the
-        traceback. We cannot use assertRaises/assertRaises here because we need
-        to inspect the actual traceback. Refs #16340.
+        This is tested by checking that a known method call is in the traceback.
+        We cannot use assertRaises/assertRaises here because we need to inspect
+        the actual traceback. Refs #16340.
         """
         try:
             ManualPrimaryKeyTest.objects.update_or_create(id=1, data="Different")
@@ -389,14 +392,8 @@ class UpdateOrCreateTests(TestCase):
         """
         p = Publisher.objects.create(name="Acme Publishing")
         book, created = p.books.update_or_create(name="The Book of Ed & Fred")
-        self.assertIs(created, True)
+        self.assertTrue(created)
         self.assertEqual(p.books.count(), 1)
-        book, created = p.books.update_or_create(
-            name="Basics of Django", create_defaults={"name": "Advanced Django"}
-        )
-        self.assertIs(created, True)
-        self.assertEqual(book.name, "Advanced Django")
-        self.assertEqual(p.books.count(), 2)
 
     def test_update_with_related_manager(self):
         """
@@ -410,14 +407,6 @@ class UpdateOrCreateTests(TestCase):
         book, created = p.books.update_or_create(defaults={"name": name}, id=book.id)
         self.assertFalse(created)
         self.assertEqual(book.name, name)
-        # create_defaults should be ignored.
-        book, created = p.books.update_or_create(
-            create_defaults={"name": "Basics of Django"},
-            defaults={"name": name},
-            id=book.id,
-        )
-        self.assertIs(created, False)
-        self.assertEqual(book.name, name)
         self.assertEqual(p.books.count(), 1)
 
     def test_create_with_many(self):
@@ -430,16 +419,8 @@ class UpdateOrCreateTests(TestCase):
         book, created = author.books.update_or_create(
             name="The Book of Ed & Fred", publisher=p
         )
-        self.assertIs(created, True)
+        self.assertTrue(created)
         self.assertEqual(author.books.count(), 1)
-        book, created = author.books.update_or_create(
-            name="Basics of Django",
-            publisher=p,
-            create_defaults={"name": "Advanced Django"},
-        )
-        self.assertIs(created, True)
-        self.assertEqual(book.name, "Advanced Django")
-        self.assertEqual(author.books.count(), 2)
 
     def test_update_with_many(self):
         """
@@ -456,14 +437,6 @@ class UpdateOrCreateTests(TestCase):
             defaults={"name": name}, id=book.id
         )
         self.assertFalse(created)
-        self.assertEqual(book.name, name)
-        # create_defaults should be ignored.
-        book, created = author.books.update_or_create(
-            create_defaults={"name": "Basics of Django"},
-            defaults={"name": name},
-            id=book.id,
-        )
-        self.assertIs(created, False)
         self.assertEqual(book.name, name)
         self.assertEqual(author.books.count(), 1)
 
@@ -495,49 +468,11 @@ class UpdateOrCreateTests(TestCase):
         self.assertFalse(created)
         self.assertEqual(obj.defaults, "another testing")
 
-    def test_create_defaults_exact(self):
-        """
-        If you have a field named create_defaults and want to use it as an
-        exact lookup, you need to use 'create_defaults__exact'.
-        """
-        obj, created = Person.objects.update_or_create(
-            first_name="George",
-            last_name="Harrison",
-            create_defaults__exact="testing",
-            create_defaults={
-                "birthday": date(1943, 2, 25),
-                "create_defaults": "testing",
-            },
-        )
-        self.assertIs(created, True)
-        self.assertEqual(obj.create_defaults, "testing")
-        obj, created = Person.objects.update_or_create(
-            first_name="George",
-            last_name="Harrison",
-            create_defaults__exact="testing",
-            create_defaults={
-                "birthday": date(1943, 2, 25),
-                "create_defaults": "another testing",
-            },
-        )
-        self.assertIs(created, False)
-        self.assertEqual(obj.create_defaults, "testing")
-
     def test_create_callable_default(self):
         obj, created = Person.objects.update_or_create(
             first_name="George",
             last_name="Harrison",
             defaults={"birthday": lambda: date(1943, 2, 25)},
-        )
-        self.assertIs(created, True)
-        self.assertEqual(obj.birthday, date(1943, 2, 25))
-
-    def test_create_callable_create_defaults(self):
-        obj, created = Person.objects.update_or_create(
-            first_name="George",
-            last_name="Harrison",
-            defaults={},
-            create_defaults={"birthday": lambda: date(1943, 2, 25)},
         )
         self.assertIs(created, True)
         self.assertEqual(obj.birthday, date(1943, 2, 25))
@@ -689,75 +624,56 @@ class UpdateOrCreateTransactionTests(TransactionTestCase):
         can update while it holds the lock. The updated field isn't a field in
         'defaults', so update_or_create() shouldn't have an effect on it.
         """
-        locked_for_update = Event()
-        save_allowed = Event()
+        lock_status = {"lock_count": 0}
 
-        def wait_or_fail(event, message):
-            if not event.wait(5):
-                raise AssertionError(message)
-
-        def birthday_yield():
-            # At this point the row should be locked as create or update
-            # defaults are only called once the SELECT FOR UPDATE is issued.
-            locked_for_update.set()
-            # Yield back the execution to the main thread until it allows
-            # save() to proceed.
-            save_allowed.clear()
+        def birthday_sleep():
+            lock_status["lock_count"] += 1
+            time.sleep(0.5)
             return date(1940, 10, 10)
 
-        person_save = Person.save
-
-        def wait_for_allowed_save(*args, **kwargs):
-            wait_or_fail(save_allowed, "Test took too long to allow save")
-            return person_save(*args, **kwargs)
-
-        def update_person():
+        def update_birthday_slowly():
             try:
-                with patch.object(Person, "save", wait_for_allowed_save):
-                    Person.objects.update_or_create(
-                        first_name="John",
-                        defaults={"last_name": "Doe", "birthday": birthday_yield},
-                    )
+                Person.objects.update_or_create(
+                    first_name="John", defaults={"birthday": birthday_sleep}
+                )
             finally:
-                # Avoid leaking connection for Oracle.
+                # Avoid leaking connection for Oracle
                 connection.close()
 
-        t = Thread(target=update_person)
+        def lock_wait(expected_lock_count):
+            # timeout after ~0.5 seconds
+            for i in range(20):
+                time.sleep(0.025)
+                if lock_status["lock_count"] == expected_lock_count:
+                    return True
+            self.skipTest("Database took too long to lock the row")
+
+        # update_or_create in a separate thread.
+        t = Thread(target=update_birthday_slowly)
+        before_start = datetime.now()
         t.start()
-        wait_or_fail(locked_for_update, "Database took too long to lock row")
+        lock_wait(1)
         # Create object *after* initial attempt by update_or_create to get obj
         # but before creation attempt.
-        person = Person(
+        Person.objects.create(
             first_name="John", last_name="Lennon", birthday=date(1940, 10, 9)
         )
-        # Don't use person.save() as it's gated by the save_allowed event.
-        person_save(person, force_insert=True)
-        # Now that the row is created allow the update_or_create() logic to
-        # attempt a save(force_insert) that will inevitably fail and wait
-        # until it yields back execution after performing a subsequent
-        # locked select for update with an intent to save(force_update).
-        locked_for_update.clear()
-        save_allowed.set()
-        wait_or_fail(locked_for_update, "Database took too long to lock row")
-        allow_save = Timer(0.5, save_allowed.set)
-        before_start = datetime.now()
-        allow_save.start()
-        # The following update() should block until the update_or_create()
-        # initiated save() is allowed to proceed by the `allow_save` timer
-        # setting `save_allowed` after 0.5 seconds.
+        lock_wait(2)
+        # At this point, the thread is pausing for 0.5 seconds, so now attempt
+        # to modify object before update_or_create() calls save(). This should
+        # be blocked until after the save().
         Person.objects.filter(first_name="John").update(last_name="NotLennon")
         after_update = datetime.now()
-        # Wait for thread to finish.
+        # Wait for thread to finish
         t.join()
         # Check call to update_or_create() succeeded and the subsequent
         # (blocked) call to update().
         updated_person = Person.objects.get(first_name="John")
-        # Confirm update_or_create() performed an update.
-        self.assertEqual(updated_person.birthday, date(1940, 10, 10))
-        # Confirm update() was the last statement to run.
-        self.assertEqual(updated_person.last_name, "NotLennon")
-        # Confirm update() blocked at least the duration of the timer.
-        self.assertGreater(after_update - before_start, timedelta(seconds=0.5))
+        self.assertEqual(
+            updated_person.birthday, date(1940, 10, 10)
+        )  # set by update_or_create()
+        self.assertEqual(updated_person.last_name, "NotLennon")  # set by update()
+        self.assertGreater(after_update - before_start, timedelta(seconds=1))
 
 
 class InvalidCreateArgumentsTests(TransactionTestCase):
@@ -778,12 +694,6 @@ class InvalidCreateArgumentsTests(TransactionTestCase):
     def test_update_or_create_with_invalid_defaults(self):
         with self.assertRaisesMessage(FieldError, self.msg):
             Thing.objects.update_or_create(name="a", defaults={"nonexistent": "b"})
-
-    def test_update_or_create_with_invalid_create_defaults(self):
-        with self.assertRaisesMessage(FieldError, self.msg):
-            Thing.objects.update_or_create(
-                name="a", create_defaults={"nonexistent": "b"}
-            )
 
     def test_update_or_create_with_invalid_kwargs(self):
         with self.assertRaisesMessage(FieldError, self.bad_field_msg):

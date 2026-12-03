@@ -1,5 +1,4 @@
 import pkgutil
-from functools import cached_property
 from importlib import import_module
 
 from django.conf import settings
@@ -8,6 +7,7 @@ from django.core.exceptions import ImproperlyConfigured
 # For backwards compatibility with Django < 3.2
 from django.utils.connection import ConnectionDoesNotExist  # NOQA: F401
 from django.utils.connection import BaseConnectionHandler
+from django.utils.functional import cached_property
 from django.utils.module_loading import import_string
 
 DEFAULT_DB_ALIAS = "default"
@@ -63,9 +63,6 @@ class DatabaseErrorWrapper:
         It must have a Database attribute defining PEP-249 exceptions.
         """
         self.wrapper = wrapper
-
-    def __del__(self):
-        del self.wrapper
 
     def __enter__(self):
         pass
@@ -224,8 +221,7 @@ class ConnectionRouter:
                 try:
                     method = getattr(router, action)
                 except AttributeError:
-                    # If the router doesn't have a method, skip to the next
-                    # one.
+                    # If the router doesn't have a method, skip to the next one.
                     pass
                 else:
                     chosen_db = method(model, **hints)

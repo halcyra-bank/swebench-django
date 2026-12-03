@@ -5,7 +5,6 @@ from datetime import date, datetime
 from django.core.exceptions import FieldError
 from django.db import connection, models
 from django.db.models.fields.related_lookups import RelatedGreaterThan
-from django.db.models.functions import Lower
 from django.db.models.lookups import EndsWith, StartsWith
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.utils import register_lookup
@@ -18,15 +17,15 @@ class Div3Lookup(models.Lookup):
     lookup_name = "div3"
 
     def as_sql(self, compiler, connection):
-        lhs, lhs_params = self.process_lhs(compiler, connection)
+        lhs, params = self.process_lhs(compiler, connection)
         rhs, rhs_params = self.process_rhs(compiler, connection)
-        params = (*lhs_params, *rhs_params)
+        params.extend(rhs_params)
         return "(%s) %%%% 3 = %s" % (lhs, rhs), params
 
     def as_oracle(self, compiler, connection):
-        lhs, lhs_params = self.process_lhs(compiler, connection)
+        lhs, params = self.process_lhs(compiler, connection)
         rhs, rhs_params = self.process_rhs(compiler, connection)
-        params = (*lhs_params, *rhs_params)
+        params.extend(rhs_params)
         return "mod(%s, 3) = %s" % (lhs, rhs), params
 
 
@@ -119,7 +118,7 @@ class YearLte(models.lookups.LessThanOrEqual):
         real_lhs = self.lhs.lhs
         lhs_sql, params = self.process_lhs(compiler, connection, real_lhs)
         rhs_sql, rhs_params = self.process_rhs(compiler, connection)
-        params = (*params, *rhs_params)
+        params.extend(rhs_params)
         # Build SQL where the integer year is concatenated with last month
         # and day, then convert that to date. (We try to have SQL like:
         #     WHERE somecol <= '2013-12-31')
@@ -239,49 +238,15 @@ class LookupTests(TestCase):
     def test_custom_name_lookup(self):
         a1 = Author.objects.create(name="a1", birthdate=date(1981, 2, 16))
         Author.objects.create(name="a2", birthdate=date(2012, 2, 29))
-        with (
-            register_lookup(models.DateField, YearTransform),
-            register_lookup(models.DateField, YearTransform, lookup_name="justtheyear"),
-            register_lookup(YearTransform, Exactly),
-            register_lookup(YearTransform, Exactly, lookup_name="isactually"),
+        with register_lookup(models.DateField, YearTransform), register_lookup(
+            models.DateField, YearTransform, lookup_name="justtheyear"
+        ), register_lookup(YearTransform, Exactly), register_lookup(
+            YearTransform, Exactly, lookup_name="isactually"
         ):
             qs1 = Author.objects.filter(birthdate__testyear__exactly=1981)
             qs2 = Author.objects.filter(birthdate__justtheyear__isactually=1981)
             self.assertSequenceEqual(qs1, [a1])
             self.assertSequenceEqual(qs2, [a1])
-
-    def test_custom_lookup_with_subquery(self):
-        class NotEqual(models.Lookup):
-            lookup_name = "ne"
-
-            def as_sql(self, compiler, connection):
-                lhs, lhs_params = self.process_lhs(compiler, connection)
-                rhs, rhs_params = self.process_rhs(compiler, connection)
-                # Although combining via (*lhs_params, *rhs_params) would be
-                # more resilient, the "simple" way works too.
-                params = lhs_params + rhs_params
-                return "%s <> %s" % (lhs, rhs), params
-
-        author = Author.objects.create(name="Isabella")
-
-        with register_lookup(models.Field, NotEqual):
-            qs = Author.objects.annotate(
-                unknown_age=models.Subquery(
-                    Author.objects.filter(age__isnull=True)
-                    .order_by("name")
-                    .values("name")[:1]
-                )
-            ).filter(unknown_age__ne="Plato")
-            self.assertSequenceEqual(qs, [author])
-
-            qs = Author.objects.annotate(
-                unknown_age=Lower(
-                    Author.objects.filter(age__isnull=True)
-                    .order_by("name")
-                    .values("name")[:1]
-                )
-            ).filter(unknown_age__ne="plato")
-            self.assertSequenceEqual(qs, [author])
 
     def test_custom_exact_lookup_none_rhs(self):
         """
@@ -495,7 +460,9 @@ class YearLteTests(TestCase):
 
     def setUp(self):
         models.DateField.register_lookup(YearTransform)
-        self.addCleanup(models.DateField._unregister_lookup, YearTransform)
+
+    def tearDown(self):
+        models.DateField._unregister_lookup(YearTransform)
 
     @unittest.skipUnless(
         connection.vendor == "postgresql", "PostgreSQL specific SQL used"
@@ -552,8 +519,7 @@ class YearLteTests(TestCase):
 
     def test_custom_implementation_year_exact(self):
         try:
-            # Two ways to add a customized implementation for different
-            # backends:
+            # Two ways to add a customized implementation for different backends:
             # First is MonkeyPatch of the class.
             def as_custom_sql(self, compiler, connection):
                 lhs_sql, lhs_params = self.process_lhs(
@@ -649,10 +615,6 @@ class LookupTransformCallOrderTests(SimpleTestCase):
             )
             TrackCallsYearTransform.call_order = []
             # junk transform - tries transform only, then fails
-            msg = (
-                "Unsupported lookup 'junk__more_junk' for IntegerField or join"
-                " on the field not permitted."
-            )
             with self.assertRaisesMessage(FieldError, msg):
                 Author.objects.filter(birthdate__testyear__junk__more_junk=2012)
             self.assertEqual(TrackCallsYearTransform.call_order, ["transform"])
@@ -666,7 +628,7 @@ class LookupTransformCallOrderTests(SimpleTestCase):
             self.assertEqual(TrackCallsYearTransform.call_order, ["lookup"])
 
 
-class CustomizedMethodsTests(SimpleTestCase):
+class CustomisedMethodsTests(SimpleTestCase):
     def test_overridden_get_lookup(self):
         q = CustomModel.objects.filter(field__lookupfunc_monkeys=3)
         self.assertIn("monkeys()", str(q.query))

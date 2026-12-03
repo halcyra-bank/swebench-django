@@ -3,6 +3,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+
     dependencies = []
 
     operations = [
@@ -11,7 +12,7 @@ class Migration(migrations.Migration):
             fields=[
                 (
                     "id",
-                    models.BigAutoField(
+                    models.AutoField(
                         verbose_name="ID",
                         serialize=False,
                         auto_created=True,
@@ -20,7 +21,9 @@ class Migration(migrations.Migration):
                 ),
                 (
                     "field",
-                    django.contrib.postgres.fields.ArrayField(models.IntegerField()),
+                    django.contrib.postgres.fields.ArrayField(
+                        models.IntegerField(), size=None
+                    ),
                 ),
             ],
             options={},

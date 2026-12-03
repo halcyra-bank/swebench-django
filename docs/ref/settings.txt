@@ -33,8 +33,8 @@ a model object and return its URL. This is a way of inserting or overriding
 ``get_absolute_url()`` methods on a per-installation basis. Example::
 
     ABSOLUTE_URL_OVERRIDES = {
-        "blogs.blog": lambda o: "/blogs/%s/" % o.slug,
-        "news.story": lambda o: "/stories/%s/%s/" % (o.pub_year, o.slug),
+        'blogs.blog': lambda o: "/blogs/%s/" % o.slug,
+        'news.story': lambda o: "/stories/%s/%s/" % (o.pub_year, o.slug),
     }
 
 The model name used in this setting should be all lowercase, regardless of the
@@ -52,17 +52,9 @@ A list of all the people who get code error notifications. When
 is configured in :setting:`LOGGING` (done by default), Django emails these
 people the details of exceptions raised in the request/response cycle.
 
-Each item in the list should be an email address string or
-:class:`~email.headerregistry.Address` object. Example::
+Each item in the list should be a tuple of (Full name, email address). Example::
 
-    ADMINS = ["john@example.com", '"Ng, Mary" <mary@example.com>']
-
-To safely build an address with a display name from variable content, see
-:ref:`formatting-addresses`.
-
-.. versionchanged:: 6.2
-
-    Support for :class:`~email.headerregistry.Address` objects was added.
+    [('John', 'john@example.com'), ('Mary', 'mary@example.com')]
 
 .. setting:: ALLOWED_HOSTS
 
@@ -94,7 +86,7 @@ strips when performing host validation.
 
 If the ``Host`` header (or ``X-Forwarded-Host`` if
 :setting:`USE_X_FORWARDED_HOST` is enabled) does not match any value in this
-list, the :meth:`django.http.HttpRequest.get_host` method will raise
+list, the :meth:`django.http.HttpRequest.get_host()` method will raise
 :exc:`~django.core.exceptions.SuspiciousOperation`.
 
 When :setting:`DEBUG` is ``True`` and ``ALLOWED_HOSTS`` is empty, the host
@@ -103,7 +95,7 @@ is validated against ``['.localhost', '127.0.0.1', '[::1]']``.
 ``ALLOWED_HOSTS`` is also :ref:`checked when running tests
 <topics-testing-advanced-multiple-hosts>`.
 
-This validation only applies via :meth:`~django.http.HttpRequest.get_host`;
+This validation only applies via :meth:`~django.http.HttpRequest.get_host()`;
 if your code accesses the ``Host`` header directly from ``request.META`` you
 are bypassing this security protection.
 
@@ -131,8 +123,8 @@ The :setting:`APPEND_SLASH` setting is only used if
 Default::
 
     {
-        "default": {
-            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
         }
     }
 
@@ -172,13 +164,18 @@ backend class (i.e. ``mypackage.backends.whatever.WhateverCache``).
 ``KEY_FUNCTION``
 ~~~~~~~~~~~~~~~~
 
-A string containing a dotted path to a function (or any callable) that defines
-how to compose a key, prefix, and version into a final cache key. The default
-function converts the components to strings and joins them with colons, as
-shown in the :ref:`cache documentation <cache_key_transformation>`.
+A string containing a dotted path to a function (or any callable) that defines how to
+compose a prefix, version and key into a final cache key. The default
+implementation is equivalent to the function::
+
+    def make_key(key, key_prefix, version):
+        return ':'.join([key_prefix, str(version), key])
 
 You may use any key function you want, as long as it has the same
 argument signature.
+
+See the :ref:`cache documentation <cache_key_transformation>` for more
+information.
 
 .. setting:: CACHES-KEY_PREFIX
 
@@ -204,9 +201,9 @@ file system cache, a host and port for a memcache server, or an identifying
 name for a local memory cache. e.g.::
 
     CACHES = {
-        "default": {
-            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-            "LOCATION": "/var/tmp/django_cache",
+        'default': {
+            'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+            'LOCATION': '/var/tmp/django_cache',
         }
     }
 
@@ -276,8 +273,8 @@ See :doc:`/topics/cache`.
 
 Default: ``600``
 
-The default integer number of seconds to cache a page for the
-:ref:`cache middleware <the-per-site-cache>`.
+The default number of seconds to cache a page for the :ref:`cache middleware
+<the-per-site-cache>`.
 
 See :doc:`/topics/cache`.
 
@@ -310,9 +307,9 @@ keep the cookies in-memory instead of on persistent storage.
 
 Default: ``None``
 
-The domain to be used when setting the CSRF cookie. This can be useful for
+The domain to be used when setting the CSRF cookie.  This can be useful for
 easily allowing cross-subdomain requests to be excluded from the normal cross
-site request forgery protection. It should be set to a string such as
+site request forgery protection.  It should be set to a string such as
 ``".example.com"`` to allow a POST request from a form on one subdomain to be
 accepted by a view served from another subdomain.
 
@@ -425,7 +422,8 @@ A dotted path to the view function to be used when an incoming request is
 rejected by the :doc:`CSRF protection </ref/csrf>`. The function should have
 this signature::
 
-    def csrf_failure(request, reason=""): ...
+    def csrf_failure(request, reason=""):
+        ...
 
 where ``reason`` is a short message (intended for developers or logging, not
 for end users) indicating the reason the request was rejected. It should return
@@ -462,9 +460,9 @@ A list of trusted origins for unsafe requests (e.g. ``POST``).
 For requests that include the ``Origin`` header, Django's CSRF protection
 requires that header match the origin present in the ``Host`` header.
 
-For a secure (determined by :meth:`~django.http.HttpRequest.is_secure`) unsafe
-request that doesn't include the ``Origin`` header, the request must include a
-``Referer`` header that matches the origin in the ``Host`` header.
+For a :meth:`secure <django.http.HttpRequest.is_secure>` unsafe
+request that doesn't include the ``Origin`` header, the request must have a
+``Referer`` header that matches the origin present in the ``Host`` header.
 
 These checks prevent, for example, a ``POST`` request from
 ``subdomain.example.com`` from succeeding against ``api.example.com``. If you
@@ -494,9 +492,9 @@ The simplest possible settings file is for a single-database setup using
 SQLite. This can be configured using the following::
 
     DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": "mydatabase",
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': 'mydatabase',
         }
     }
 
@@ -506,13 +504,13 @@ the :setting:`ENGINE <DATABASE-ENGINE>` setting below on how to specify
 other database types. This example is for PostgreSQL::
 
     DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.postgresql",
-            "NAME": "mydatabase",
-            "USER": "mydatabaseuser",
-            "PASSWORD": "mypassword",
-            "HOST": "127.0.0.1",
-            "PORT": "5432",
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': 'mydatabase',
+            'USER': 'mydatabaseuser',
+            'PASSWORD': 'mypassword',
+            'HOST': '127.0.0.1',
+            'PORT': '5432',
         }
     }
 
@@ -569,7 +567,7 @@ localhost. Not used with SQLite.
 If this value starts with a forward slash (``'/'``) and you're using MySQL,
 MySQL will connect via a Unix socket to the specified socket. For example::
 
-    "HOST": "/var/run/mysql"
+    "HOST": '/var/run/mysql'
 
 If you're using MySQL and this value *doesn't* start with a forward slash, then
 this value is assumed to be the host.
@@ -665,10 +663,8 @@ A string representing the time zone for this database connection or ``None``.
 This inner option of the :setting:`DATABASES` setting accepts the same values
 as the general :setting:`TIME_ZONE` setting.
 
-When :setting:`USE_TZ` is ``True``, reading datetimes from the database
-returns aware datetimes with the timezone set to this option's value if not
-``None``, or to UTC otherwise.
-
+When :setting:`USE_TZ` is ``True`` and this option is set, reading datetimes
+from the database returns aware datetimes in this time zone instead of UTC.
 When :setting:`USE_TZ` is ``False``, it is an error to set this option.
 
 * If the database backend doesn't support time zones (e.g. SQLite, MySQL,
@@ -691,18 +687,13 @@ When :setting:`USE_TZ` is ``False``, it is an error to set this option.
     third-party systems connect to the same database and expect to find
     datetimes in local time, then you must set this option.
 
-* If the database backend supports time zones (e.g., PostgreSQL), then the
-  database connection's time zone is set to this value.
+* If the database backend supports time zones (e.g. PostgreSQL), the
+  ``TIME_ZONE`` option is very rarely needed. It can be changed at any time;
+  the database takes care of converting datetimes to the desired time zone.
 
-  Although setting the ``TIME_ZONE`` option is very rarely needed, there are
-  situations where it becomes necessary. Specifically, it's recommended to
-  match the general :setting:`TIME_ZONE` setting when dealing with raw queries
-  involving date/time functions like PostgreSQL's ``date_trunc()`` or
-  ``generate_series()``, especially when generating time-based series that
-  transition daylight savings.
-
-  This value can be changed at any time, the database will handle the
-  conversion of datetimes to the configured time zone.
+  Setting the time zone of the database connection may be useful for running
+  raw SQL queries involving date/time functions provided by the database, such
+  as ``date_trunc``, because their results depend on the time zone.
 
   However, this has a downside: receiving all datetimes in local time makes
   datetime arithmetic more tricky — you must account for possible offset
@@ -746,12 +737,12 @@ creation and use of test databases, see :ref:`the-test-database`.
 Here's an example with a test database configuration::
 
     DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.postgresql",
-            "USER": "mydatabaseuser",
-            "NAME": "mydatabase",
-            "TEST": {
-                "NAME": "mytestdatabase",
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'USER': 'mydatabaseuser',
+            'NAME': 'mydatabase',
+            'TEST': {
+                'NAME': 'mytestdatabase',
             },
         },
     }
@@ -1039,23 +1030,16 @@ Default: ``2621440`` (i.e. 2.5 MB).
 
 The maximum size in bytes that a request body may be before a
 :exc:`~django.core.exceptions.SuspiciousOperation` (``RequestDataTooBig``) is
-raised. The size check occurs when you access ``request.body`` or
-``request.POST``. For ``request.POST``, the size check uses the total request
-size without the file upload data (``request.FILES``). For ``request.body``,
-the size check uses the total raw request payload. The payload includes the
-file upload data. You can set this to ``None`` to disable the check.
-Applications that are expected to receive unusually large form posts should
-tune this setting.
+raised. The check is done when accessing ``request.body`` or ``request.POST``
+and is calculated against the total request size excluding any file upload
+data. You can set this to ``None`` to disable the check. Applications that are
+expected to receive unusually large form posts should tune this setting.
 
-Under ASGI, the entire request may be spooled to disk before this limit is
-enforced. Therefore, it is strongly recommended to place additional protections
-in front of Django which limit the entire request payload.
-
-The amount of request data is correlated to the amount of memory or storage
-needed to process the request and populate the GET and POST dictionaries.
-Large requests could be used as a denial-of-service attack vector if left
-unchecked. Since web servers don't typically perform deep request inspection,
-it's not possible to perform a similar check at that level.
+The amount of request data is correlated to the amount of memory needed to
+process the request and populate the GET and POST dictionaries. Large requests
+could be used as a denial-of-service attack vector if left unchecked. Since web
+servers don't typically perform deep request inspection, it's not possible to
+perform a similar check at that level.
 
 See also :setting:`FILE_UPLOAD_MAX_MEMORY_SIZE`.
 
@@ -1077,26 +1061,6 @@ process the request and populate the GET and POST dictionaries. Large requests
 could be used as a denial-of-service attack vector if left unchecked. Since web
 servers don't typically perform deep request inspection, it's not possible to
 perform a similar check at that level.
-
-.. setting:: DATA_UPLOAD_MAX_NUMBER_FILES
-
-``DATA_UPLOAD_MAX_NUMBER_FILES``
---------------------------------
-
-Default: ``100``
-
-The maximum number of files that may be received via POST in a
-``multipart/form-data`` encoded request before a
-:exc:`~django.core.exceptions.SuspiciousOperation` (``TooManyFiles``) is
-raised. You can set this to ``None`` to disable the check. Applications that
-are expected to receive an unusually large number of file fields should tune
-this setting.
-
-The number of accepted files is correlated to the amount of time and memory
-needed to process the request. Large requests could be used as a
-denial-of-service attack vector if left unchecked. Since web servers don't
-typically perform deep request inspection, it's not possible to perform a
-similar check at that level.
 
 .. setting:: DATABASE_ROUTERS
 
@@ -1122,8 +1086,7 @@ The default formatting to use for displaying date fields in any part of the
 system. Note that the locale-dictated format has higher precedence and will be
 applied instead. See :tfilter:`allowed date format strings <date>`.
 
-See also :setting:`DATETIME_FORMAT`, :setting:`TIME_FORMAT` and
-:setting:`SHORT_DATE_FORMAT`.
+See also :setting:`DATETIME_FORMAT`, :setting:`TIME_FORMAT` and :setting:`SHORT_DATE_FORMAT`.
 
 .. setting:: DATE_INPUT_FORMATS
 
@@ -1133,17 +1096,17 @@ See also :setting:`DATETIME_FORMAT`, :setting:`TIME_FORMAT` and
 Default::
 
     [
-        "%Y-%m-%d",  # '2006-10-25'
-        "%m/%d/%Y",  # '10/25/2006'
-        "%m/%d/%y",  # '10/25/06'
-        "%b %d %Y",  # 'Oct 25 2006'
-        "%b %d, %Y",  # 'Oct 25, 2006'
-        "%d %b %Y",  # '25 Oct 2006'
-        "%d %b, %Y",  # '25 Oct, 2006'
-        "%B %d %Y",  # 'October 25 2006'
-        "%B %d, %Y",  # 'October 25, 2006'
-        "%d %B %Y",  # '25 October 2006'
-        "%d %B, %Y",  # '25 October, 2006'
+        '%Y-%m-%d',  # '2006-10-25'
+        '%m/%d/%Y',  # '10/25/2006'
+        '%m/%d/%y',  # '10/25/06'
+        '%b %d %Y',  # 'Oct 25 2006'
+        '%b %d, %Y',  # 'Oct 25, 2006'
+        '%d %b %Y',  # '25 Oct 2006'
+        '%d %b, %Y',  # '25 Oct, 2006'
+        '%B %d %Y',  # 'October 25 2006'
+        '%B %d, %Y',  # 'October 25, 2006'
+        '%d %B %Y',  # '25 October 2006'
+        '%d %B, %Y',  # '25 October, 2006'
     ]
 
 A list of formats that will be accepted when inputting data on a date field.
@@ -1167,8 +1130,7 @@ The default formatting to use for displaying datetime fields in any part of the
 system. Note that the locale-dictated format has higher precedence and will be
 applied instead. See :tfilter:`allowed date format strings <date>`.
 
-See also :setting:`DATE_FORMAT`, :setting:`TIME_FORMAT` and
-:setting:`SHORT_DATETIME_FORMAT`.
+See also :setting:`DATE_FORMAT`, :setting:`TIME_FORMAT` and :setting:`SHORT_DATETIME_FORMAT`.
 
 .. setting:: DATETIME_INPUT_FORMATS
 
@@ -1178,15 +1140,15 @@ See also :setting:`DATE_FORMAT`, :setting:`TIME_FORMAT` and
 Default::
 
     [
-        "%Y-%m-%d %H:%M:%S",  # '2006-10-25 14:30:59'
-        "%Y-%m-%d %H:%M:%S.%f",  # '2006-10-25 14:30:59.000200'
-        "%Y-%m-%d %H:%M",  # '2006-10-25 14:30'
-        "%m/%d/%Y %H:%M:%S",  # '10/25/2006 14:30:59'
-        "%m/%d/%Y %H:%M:%S.%f",  # '10/25/2006 14:30:59.000200'
-        "%m/%d/%Y %H:%M",  # '10/25/2006 14:30'
-        "%m/%d/%y %H:%M:%S",  # '10/25/06 14:30:59'
-        "%m/%d/%y %H:%M:%S.%f",  # '10/25/06 14:30:59.000200'
-        "%m/%d/%y %H:%M",  # '10/25/06 14:30'
+        '%Y-%m-%d %H:%M:%S',     # '2006-10-25 14:30:59'
+        '%Y-%m-%d %H:%M:%S.%f',  # '2006-10-25 14:30:59.000200'
+        '%Y-%m-%d %H:%M',        # '2006-10-25 14:30'
+        '%m/%d/%Y %H:%M:%S',     # '10/25/2006 14:30:59'
+        '%m/%d/%Y %H:%M:%S.%f',  # '10/25/2006 14:30:59.000200'
+        '%m/%d/%Y %H:%M',        # '10/25/2006 14:30'
+        '%m/%d/%y %H:%M:%S',     # '10/25/06 14:30:59'
+        '%m/%d/%y %H:%M:%S.%f',  # '10/25/06 14:30:59.000200'
+        '%m/%d/%y %H:%M',        # '10/25/06 14:30'
     ]
 
 A list of formats that will be accepted when inputting data on a datetime
@@ -1245,7 +1207,7 @@ requests being returned as "Bad Request (400)".
 
 .. note::
 
-    The default :file:`settings.py` file created by :cli:`django
+    The default :file:`settings.py` file created by :djadmin:`django-admin
     startproject <startproject>` sets ``DEBUG = True`` for convenience.
 
 .. setting:: DEBUG_PROPAGATE_EXCEPTIONS
@@ -1285,7 +1247,7 @@ See also :setting:`NUMBER_GROUPING`, :setting:`THOUSAND_SEPARATOR` and
 ``DEFAULT_AUTO_FIELD``
 ----------------------
 
-Default: ``'``:class:`django.db.models.BigAutoField`\ ``'``
+Default: ``'``:class:`django.db.models.AutoField`\ ``'``
 
 Default primary key field type to use for models that don't have a field with
 :attr:`primary_key=True <django.db.models.Field.primary_key>`.
@@ -1347,6 +1309,22 @@ Default exception reporter filter class to be used if none has been assigned to
 the :class:`~django.http.HttpRequest` instance yet.
 See :ref:`Filtering error reports<filtering-error-reports>`.
 
+.. setting:: DEFAULT_FILE_STORAGE
+
+``DEFAULT_FILE_STORAGE``
+------------------------
+
+Default: ``'``:class:`django.core.files.storage.FileSystemStorage`\ ``'``
+
+Default file storage class to be used for any file-related operations that don't
+specify a particular storage system. See :doc:`/topics/files`.
+
+.. deprecated:: 4.2
+
+    This setting is deprecated. Starting with Django 4.2, default file storage
+    engine can be configured with the :setting:`STORAGES` setting under the
+    ``default`` key.
+
 .. setting:: DEFAULT_FROM_EMAIL
 
 ``DEFAULT_FROM_EMAIL``
@@ -1354,19 +1332,9 @@ See :ref:`Filtering error reports<filtering-error-reports>`.
 
 Default: ``'webmaster@localhost'``
 
-Default email address for automated correspondence from the site manager(s).
-This address is used in the ``From:`` header of outgoing emails and can take
-any format valid in the chosen email sending protocol.
-
-This doesn't affect error messages sent to :setting:`ADMINS` and
-:setting:`MANAGERS`. See :setting:`SERVER_EMAIL` for that.
-
-To build an address with a display name from variable content, see
-:ref:`formatting-addresses`.
-
-.. versionchanged:: 6.2
-
-    Support for :class:`~email.headerregistry.Address` objects was added.
+Default email address to use for various automated correspondence from the
+site manager(s). This doesn't include error messages sent to :setting:`ADMINS`
+and :setting:`MANAGERS`; for that, see :setting:`SERVER_EMAIL`.
 
 .. setting:: DEFAULT_INDEX_TABLESPACE
 
@@ -1405,18 +1373,10 @@ This is only used if ``CommonMiddleware`` is installed (see
 ``EMAIL_BACKEND``
 -----------------
 
-Default: ``'``:ref:`django.core.mail.backends.smtp.EmailBackend
-<topic-email-smtp-backend>`\ ``'``
+Default: ``'``:class:`django.core.mail.backends.smtp.EmailBackend`\ ``'``
 
 The backend to use for sending emails. For the list of available backends see
-:ref:`topic-email-backends`.
-
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is :setting:`BACKEND <MAILERS-BACKEND>` in the
-    :setting:`MAILERS` ``"default"`` configuration. See
-    :ref:`migrating-to-mailers`.
+:doc:`/topics/email`.
 
 .. setting:: EMAIL_FILE_PATH
 
@@ -1428,13 +1388,6 @@ Default: Not defined
 The directory used by the :ref:`file email backend <topic-email-file-backend>`
 to store output files.
 
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"file_path"`` under :setting:`OPTIONS <MAILERS-OPTIONS>`
-    in a :setting:`MAILERS` definition that uses the file email backend. See
-    :ref:`migrating-to-mailers`.
-
 .. setting:: EMAIL_HOST
 
 ``EMAIL_HOST``
@@ -1445,13 +1398,6 @@ Default: ``'localhost'``
 The host to use for sending email.
 
 See also :setting:`EMAIL_PORT`.
-
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"host"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in a
-    :setting:`MAILERS` definition that uses the SMTP email backend. See
-    :ref:`migrating-to-mailers`.
 
 .. setting:: EMAIL_HOST_PASSWORD
 
@@ -1467,13 +1413,6 @@ Django won't attempt authentication.
 
 See also :setting:`EMAIL_HOST_USER`.
 
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"password"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
-    a :setting:`MAILERS` definition that uses the SMTP email backend. See
-    :ref:`migrating-to-mailers`.
-
 .. setting:: EMAIL_HOST_USER
 
 ``EMAIL_HOST_USER``
@@ -1486,13 +1425,6 @@ If empty, Django won't attempt authentication.
 
 See also :setting:`EMAIL_HOST_PASSWORD`.
 
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"username"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
-    a :setting:`MAILERS` definition that uses the SMTP email backend. See
-    :ref:`migrating-to-mailers`.
-
 .. setting:: EMAIL_PORT
 
 ``EMAIL_PORT``
@@ -1502,13 +1434,6 @@ Default: ``25``
 
 Port to use for the SMTP server defined in :setting:`EMAIL_HOST`.
 
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"port"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in a
-    :setting:`MAILERS` definition that uses the SMTP email backend. See
-    :ref:`migrating-to-mailers`.
-
 .. setting:: EMAIL_SUBJECT_PREFIX
 
 ``EMAIL_SUBJECT_PREFIX``
@@ -1516,9 +1441,9 @@ Port to use for the SMTP server defined in :setting:`EMAIL_HOST`.
 
 Default: ``'[Django] '``
 
-Subject-line prefix for email messages sent with
-``django.core.mail.mail_admins`` or ``django.core.mail.mail_managers``. You'll
-probably want to include the trailing space.
+Subject-line prefix for email messages sent with ``django.core.mail.mail_admins``
+or ``django.core.mail.mail_managers``. You'll probably want to include the
+trailing space.
 
 .. setting:: EMAIL_USE_LOCALTIME
 
@@ -1542,13 +1467,6 @@ This is used for explicit TLS connections, generally on port 587. If you are
 experiencing hanging connections, see the implicit TLS setting
 :setting:`EMAIL_USE_SSL`.
 
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"use_tls"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
-    a :setting:`MAILERS` definition that uses the SMTP email backend. See
-    :ref:`migrating-to-mailers`.
-
 .. setting:: EMAIL_USE_SSL
 
 ``EMAIL_USE_SSL``
@@ -1564,13 +1482,6 @@ see the explicit TLS setting :setting:`EMAIL_USE_TLS`.
 Note that :setting:`EMAIL_USE_TLS`/:setting:`EMAIL_USE_SSL` are mutually
 exclusive, so only set one of those settings to ``True``.
 
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"use_ssl"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
-    a :setting:`MAILERS` definition that uses the SMTP email backend. See
-    :ref:`migrating-to-mailers`.
-
 .. setting:: EMAIL_SSL_CERTFILE
 
 ``EMAIL_SSL_CERTFILE``
@@ -1578,31 +1489,9 @@ exclusive, so only set one of those settings to ``True``.
 
 Default: ``None``
 
-If :setting:`EMAIL_USE_SSL` or :setting:`EMAIL_USE_TLS` is ``True`` and the
-secure connection to the SMTP server requires client authentication, use this
-setting to specify the path to a PEM-formatted certificate chain file, which
-must be used in conjunction with :setting:`EMAIL_SSL_KEYFILE`.
-
-``EMAIL_SSL_CERTFILE`` should not be used with a self-signed server certificate
-or a certificate from a private certificate authority (CA). In such cases, the
-server's certificate (or the root certificate of the private CA) should be
-installed into the system's CA bundle. This can be done by following
-platform-specific instructions for installing a root CA certificate,
-or by using OpenSSL's ``SSL_CERT_FILE`` or ``SSL_CERT_DIR`` environment
-variables to specify a custom certificate bundle (if modifying the system
-bundle is not possible or desired).
-
-For more complex scenarios, the :ref:`SMTP EmailBackend
-<topic-email-smtp-backend>` can be subclassed to add root certificates to its
-``ssl_context`` using
-:meth:`python:ssl.SSLContext.load_verify_locations`.
-
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"ssl_certfile"`` under :setting:`OPTIONS
-    <MAILERS-OPTIONS>` in a :setting:`MAILERS` definition that uses the SMTP
-    email backend. See :ref:`migrating-to-mailers`.
+If :setting:`EMAIL_USE_SSL` or :setting:`EMAIL_USE_TLS` is ``True``, you can
+optionally specify the path to a PEM-formatted certificate chain file to use
+for the SSL connection.
 
 .. setting:: EMAIL_SSL_KEYFILE
 
@@ -1612,21 +1501,14 @@ For more complex scenarios, the :ref:`SMTP EmailBackend
 Default: ``None``
 
 If :setting:`EMAIL_USE_SSL` or :setting:`EMAIL_USE_TLS` is ``True``, you can
-optionally specify the path to a PEM-formatted private key file for client
-authentication of the SSL connection along with :setting:`EMAIL_SSL_CERTFILE`.
+optionally specify the path to a PEM-formatted private key file to use for the
+SSL connection.
 
-Note that setting :setting:`EMAIL_SSL_CERTFILE` and
-:setting:`EMAIL_SSL_KEYFILE` doesn't result in any certificate checking.
-They're passed to the underlying SSL connection. Please refer to the
-documentation of Python's :meth:`python:ssl.SSLContext.wrap_socket` function
-for details on how the certificate chain file and private key file are handled.
-
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"ssl_keyfile"`` under :setting:`OPTIONS <MAILERS-OPTIONS>`
-    in a :setting:`MAILERS` definition that uses the SMTP email backend. See
-    :ref:`migrating-to-mailers`.
+Note that setting :setting:`EMAIL_SSL_CERTFILE` and :setting:`EMAIL_SSL_KEYFILE`
+doesn't result in any certificate checking. They're passed to the underlying SSL
+connection. Please refer to the documentation of Python's
+:func:`python:ssl.wrap_socket` function for details on how the certificate chain
+file and private key file are handled.
 
 .. setting:: EMAIL_TIMEOUT
 
@@ -1638,13 +1520,6 @@ Default: ``None``
 Specifies a timeout in seconds for blocking operations like the connection
 attempt.
 
-.. deprecated:: 6.1
-
-    This setting is deprecated and will be removed in Django 2028. Its
-    replacement is ``"timeout"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
-    a :setting:`MAILERS` definition that uses the SMTP email backend. See
-    :ref:`migrating-to-mailers`.
-
 .. setting:: FILE_UPLOAD_HANDLERS
 
 ``FILE_UPLOAD_HANDLERS``
@@ -1653,14 +1528,14 @@ attempt.
 Default::
 
     [
-        "django.core.files.uploadhandler.MemoryFileUploadHandler",
-        "django.core.files.uploadhandler.TemporaryFileUploadHandler",
+        'django.core.files.uploadhandler.MemoryFileUploadHandler',
+        'django.core.files.uploadhandler.TemporaryFileUploadHandler',
     ]
 
 A list of handlers to use for uploading. Changing this setting allows complete
 customization -- even replacement -- of Django's upload process.
 
-See :ref:`file-upload-handlers` for details.
+See :doc:`/topics/files` for details.
 
 .. setting:: FILE_UPLOAD_MAX_MEMORY_SIZE
 
@@ -1670,7 +1545,7 @@ See :ref:`file-upload-handlers` for details.
 Default: ``2621440`` (i.e. 2.5 MB).
 
 The maximum size (in bytes) that an upload will be before it gets streamed to
-the file system. See :ref:`file-upload-handlers` for details.
+the file system. See :doc:`/topics/files` for details.
 
 See also :setting:`DATA_UPLOAD_MAX_MEMORY_SIZE`.
 
@@ -1681,24 +1556,15 @@ See also :setting:`DATA_UPLOAD_MAX_MEMORY_SIZE`.
 
 Default: ``None``
 
-The numeric mode (e.g. ``0o755``) to apply to directories created in the
-process of uploading files, including newly-created intermediate-level
-directories. As with Python's :func:`os.mkdir`, this mode is combined with the
-process's umask value.
-
-The mode of existing parent directories is not changed. Always prefix the mode
-with ``0o`` (see :setting:`FILE_UPLOAD_PERMISSIONS`).
-
-If ``None``, directories are created with the default :func:`os.mkdir` mode,
-``0o777``, which is also combined with the process's umask value.
+The numeric mode to apply to directories created in the process of uploading
+files.
 
 This setting also determines the default permissions for collected static
-directories when using the :cli:`collectstatic` management command. See
-:cli:`collectstatic` for details on overriding it.
+directories when using the :djadmin:`collectstatic` management command. See
+:djadmin:`collectstatic` for details on overriding it.
 
-.. versionchanged:: 6.2
-
-    The mode is now combined with the process's umask value.
+This value mirrors the functionality and caveats of the
+:setting:`FILE_UPLOAD_PERMISSIONS` setting.
 
 .. setting:: FILE_UPLOAD_PERMISSIONS
 
@@ -1719,8 +1585,8 @@ For security reasons, these permissions aren't applied to the temporary files
 that are stored in :setting:`FILE_UPLOAD_TEMP_DIR`.
 
 This setting also determines the default permissions for collected static files
-when using the :cli:`collectstatic` management command. See
-:cli:`collectstatic` for details on overriding it.
+when using the :djadmin:`collectstatic` management command. See
+:djadmin:`collectstatic` for details on overriding it.
 
 .. warning::
 
@@ -1730,12 +1596,6 @@ when using the :cli:`collectstatic` management command. See
     is very important: it indicates an octal number, which is the way that
     modes must be specified. If you try to use ``644``, you'll get totally
     incorrect behavior.
-
-.. admonition:: A numeric value trumps umask
-
-    When this setting has a numeric value (one you've set yourself, or the
-    default ``0o644``), this value will be used as is, and a umask will not
-    be applied to it. The umask will apply only if this setting is ``None``.
 
 .. setting:: FILE_UPLOAD_TEMP_DIR
 
@@ -1750,7 +1610,7 @@ If ``None``, Django will use the standard temporary directory for the operating
 system. For example, this will default to ``/tmp`` on \*nix-style operating
 systems.
 
-See :ref:`file-upload-handlers` for details.
+See :doc:`/topics/files` for details.
 
 .. setting:: FIRST_DAY_OF_WEEK
 
@@ -1792,9 +1652,9 @@ If not ``None``, this will be used as the value of the ``SCRIPT_NAME``
 environment variable in any HTTP request. This setting can be used to override
 the server-provided value of ``SCRIPT_NAME``, which may be a rewritten version
 of the preferred value or not supplied at all. It is also used by
-:func:`django.setup` to set the URL resolver script prefix outside of the
+:func:`django.setup()` to set the URL resolver script prefix outside of the
 request/response cycle (e.g. in management commands and standalone scripts) to
-generate correct URLs when ``FORCE_SCRIPT_NAME`` is provided.
+generate correct URLs when ``SCRIPT_NAME`` is not ``/``.
 
 .. setting:: FORM_RENDERER
 
@@ -1803,17 +1663,13 @@ generate correct URLs when ``FORCE_SCRIPT_NAME`` is provided.
 
 Default: ``'``:class:`django.forms.renderers.DjangoTemplates`\ ``'``
 
-The default class that renders forms and form widgets. It must implement
+The class that renders forms and form widgets. It must implement
 :ref:`the low-level render API <low-level-widget-render-api>`. Included form
 renderers are:
 
 * ``'``:class:`django.forms.renderers.DjangoTemplates`\ ``'``
 * ``'``:class:`django.forms.renderers.Jinja2`\ ``'``
 * ``'``:class:`django.forms.renderers.TemplatesSetting`\ ``'``
-
-Note that changing this setting affects all forms using the default renderer,
-including those in :doc:`the admin site </ref/contrib/admin/index>` or
-third-party packages.
 
 .. setting:: FORMAT_MODULE_PATH
 
@@ -1827,15 +1683,9 @@ for project locales. If not ``None``, Django will check for a ``formats.py``
 file, under the directory named as the current locale, and will use the
 formats defined in this file.
 
-The name of the directory containing the format definitions is expected to be
-named using :term:`locale name` notation, for example ``de``, ``pt_BR``,
-``en_US``, etc.
-
 For example, if :setting:`FORMAT_MODULE_PATH` is set to ``mysite.formats``,
 and current language is ``en`` (English), Django will expect a directory tree
-like:
-
-.. code-block:: text
+like::
 
     mysite/
         formats/
@@ -1847,8 +1697,8 @@ like:
 You can also set this setting to a list of Python paths, for example::
 
     FORMAT_MODULE_PATH = [
-        "mysite.formats",
-        "some_app.formats",
+        'mysite.formats',
+        'some_app.formats',
     ]
 
 When Django searches for a certain format, it will go through all given Python
@@ -1883,10 +1733,9 @@ Default: ``[]`` (Empty list)
 List of compiled regular expression objects describing URLs that should be
 ignored when reporting HTTP 404 errors via email (see
 :doc:`/howto/error-reporting`). Regular expressions are matched against
-request's full paths, as returned by
-:meth:`~django.http.HttpRequest.get_full_path` (including any query strings).
-Use this if your site does not provide a commonly requested file such as
-``favicon.ico`` or ``robots.txt``.
+:meth:`request's full paths <django.http.HttpRequest.get_full_path>` (including
+query string, if any). Use this if your site does not provide a commonly
+requested file such as ``favicon.ico`` or ``robots.txt``.
 
 This is only used if
 :class:`~django.middleware.common.BrokenLinkEmailsMiddleware` is enabled (see
@@ -1956,24 +1805,21 @@ A list of IP addresses, as strings, that:
 
 Default: ``'en-us'``
 
-A string representing the language code for this installation. This should be
-in standard :term:`language ID format <language code>`. For example, U.S.
-English is ``"en-us"``. See also the `list of language identifiers`_ and
+A string representing the language code for this installation. This should be in
+standard :term:`language ID format <language code>`. For example, U.S. English
+is ``"en-us"``. See also the `list of language identifiers`_ and
 :doc:`/topics/i18n/index`.
 
-It serves three purposes:
+:setting:`USE_I18N` must be active for this setting to have any effect.
+
+It serves two purposes:
 
 * If the locale middleware isn't in use, it decides which translation is served
   to all users.
-* If the locale middleware is active, it provides a fallback language in case
-  the user's preferred language can't be determined or is not supported by the
+* If the locale middleware is active, it provides a fallback language in case the
+  user's preferred language can't be determined or is not supported by the
   website. It also provides the fallback translation when a translation for a
   given literal doesn't exist for the user's preferred language.
-* If localization is explicitly disabled via the :tfilter:`unlocalize` filter
-  or the :ttag:`{% localize off %}<localize>` tag, it provides fallback
-  localization formats which will be applied instead. See
-  :ref:`controlling localization in templates <topic-l10n-templates>` for
-  details.
 
 See :ref:`how-django-discovers-language-preference` for more details.
 
@@ -2040,19 +1886,19 @@ application). See :doc:`/topics/i18n/index`.
 
 Default: ``'/'``
 
-The path set on the language cookie. This should either match the URL path of
-your Django installation or be a parent of that path.
+The path set on the language cookie. This should either match the URL path of your
+Django installation or be a parent of that path.
 
 This is useful if you have multiple Django instances running under the same
 hostname. They can use different cookie paths and each instance will only see
 its own language cookie.
 
 Be cautious when updating this setting on a production site. If you update this
-setting to use a deeper path than it previously used, existing user cookies
-that have the old path will not be updated. This will result in site users
-being unable to switch the language as long as these cookies persist. The only
-safe and reliable option to perform the switch is to change the language cookie
-name permanently (via the :setting:`LANGUAGE_COOKIE_NAME` setting), and to add
+setting to use a deeper path than it previously used, existing user cookies that
+have the old path will not be updated. This will result in site users being
+unable to switch the language as long as these cookies persist. The only safe
+and reliable option to perform the switch is to change the language cookie name
+permanently (via the :setting:`LANGUAGE_COOKIE_NAME` setting), and to add
 a middleware that copies the value from the old cookie to a new one and then
 deletes the one.
 
@@ -2063,8 +1909,8 @@ deletes the one.
 
 Default: ``None``
 
-The value of the `SameSite`_ flag on the language cookie. This flag prevents
-the cookie from being sent in cross-site requests.
+The value of the `SameSite`_ flag on the language cookie. This flag prevents the
+cookie from being sent in cross-site requests.
 
 See :setting:`SESSION_COOKIE_SAMESITE` for details about ``SameSite``.
 
@@ -2089,7 +1935,7 @@ and including a copy here would inevitably become rapidly out of date. You can
 see the current list of translated languages by looking in
 :source:`django/conf/global_settings.py`.
 
-The list is a list of 2-tuples in the format
+The list is a list of two-tuples in the format
 (:term:`language code<language code>`, ``language name``) -- for example,
 ``('ja', 'Japanese')``.
 This specifies which languages are available for language selection. See
@@ -2107,8 +1953,8 @@ Here's a sample settings file::
     from django.utils.translation import gettext_lazy as _
 
     LANGUAGES = [
-        ("de", _("German")),
-        ("en", _("English")),
+        ('de', _('German')),
+        ('en', _('English')),
     ]
 
 .. setting:: LANGUAGES_BIDI
@@ -2141,13 +1987,12 @@ See :ref:`how-django-discovers-translations`.
 Example::
 
     LOCALE_PATHS = [
-        "/home/www/project/common_files/locale",
-        "/var/local/translations/locale",
+        '/home/www/project/common_files/locale',
+        '/var/local/translations/locale',
     ]
 
-Django will look within each of these paths for the
-``<locale_code>/LC_MESSAGES`` directories containing the actual translation
-files.
+Django will look within each of these paths for the ``<locale_code>/LC_MESSAGES``
+directories containing the actual translation files.
 
 .. setting:: LOGGING
 
@@ -2181,82 +2026,6 @@ Django project. Points at an instance of Python's :ref:`dictConfig
 If you set :setting:`LOGGING_CONFIG` to ``None``, the logging
 configuration process will be skipped.
 
-.. setting:: MAILERS
-
-``MAILERS``
------------
-
-.. versionadded:: 6.1
-
-.. RemovedInDjango2028Warning: Update the default value to be ``{}``.
-
-Default: Not defined
-
-A dictionary containing the settings for all email backends to be used with
-Django. It is a nested dictionary that maps backend aliases to dictionaries
-containing each mailer's backend import path and configuration options.
-
-Example::
-
-    MAILERS = {
-        "default": {
-            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
-            "OPTIONS": {
-                "host": "smtp.example.net",
-            },
-        },
-        "newsletters": {
-            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
-            "OPTIONS": {
-                "host": "smtp.bulk-email-service.example.com",
-                "username": os.environ["BULK_EMAIL_SERVICE_ACCOUNT_ID"],
-                "password": os.environ["BULK_EMAIL_SERVICE_API_KEY"],
-                "use_tls": True,
-            },
-        },
-    }
-
-If you plan to send email through Django, configuring at least a ``"default"``
-mailer is recommended. Any number of additional mailers may also be specified.
-Depending on which backend is used, other options may be required.
-
-Setting ``MAILERS`` to an empty dictionary (``{}``) disables email sending and
-any attempt to send mail will raise ``MailerDoesNotExist``.
-
-See :ref:`topic-email-configuration` for more information.
-
-.. deprecated:: 6.1
-
-    In Django 2028, the default value will change from "Not defined" to ``{}``.
-    Until then, if ``MAILERS`` is not defined in the project's settings, Django
-    will create a ``"default"`` mailer using the :setting:`EMAIL_BACKEND`
-    setting. Projects can opt into the Django 2028 behavior at any time by
-    adding ``MAILERS`` and removing ``EMAIL_BACKEND`` from their settings. See
-    :ref:`migrating-to-mailers-settings`.
-
-.. setting:: MAILERS-BACKEND
-
-``BACKEND``
-~~~~~~~~~~~
-
-Default: ``"django.core.mail.backends.smtp.EmailBackend"``
-
-The Python import path to the email backend class. If ``"BACKEND"`` is omitted,
-Django's :ref:`topic-email-smtp-backend` is used.
-
-See :ref:`topic-email-backends` for a list of Django's built-in backends and
-pointers to community-maintained options.
-
-.. setting:: MAILERS-OPTIONS
-
-``OPTIONS``
-~~~~~~~~~~~
-
-Default: ``{}``
-
-Configuration parameters to pass to the email backend. The available and
-required options vary depending on the backend.
-
 .. setting:: MANAGERS
 
 ``MANAGERS``
@@ -2267,10 +2036,6 @@ Default: ``[]`` (Empty list)
 A list in the same format as :setting:`ADMINS` that specifies who should get
 broken link notifications when
 :class:`~django.middleware.common.BrokenLinkEmailsMiddleware` is enabled.
-
-.. versionchanged:: 6.2
-
-    Support for :class:`~email.headerregistry.Address` objects was added.
 
 .. setting:: MEDIA_ROOT
 
@@ -2311,7 +2076,7 @@ If you want to use ``{{ MEDIA_URL }}`` in your templates, add
 ``'django.template.context_processors.media'`` in the ``'context_processors'``
 option of :setting:`TEMPLATES`.
 
-Example: ``"https://media.example.com/"``
+Example: ``"http://media.example.com/"``
 
 .. warning::
 
@@ -2353,12 +2118,12 @@ the default package name for migration modules is ``migrations``.
 
 Example::
 
-    {"blog": "blog.db_migrations"}
+    {'blog': 'blog.db_migrations'}
 
 In this case, migrations pertaining to the ``blog`` app will be contained in
 the ``blog.db_migrations`` package.
 
-If you provide the ``app_label`` argument, :cli:`makemigrations` will
+If you provide the ``app_label`` argument, :djadmin:`makemigrations` will
 automatically create the package if it doesn't already exist.
 
 When you supply ``None`` as a value for an app, Django will consider the app as
@@ -2433,8 +2198,8 @@ See also :setting:`DECIMAL_SEPARATOR`, :setting:`THOUSAND_SEPARATOR` and
 
 Default: ``False``
 
-Whether to prepend the "www." subdomain to URLs that don't have it. This is
-only used if :class:`~django.middleware.common.CommonMiddleware` is installed
+Whether to prepend the "www." subdomain to URLs that don't have it. This is only
+used if :class:`~django.middleware.common.CommonMiddleware` is installed
 (see :doc:`/topics/http/middleware`). See also :setting:`APPEND_SLASH`.
 
 .. setting:: ROOT_URLCONF
@@ -2460,7 +2225,7 @@ A secret key for a particular Django installation. This is used to provide
 :doc:`cryptographic signing </topics/signing>`, and should be set to a unique,
 unpredictable value.
 
-:cli:`django startproject <startproject>` automatically adds a
+:djadmin:`django-admin startproject <startproject>` automatically adds a
 randomly-generated ``SECRET_KEY`` to each new project.
 
 Uses of the key shouldn't assume that it's text or bytes. Every use should go
@@ -2482,7 +2247,7 @@ The secret key is used for:
 * All :doc:`sessions </topics/http/sessions>` if you are using
   any other session backend than ``django.contrib.sessions.backends.cache``,
   or are using the default
-  :meth:`~django.contrib.auth.models.AbstractBaseUser.get_session_auth_hash`.
+  :meth:`~django.contrib.auth.models.AbstractBaseUser.get_session_auth_hash()`.
 * All :doc:`messages </ref/contrib/messages>` if you are using
   :class:`~django.contrib.messages.storage.cookie.CookieStorage` or
   :class:`~django.contrib.messages.storage.fallback.FallbackStorage`.
@@ -2498,7 +2263,7 @@ passwords of users and key rotation will not affect them.
 
 .. note::
 
-    The default :file:`settings.py` file created by :cli:`django
+    The default :file:`settings.py` file created by :djadmin:`django-admin
     startproject <startproject>` creates a unique ``SECRET_KEY`` for
     convenience.
 
@@ -2553,90 +2318,6 @@ Unless set to ``None``, the
 :ref:`cross-origin-opener-policy` header on all responses that do not already
 have it to the value provided.
 
-.. setting:: SECURE_CSP
-
-``SECURE_CSP``
---------------
-
-Default: ``{}``
-
-This setting defines the directives used by the
-:class:`~django.middleware.csp.ContentSecurityPolicyMiddleware`, which
-generates and adds a :ref:`Content-Security-Policy <csp-overview>` (CSP) header
-to all responses that do not already include one.
-
-The ``Content-Security-Policy`` header instructs browsers to restrict which
-resources a page is allowed to load. A properly configured CSP can block
-content that violates defined rules, helping prevent cross-site scripting (XSS)
-and other content injection attacks by explicitly declaring trusted sources for
-content such as scripts, styles, images, fonts, and more.
-
-The setting must be a mapping (typically a dictionary) of directive names to
-their values. Each key should be a valid CSP directive such as ``default-src``
-or ``script-src``. The corresponding value can be a list, tuple, or set of
-source expressions or URLs to allow for that directive. If a set is used, it
-will be automatically sorted to ensure consistent output in the generated
-headers.
-
-This example illustrates the expected structure, using the constants defined in
-:ref:`csp-constants`::
-
-    from django.utils.csp import CSP
-
-    SECURE_CSP = {
-        "default-src": [CSP.SELF],
-        "img-src": ["data:", CSP.SELF, "https://images.example.com"],
-        "frame-src": [CSP.NONE],
-    }
-
-.. admonition:: Directives validation
-
-   Django's CSP middleware helps construct and send the appropriate header
-   based on your settings, but it does **not validate** that the directives and
-   values conform to the CSP specification. It is your responsibility to ensure
-   that the configuration is syntactically and semantically correct. Use
-   browser developer tools or external CSP validators during development.
-
-   For a list of available directives and their values, refer to the `MDN
-   documentation on CSP directives
-   <https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy#directives>`_.
-
-
-.. setting:: SECURE_CSP_REPORT_ONLY
-
-``SECURE_CSP_REPORT_ONLY``
---------------------------
-
-Default: ``{}``
-
-This setting is just like :setting:`SECURE_CSP`, but instead of enforcing the
-policy, it instructs the
-:class:`~django.middleware.csp.ContentSecurityPolicyMiddleware` to apply a
-``Content-Security-Policy-Report-Only`` header to responses, which allows
-browsers to monitor and report policy violations without blocking content. This
-is useful for testing and refining a policy before enforcement.
-
-Most browsers log CSP violations to the developer console and can optionally
-send them to a reporting endpoint. To collect these reports, the ``report-uri``
-directive must be defined (see :ref:`csp-reports` for more details).
-
-As noted in the `MDN documentation on Content-Security-Policy-Report-Only
-<https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy-Report-Only>`_,
-the ``report-uri`` directive must be specified for reports to be sent;
-otherwise, the header has no reporting effect (other than logging to the
-browser's developer tools console).
-
-Following the example from the :setting:`SECURE_CSP` setting::
-
-    from django.utils.csp import CSP
-
-    SECURE_CSP_REPORT_ONLY = {
-        "default-src": [CSP.SELF],
-        "img-src": ["data:", CSP.SELF, "https://images.example.com"],
-        "frame-src": [CSP.NONE],
-        "report-uri": "/my-site/csp/reports/",
-    }
-
 .. setting:: SECURE_HSTS_INCLUDE_SUBDOMAINS
 
 ``SECURE_HSTS_INCLUDE_SUBDOMAINS``
@@ -2645,9 +2326,9 @@ Following the example from the :setting:`SECURE_CSP` setting::
 Default: ``False``
 
 If ``True``, the :class:`~django.middleware.security.SecurityMiddleware` adds
-the ``includeSubDomains`` directive to the
-:ref:`http-strict-transport-security` header. It has no effect unless
-:setting:`SECURE_HSTS_SECONDS` is set to a non-zero value.
+the ``includeSubDomains`` directive to the :ref:`http-strict-transport-security`
+header. It has no effect unless :setting:`SECURE_HSTS_SECONDS` is set to a
+non-zero value.
 
 .. warning::
     Setting this incorrectly can irreversibly (for the value of
@@ -2712,7 +2393,7 @@ Django whether the request came in via HTTPS, and set
 Set a tuple with two elements -- the name of the header to look for and the
 required value. For example::
 
-    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 This tells Django to trust the ``X-Forwarded-Proto`` header that comes from our
 proxy and that the request is guaranteed to be secure (i.e., it originally came
@@ -2756,8 +2437,8 @@ available in ``request.META``.)
 
 Default: ``[]`` (Empty list)
 
-If a URL path matches a regular expression in this list, the request will not
-be redirected to HTTPS. The
+If a URL path matches a regular expression in this list, the request will not be
+redirected to HTTPS. The
 :class:`~django.middleware.security.SecurityMiddleware` strips leading slashes
 from URL paths, so patterns shouldn't include them, e.g.
 ``SECURE_REDIRECT_EXEMPT = [r'^no-ssl/$', …]``. If
@@ -2782,8 +2463,8 @@ to the value provided.
 Default: ``None``
 
 If a string (e.g. ``secure.example.com``), all SSL redirects will be directed
-to this host rather than the originally-requested host (e.g.
-``www.example.com``). If :setting:`SECURE_SSL_REDIRECT` is ``False``, this
+to this host rather than the originally-requested host
+(e.g. ``www.example.com``). If :setting:`SECURE_SSL_REDIRECT` is ``False``, this
 setting has no effect.
 
 .. setting:: SECURE_SSL_REDIRECT
@@ -2817,7 +2498,7 @@ A dictionary of modules containing serializer definitions (provided as
 strings), keyed by a string identifier for that serialization type. For
 example, to define a YAML serializer, use::
 
-    SERIALIZATION_MODULES = {"yaml": "path.to.yaml_serializer"}
+    SERIALIZATION_MODULES = {'yaml': 'path.to.yaml_serializer'}
 
 .. setting:: SERVER_EMAIL
 
@@ -2827,22 +2508,13 @@ example, to define a YAML serializer, use::
 Default: ``'root@localhost'``
 
 The email address that error messages come from, such as those sent to
-:setting:`ADMINS` and :setting:`MANAGERS`. This address is used in the
-``From:`` header and can take any format valid in the chosen email sending
-protocol.
-
-To build an address with a display name from variable content, see
-:ref:`formatting-addresses`.
+:setting:`ADMINS` and :setting:`MANAGERS`.
 
 .. admonition:: Why are my emails sent from a different address?
 
     This address is used only for error messages. It is *not* the address that
-    regular email messages sent with :func:`~django.core.mail.send_mail`
+    regular email messages sent with :meth:`~django.core.mail.send_mail()`
     come from; for that, see :setting:`DEFAULT_FROM_EMAIL`.
-
-.. versionchanged:: 6.2
-
-    Support for :class:`~email.headerregistry.Address` objects was added.
 
 .. setting:: SHORT_DATE_FORMAT
 
@@ -2872,29 +2544,6 @@ precedence and will be applied instead. See
 
 See also :setting:`DATE_FORMAT` and :setting:`SHORT_DATE_FORMAT`.
 
-.. setting:: SIGNED_COOKIE_LEGACY_SALT_FALLBACK
-
-``SIGNED_COOKIE_LEGACY_SALT_FALLBACK``
----------------------------------------
-
-Default: ``False``
-
-Controls whether :meth:`~django.http.HttpRequest.get_signed_cookie` accepts
-cookies signed with Django's historical signed-cookie salt derivation based on
-``key + salt``.
-
-Set this to ``True`` to accept those legacy signed cookies in addition to
-cookies signed with Django's current unambiguous signed-cookie salt derivation.
-
-.. versionchanged:: 6.1
-
-    In older versions, the default was ``True``.
-
-.. deprecated:: 6.1
-
-    This transitional setting will be removed in Django 2028, when legacy
-    signed cookies will no longer be accepted.
-
 .. setting:: SIGNING_BACKEND
 
 ``SIGNING_BACKEND``
@@ -2923,6 +2572,8 @@ See also the :doc:`/ref/checks` documentation.
 
 ``STORAGES``
 ------------
+
+.. versionadded:: 4.2
 
 Default::
 
@@ -2969,71 +2620,6 @@ A ready-to-use instance of the storage backends can be retrieved from
 :data:`django.core.files.storage.storages`. Use a key corresponding to the
 backend definition in :setting:`STORAGES`.
 
-.. admonition:: Is my value merged with the default value?
-
-    Defining this setting overrides the default value and is *not* merged with
-    it.
-
-.. setting:: TASKS
-
-``TASKS``
----------
-
-Default::
-
-    {
-        "default": {
-            "BACKEND": "django.tasks.backends.immediate.ImmediateBackend",
-        }
-    }
-
-A dictionary containing the settings for all Task backends to be used with
-Django. It is a nested dictionary whose contents maps backend aliases to a
-dictionary containing the options for each backend.
-
-The :setting:`TASKS` setting must configure a ``default`` backend; any number
-of additional backends may also be specified. Depending on which backend is
-used, other options may be required. The following options are available as
-standard.
-
-.. setting:: TASKS-BACKEND
-
-``BACKEND``
-~~~~~~~~~~~
-
-Default: ``''`` (Empty string)
-
-The Tasks backend to use. The built-in backends are:
-
-* ``'django.tasks.backends.dummy.DummyBackend'``
-* ``'django.tasks.backends.immediate.ImmediateBackend'``
-
-You can use a backend that doesn't ship with Django by setting
-:setting:`BACKEND <TASKS-BACKEND>` to a fully-qualified path of a backend
-class (i.e. ``mypackage.backends.whatever.WhateverBackend``).
-
-.. setting:: TASKS-QUEUES
-
-``QUEUES``
-~~~~~~~~~~
-
-Default: ``["default"]``
-
-Specify the queue names supported by the backend. This can be used to ensure
-Tasks aren't enqueued to queues which do not exist.
-
-To disable queue name validation, set to an empty list (``[]``).
-
-.. setting:: TASKS-OPTIONS
-
-``OPTIONS``
-~~~~~~~~~~~
-
-Default: ``{}``
-
-Extra parameters to pass to the Task backend. Available parameters vary
-depending on the Task backend.
-
 .. setting:: TEMPLATES
 
 ``TEMPLATES``
@@ -3050,8 +2636,8 @@ Here's a setup that tells the Django template engine to load templates from the
 
     TEMPLATES = [
         {
-            "BACKEND": "django.template.backends.django.DjangoTemplates",
-            "APP_DIRS": True,
+            'BACKEND': 'django.template.backends.django.DjangoTemplates',
+            'APP_DIRS': True,
         },
     ]
 
@@ -3110,7 +2696,7 @@ applications.
 
 .. note::
 
-    The default :file:`settings.py` file created by :cli:`django
+    The default :file:`settings.py` file created by :djadmin:`django-admin
     startproject <startproject>` sets ``'APP_DIRS': True``.
 
 .. setting:: TEMPLATES-OPTIONS
@@ -3192,9 +2778,9 @@ See also :setting:`DATE_FORMAT` and :setting:`DATETIME_FORMAT`.
 Default::
 
     [
-        "%H:%M:%S",  # '14:30:59'
-        "%H:%M:%S.%f",  # '14:30:59.000200'
-        "%H:%M",  # '14:30'
+        '%H:%M:%S',     # '14:30:59'
+        '%H:%M:%S.%f',  # '14:30:59.000200'
+        '%H:%M',        # '14:30'
     ]
 
 A list of formats that will be accepted when inputting data on a time field.
@@ -3249,25 +2835,6 @@ the correct environment.
 
 .. _list of time zones: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
 
-.. setting:: USE_BLANK_CHOICE_DASH
-
-``USE_BLANK_CHOICE_DASH``
-------------------------------------
-
-.. versionadded:: 6.1
-
-Default: ``False``
-
-The default blank choice label in ``Select`` widgets was changed from
-``"---------"`` to ``django.db.models.fields.BLANK_CHOICE_LABEL``. Set this
-transitional setting to ``True`` to revert to the previous label.
-
-.. deprecated:: 6.1
-
-    This setting will be removed in Django 2028. To use a custom default blank
-    choice label, override ``django.db.models.fields.BLANK_CHOICE_LABEL`` in
-    the app's ``ready()`` method.
-
 .. setting:: USE_I18N
 
 ``USE_I18N``
@@ -3284,7 +2851,7 @@ See also :setting:`LANGUAGE_CODE` and :setting:`USE_TZ`.
 
 .. note::
 
-    The default :file:`settings.py` file created by :cli:`django
+    The default :file:`settings.py` file created by :djadmin:`django-admin
     startproject <startproject>` includes ``USE_I18N = True`` for convenience.
 
 .. setting:: USE_THOUSAND_SEPARATOR
@@ -3310,14 +2877,17 @@ See also :setting:`DECIMAL_SEPARATOR`, :setting:`NUMBER_GROUPING` and
 Default: ``True``
 
 A boolean that specifies if datetimes will be timezone-aware by default or not.
-If this is set to ``True``, Django will use timezone-aware datetimes
-internally.
+If this is set to ``True``, Django will use timezone-aware datetimes internally.
 
 When ``USE_TZ`` is False, Django will use naive datetimes in local time, except
 when parsing ISO 8601 formatted strings, where timezone information will always
 be retained if present.
 
 See also :setting:`TIME_ZONE` and :setting:`USE_I18N`.
+
+.. versionchanged:: 5.0
+
+    In older versions, the default value is ``False``.
 
 .. setting:: USE_X_FORWARDED_HOST
 
@@ -3347,20 +2917,6 @@ enabled if a proxy which sets this header is in use.
 
 :setting:`USE_X_FORWARDED_HOST` takes priority over this setting.
 
-.. setting:: URLIZE_ASSUME_HTTPS
-
-``URLIZE_ASSUME_HTTPS``
------------------------
-
-.. deprecated:: 6.0
-
-Default: ``False``
-
-Set this transitional setting to ``True`` to opt into using HTTPS as the
-default protocol when none is provided in URLs processed by the
-:tfilter:`urlize` and :tfilter:`urlizetrunc` template filters during the Django
-6.x release cycle.
-
 .. setting:: WSGI_APPLICATION
 
 ``WSGI_APPLICATION``
@@ -3369,13 +2925,13 @@ default protocol when none is provided in URLs processed by the
 Default: ``None``
 
 The full Python path of the WSGI application object that Django's built-in
-servers (e.g. :cli:`runserver`) will use. The :cli:`django
+servers (e.g. :djadmin:`runserver`) will use. The :djadmin:`django-admin
 startproject <startproject>` management command will create a standard
 ``wsgi.py`` file with an ``application`` callable in it, and point this setting
 to that ``application``.
 
 If not set, the return value of ``django.core.wsgi.get_wsgi_application()``
-will be used. In this case, the behavior of :cli:`runserver` will be
+will be used. In this case, the behavior of :djadmin:`runserver` will be
 identical to previous Django versions.
 
 .. setting:: YEAR_MONTH_FORMAT
@@ -3466,9 +3022,8 @@ Default: ``'/accounts/login/'``
 The URL or :ref:`named URL pattern <naming-url-patterns>` where requests are
 redirected for login when using the
 :func:`~django.contrib.auth.decorators.login_required` decorator,
-:class:`~django.contrib.auth.mixins.LoginRequiredMixin`,
-:class:`~django.contrib.auth.mixins.AccessMixin`, or when
-:class:`~django.contrib.auth.middleware.LoginRequiredMiddleware` is installed.
+:class:`~django.contrib.auth.mixins.LoginRequiredMixin`, or
+:class:`~django.contrib.auth.mixins.AccessMixin`.
 
 .. setting:: LOGOUT_REDIRECT_URL
 
@@ -3515,11 +3070,10 @@ See :ref:`auth_password_storage`.
 Default::
 
     [
-        "django.contrib.auth.hashers.PBKDF2PasswordHasher",
-        "django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher",
-        "django.contrib.auth.hashers.Argon2PasswordHasher",
-        "django.contrib.auth.hashers.BCryptSHA256PasswordHasher",
-        "django.contrib.auth.hashers.ScryptPasswordHasher",
+        'django.contrib.auth.hashers.PBKDF2PasswordHasher',
+        'django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher',
+        'django.contrib.auth.hashers.Argon2PasswordHasher',
+        'django.contrib.auth.hashers.BCryptSHA256PasswordHasher',
     ]
 
 .. setting:: AUTH_PASSWORD_VALIDATORS
@@ -3550,14 +3104,13 @@ Default: ``messages.INFO``
 Sets the minimum message level that will be recorded by the messages
 framework. See :ref:`message levels <message-level>` for more details.
 
-.. admonition:: Avoiding circular imports
+.. admonition:: Important
 
    If you override ``MESSAGE_LEVEL`` in your settings file and rely on any of
    the built-in constants, you must import the constants module directly to
    avoid the potential for circular imports, e.g.::
 
        from django.contrib.messages import constants as message_constants
-
        MESSAGE_LEVEL = message_constants.DEBUG
 
    If desired, you may specify the numeric values for the constants directly
@@ -3577,15 +3130,13 @@ Controls where Django stores message data. Valid values are:
 * ``'django.contrib.messages.storage.session.SessionStorage'``
 * ``'django.contrib.messages.storage.cookie.CookieStorage'``
 
-See :ref:`message storage backends <message-storage-backends>` for more
-details.
+See :ref:`message storage backends <message-storage-backends>` for more details.
 
 The backends that use cookies --
 :class:`~django.contrib.messages.storage.cookie.CookieStorage` and
 :class:`~django.contrib.messages.storage.fallback.FallbackStorage` --
-use the value of :setting:`SESSION_COOKIE_DOMAIN`,
-:setting:`SESSION_COOKIE_SECURE` and :setting:`SESSION_COOKIE_HTTPONLY` when
-setting their cookies.
+use the value of :setting:`SESSION_COOKIE_DOMAIN`, :setting:`SESSION_COOKIE_SECURE`
+and :setting:`SESSION_COOKIE_HTTPONLY` when setting their cookies.
 
 .. setting:: MESSAGE_TAGS
 
@@ -3595,11 +3146,11 @@ setting their cookies.
 Default::
 
     {
-        messages.DEBUG: "debug",
-        messages.INFO: "info",
-        messages.SUCCESS: "success",
-        messages.WARNING: "warning",
-        messages.ERROR: "error",
+        messages.DEBUG: 'debug',
+        messages.INFO: 'info',
+        messages.SUCCESS: 'success',
+        messages.WARNING: 'warning',
+        messages.ERROR: 'error',
     }
 
 This sets the mapping of message level to message tag, which is typically
@@ -3607,15 +3158,14 @@ rendered as a CSS class in HTML. If you specify a value, it will extend
 the default. This means you only have to specify those values which you need
 to override. See :ref:`message-displaying` above for more details.
 
-.. admonition:: Avoiding circular imports
+.. admonition:: Important
 
    If you override ``MESSAGE_TAGS`` in your settings file and rely on any of
    the built-in constants, you must import the ``constants`` module directly to
    avoid the potential for circular imports, e.g.::
 
        from django.contrib.messages import constants as message_constants
-
-       MESSAGE_TAGS = {message_constants.INFO: ""}
+       MESSAGE_TAGS = {message_constants.INFO: ''}
 
    If desired, you may specify the numeric values for the constants directly
    according to the values in the above :ref:`constants table
@@ -3709,8 +3259,8 @@ The name of the cookie to use for sessions. This can be whatever you want
 
 Default: ``'/'``
 
-The path set on the session cookie. This should either match the URL path of
-your Django installation or be parent of that path.
+The path set on the session cookie. This should either match the URL path of your
+Django installation or be parent of that path.
 
 This is useful if you have multiple Django instances running under the same
 hostname. They can use different cookie paths, and each instance will only see
@@ -3758,7 +3308,7 @@ Possible values for the setting are:
     Modern browsers provide a more secure default policy for the ``SameSite``
     flag and will assume ``Lax`` for cookies without an explicit value set.
 
-.. _SameSite: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#samesitesamesite-value
+.. _SameSite: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie/SameSite
 
 .. setting:: SESSION_COOKIE_SECURE
 
@@ -3871,13 +3421,13 @@ Settings for :mod:`django.contrib.staticfiles`.
 
 Default: ``None``
 
-The absolute path to the directory where :cli:`collectstatic` will collect
+The absolute path to the directory where :djadmin:`collectstatic` will collect
 static files for deployment.
 
 Example: ``"/var/www/example.com/static/"``
 
 If the :doc:`staticfiles</ref/contrib/staticfiles>` contrib app is enabled
-(as in the default project template), the :cli:`collectstatic` management
+(as in the default project template), the :djadmin:`collectstatic` management
 command will collect static files into this directory. See the how-to on
 :doc:`managing static files</howto/static-files/index>` for more details about
 usage.
@@ -3891,7 +3441,7 @@ usage.
     :doc:`staticfiles</ref/contrib/staticfiles>`’s
     :setting:`finders<STATICFILES_FINDERS>`, which by default, are
     ``'static/'`` app sub-directories and any directories you include in
-    :setting:`STATICFILES_DIRS`.
+    :setting:`STATICFILES_DIRS`).
 
 .. setting:: STATIC_URL
 
@@ -3902,7 +3452,7 @@ Default: ``None``
 
 URL to use when referring to static files located in :setting:`STATIC_ROOT`.
 
-Example: ``"static/"`` or ``"https://static.example.com/"``
+Example: ``"static/"`` or ``"http://static.example.com/"``
 
 If not ``None``, this will be used as the base path for
 :ref:`asset definitions<form-asset-paths>` (the ``Media`` class) and the
@@ -3930,7 +3480,7 @@ Default: ``[]`` (Empty list)
 
 This setting defines the additional locations the staticfiles app will traverse
 if the ``FileSystemFinder`` finder is enabled, e.g. if you use the
-:cli:`collectstatic` or :cli:`findstatic` management command or use the
+:djadmin:`collectstatic` or :djadmin:`findstatic` management command or use the
 static file serving view.
 
 This should be set to a list of strings that contain full paths to
@@ -3960,7 +3510,7 @@ tuples, e.g.::
     ]
 
 For example, assuming you have :setting:`STATIC_URL` set to ``'static/'``, the
-:cli:`collectstatic` management command would collect the "stats" files
+:djadmin:`collectstatic` management command would collect the "stats" files
 in a ``'downloads'`` subdirectory of :setting:`STATIC_ROOT`.
 
 This would allow you to refer to the local file
@@ -3971,6 +3521,27 @@ This would allow you to refer to the local file
 
     <a href="{% static 'downloads/polls_20101022.tar.gz' %}">
 
+.. setting:: STATICFILES_STORAGE
+
+``STATICFILES_STORAGE``
+-----------------------
+
+Default: ``'django.contrib.staticfiles.storage.StaticFilesStorage'``
+
+The file storage engine to use when collecting static files with the
+:djadmin:`collectstatic` management command.
+
+A ready-to-use instance of the storage backend defined in this setting
+can be found under ``staticfiles`` key in ``django.core.files.storage.storages``.
+
+For an example, see :ref:`staticfiles-from-cdn`.
+
+.. deprecated:: 4.2
+
+    This setting is deprecated. Starting with Django 4.2, static files storage
+    engine can be configured with the :setting:`STORAGES` setting under the
+    ``staticfiles`` key.
+
 .. setting:: STATICFILES_FINDERS
 
 ``STATICFILES_FINDERS``
@@ -3979,8 +3550,8 @@ This would allow you to refer to the local file
 Default::
 
     [
-        "django.contrib.staticfiles.finders.FileSystemFinder",
-        "django.contrib.staticfiles.finders.AppDirectoriesFinder",
+        'django.contrib.staticfiles.finders.FileSystemFinder',
+        'django.contrib.staticfiles.finders.AppDirectoriesFinder',
     ]
 
 The list of finder backends that know how to find static files in
@@ -4046,9 +3617,7 @@ Email
 * :setting:`EMAIL_SUBJECT_PREFIX`
 * :setting:`EMAIL_TIMEOUT`
 * :setting:`EMAIL_USE_LOCALTIME`
-* :setting:`EMAIL_USE_SSL`
 * :setting:`EMAIL_USE_TLS`
-* :setting:`MAILERS`
 * :setting:`MANAGERS`
 * :setting:`SERVER_EMAIL`
 
@@ -4064,9 +3633,9 @@ Error reporting
 
 File uploads
 ------------
+* :setting:`DEFAULT_FILE_STORAGE`
 * :setting:`FILE_UPLOAD_HANDLERS`
 * :setting:`FILE_UPLOAD_MAX_MEMORY_SIZE`
-* :setting:`FILE_UPLOAD_DIRECTORY_PERMISSIONS`
 * :setting:`FILE_UPLOAD_PERMISSIONS`
 * :setting:`FILE_UPLOAD_TEMP_DIR`
 * :setting:`MEDIA_ROOT`
@@ -4076,18 +3645,17 @@ File uploads
 Forms
 -----
 * :setting:`FORM_RENDERER`
-* :setting:`USE_BLANK_CHOICE_DASH`
 
 Globalization (``i18n``/``l10n``)
 ---------------------------------
-
-.. _settings-i18n:
-
-Internationalization (``i18n``)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
+* :setting:`DATE_FORMAT`
+* :setting:`DATE_INPUT_FORMATS`
+* :setting:`DATETIME_FORMAT`
+* :setting:`DATETIME_INPUT_FORMATS`
+* :setting:`DECIMAL_SEPARATOR`
 * :setting:`FIRST_DAY_OF_WEEK`
 * :setting:`FORMAT_MODULE_PATH`
+* :setting:`LANGUAGE_CODE`
 * :setting:`LANGUAGE_COOKIE_AGE`
 * :setting:`LANGUAGE_COOKIE_DOMAIN`
 * :setting:`LANGUAGE_COOKIE_HTTPONLY`
@@ -4098,21 +3666,6 @@ Internationalization (``i18n``)
 * :setting:`LANGUAGES`
 * :setting:`LANGUAGES_BIDI`
 * :setting:`LOCALE_PATHS`
-* :setting:`TIME_ZONE`
-* :setting:`USE_I18N`
-* :setting:`USE_TZ`
-
-.. _settings-l10n:
-
-Localization (``l10n``)
-~~~~~~~~~~~~~~~~~~~~~~~
-
-* :setting:`DATE_FORMAT`
-* :setting:`DATE_INPUT_FORMATS`
-* :setting:`DATETIME_FORMAT`
-* :setting:`DATETIME_INPUT_FORMATS`
-* :setting:`DECIMAL_SEPARATOR`
-* :setting:`LANGUAGE_CODE`
 * :setting:`MONTH_DAY_FORMAT`
 * :setting:`NUMBER_GROUPING`
 * :setting:`SHORT_DATE_FORMAT`
@@ -4120,14 +3673,16 @@ Localization (``l10n``)
 * :setting:`THOUSAND_SEPARATOR`
 * :setting:`TIME_FORMAT`
 * :setting:`TIME_INPUT_FORMATS`
+* :setting:`TIME_ZONE`
+* :setting:`USE_I18N`
 * :setting:`USE_THOUSAND_SEPARATOR`
+* :setting:`USE_TZ`
 * :setting:`YEAR_MONTH_FORMAT`
 
 HTTP
 ----
 * :setting:`DATA_UPLOAD_MAX_MEMORY_SIZE`
 * :setting:`DATA_UPLOAD_MAX_NUMBER_FIELDS`
-* :setting:`DATA_UPLOAD_MAX_NUMBER_FILES`
 * :setting:`DEFAULT_CHARSET`
 * :setting:`DISALLOWED_USER_AGENTS`
 * :setting:`FORCE_SCRIPT_NAME`
@@ -4137,8 +3692,6 @@ HTTP
 
   * :setting:`SECURE_CONTENT_TYPE_NOSNIFF`
   * :setting:`SECURE_CROSS_ORIGIN_OPENER_POLICY`
-  * :setting:`SECURE_CSP`
-  * :setting:`SECURE_CSP_REPORT_ONLY`
   * :setting:`SECURE_HSTS_INCLUDE_SUBDOMAINS`
   * :setting:`SECURE_HSTS_PRELOAD`
   * :setting:`SECURE_HSTS_SECONDS`
@@ -4147,7 +3700,6 @@ HTTP
   * :setting:`SECURE_REFERRER_POLICY`
   * :setting:`SECURE_SSL_HOST`
   * :setting:`SECURE_SSL_REDIRECT`
-* :setting:`SIGNED_COOKIE_LEGACY_SALT_FALLBACK`
 * :setting:`SIGNING_BACKEND`
 * :setting:`USE_X_FORWARDED_HOST`
 * :setting:`USE_X_FORWARDED_PORT`
@@ -4180,7 +3732,6 @@ Security
 
 * :setting:`SECRET_KEY`
 * :setting:`SECRET_KEY_FALLBACKS`
-* :setting:`URLIZE_ASSUME_HTTPS`
 * :setting:`X_FRAME_OPTIONS`
 
 Serialization
