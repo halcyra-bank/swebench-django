@@ -2,21 +2,18 @@
 
 import re
 import time
-from functools import cached_property
 
 from django.core.cache.backends.base import (
-    DEFAULT_TIMEOUT,
-    BaseCache,
-    InvalidCacheKey,
-    memcache_key_warnings,
+    DEFAULT_TIMEOUT, BaseCache, InvalidCacheKey, memcache_key_warnings,
 )
+from django.utils.functional import cached_property
 
 
 class BaseMemcachedCache(BaseCache):
     def __init__(self, server, params, library, value_not_found_exception):
         super().__init__(params)
         if isinstance(server, str):
-            self._servers = re.split("[;,]", server)
+            self._servers = re.split('[;,]', server)
         else:
             self._servers = server
 
@@ -26,7 +23,7 @@ class BaseMemcachedCache(BaseCache):
 
         self._lib = library
         self._class = library.Client
-        self._options = params.get("OPTIONS") or {}
+        self._options = params.get('OPTIONS') or {}
 
     @property
     def client_servers(self):
@@ -56,8 +53,7 @@ class BaseMemcachedCache(BaseCache):
             timeout = -1
 
         if timeout > 2592000:  # 60*60*24*30, 30 days
-            # See:
-            # https://github.com/memcached/memcached/wiki/Programming#expiration
+            # See https://github.com/memcached/memcached/wiki/Programming#expiration
             # "Expiration times can be set from 0, meaning "never expire", to
             # 30 days. Any time higher than 30 days is interpreted as a Unix
             # timestamp date. If you want to expire an object on January 1st of
@@ -78,8 +74,7 @@ class BaseMemcachedCache(BaseCache):
     def set(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
         key = self.make_and_validate_key(key, version=version)
         if not self._cache.set(key, value, self.get_backend_timeout(timeout)):
-            # Make sure the key doesn't keep its old value in case of failure
-            # to set (memcached's 1MB limit).
+            # make sure the key doesn't keep its old value in case of failure to set (memcached's 1MB limit)
             self._cache.delete(key)
 
     def touch(self, key, timeout=DEFAULT_TIMEOUT, version=None):
@@ -91,9 +86,7 @@ class BaseMemcachedCache(BaseCache):
         return bool(self._cache.delete(key))
 
     def get_many(self, keys, version=None):
-        key_map = {
-            self.make_and_validate_key(key, version=version): key for key in keys
-        }
+        key_map = {self.make_and_validate_key(key, version=version): key for key in keys}
         ret = self._cache.get_multi(key_map.keys())
         return {key_map[k]: v for k, v in ret.items()}
 
@@ -125,9 +118,7 @@ class BaseMemcachedCache(BaseCache):
             safe_key = self.make_and_validate_key(key, version=version)
             safe_data[safe_key] = value
             original_keys[safe_key] = key
-        failed_keys = self._cache.set_multi(
-            safe_data, self.get_backend_timeout(timeout)
-        )
+        failed_keys = self._cache.set_multi(safe_data, self.get_backend_timeout(timeout))
         return [original_keys[k] for k in failed_keys]
 
     def delete_many(self, keys, version=None):
@@ -144,54 +135,22 @@ class BaseMemcachedCache(BaseCache):
 
 class PyLibMCCache(BaseMemcachedCache):
     "An implementation of a cache binding using pylibmc"
-
     def __init__(self, server, params):
         import pylibmc
-
-        super().__init__(
-            server, params, library=pylibmc, value_not_found_exception=pylibmc.NotFound
-        )
+        super().__init__(server, params, library=pylibmc, value_not_found_exception=pylibmc.NotFound)
 
     @property
     def client_servers(self):
         output = []
         for server in self._servers:
-            output.append(server.removeprefix("unix:"))
+            output.append(server[5:] if server.startswith('unix:') else server)
         return output
 
-    def add(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
-        # get_backend_timeout() maps 0 to -1, which means expire immediately.
-        if timeout is not None and self.get_backend_timeout(timeout) < 0:
-            key = self.make_and_validate_key(key, version=version)
-            # Memcached can't immediately expire an added key, so add it for
-            # one second and delete it. The value may be briefly visible.
-            if ret := self._cache.add(key, value, 1):
-                self._cache.delete(key)
-            return ret
-        return super().add(key, value, timeout, version)
-
-    def set(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
-        # get_backend_timeout() maps 0 to -1, which means expire immediately.
-        if timeout is not None and self.get_backend_timeout(timeout) < 0:
-            key = self.make_and_validate_key(key, version=version)
-            self._cache.delete(key)
-        else:
-            super().set(key, value, timeout, version)
-
     def touch(self, key, timeout=DEFAULT_TIMEOUT, version=None):
-        # get_backend_timeout() maps 0 to -1, which means expire immediately.
-        if timeout is not None and self.get_backend_timeout(timeout) < 0:
-            key = self.make_and_validate_key(key, version=version)
+        key = self.make_and_validate_key(key, version=version)
+        if timeout == 0:
             return self._cache.delete(key)
-        return super().touch(key, timeout, version)
-
-    def set_many(self, data, timeout=DEFAULT_TIMEOUT, version=None):
-        # get_backend_timeout() maps 0 to -1, which means expire immediately.
-        if timeout is not None and self.get_backend_timeout(timeout) < 0:
-            self.delete_many(data)
-            return list(data)
-        else:
-            return super().set_many(data, timeout, version)
+        return self._cache.touch(key, self.get_backend_timeout(timeout))
 
     def close(self, **kwargs):
         # libmemcached manages its own connections. Don't call disconnect_all()
@@ -201,17 +160,13 @@ class PyLibMCCache(BaseMemcachedCache):
 
 class PyMemcacheCache(BaseMemcachedCache):
     """An implementation of a cache binding using pymemcache."""
-
     def __init__(self, server, params):
         import pymemcache.serde
-
-        super().__init__(
-            server, params, library=pymemcache, value_not_found_exception=KeyError
-        )
+        super().__init__(server, params, library=pymemcache, value_not_found_exception=KeyError)
         self._class = self._lib.HashClient
         self._options = {
-            "allow_unicode_keys": True,
-            "default_noreply": False,
-            "serde": pymemcache.serde.pickle_serde,
+            'allow_unicode_keys': True,
+            'default_noreply': False,
+            'serde': pymemcache.serde.pickle_serde,
             **self._options,
         }

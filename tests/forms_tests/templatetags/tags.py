@@ -10,7 +10,7 @@ class CountRenderNode(Node):
         self.count += 1
         for v in context.flatten().values():
             try:
-                str(v)
+                v.render()
             except AttributeError:
                 pass
         return str(self.count)

@@ -35,9 +35,6 @@ if "%1" == "help" (
 	echo.  linkcheck  to check all external links for integrity
 	echo.  doctest    to run all doctests embedded in the documentation if enabled
 	echo.  spelling   to check for typos in documentation
-	echo.  black      to apply the black formatting to code blocks in documentation
-	echo.  lint       to check for linting errors in documentation
-	echo.  epubcheck  to validate the epub build with EPUBCheck
 	goto end
 )
 
@@ -48,7 +45,7 @@ if "%1" == "clean" (
 )
 
 if "%1" == "html" (
-	%SPHINXBUILD% -b html %ALLSPHINXOPTS% %BUILDDIR%/html
+	%SPHINXBUILD% -b djangohtml %ALLSPHINXOPTS% %BUILDDIR%/html
 	if errorlevel 1 exit /b 1
 	echo.
 	echo.Build finished. The HTML pages are in %BUILDDIR%/html.
@@ -117,8 +114,10 @@ if "%1" == "devhelp" (
 )
 
 if "%1" == "epub" (
-	call :run_epub
+	%SPHINXBUILD% -b epub %ALLSPHINXOPTS% %BUILDDIR%/epub
 	if errorlevel 1 exit /b 1
+	echo.
+	echo.Build finished. The epub file is in %BUILDDIR%/epub.
 	goto end
 )
 
@@ -188,79 +187,13 @@ results in %BUILDDIR%/doctest/output.txt.
 	goto end
 )
 
-if "%1" == "epubcheck" (
-	call :run_epub
-	if errorlevel 1 exit /b 1
-	python -m epubcheck %BUILDDIR%/epub/Django.epub
-	if errorlevel 1 exit /b 1
-	echo.
-	echo.EPUBCheck complete.
-	goto end
-)
-
 if "%1" == "spelling" (
-	call :run_spelling
+	%SPHINXBUILD% -b spelling %ALLSPHINXOPTS% %BUILDDIR%/spelling
+	if errorlevel 1 exit /b 1
+	echo.
+	echo.Check finished. Wrong words can be found in %BUILDDIR%/^
+spelling/output.txt.
 	goto end
 )
-
-if "%1" == "black" (
-	call :run_black
-	goto end
-)
-
-if "%1" == "lint" (
-	call :run_lint
-	goto end
-)
-
-if "%1" == "check" (
-	call :run_check
-	if errorlevel 1 exit /b 1
-	goto end
-)
-
-:run_epub
-	%SPHINXBUILD% -b epub %ALLSPHINXOPTS% %BUILDDIR%/epub
-	if errorlevel 1 exit /b 1
-	echo.
-	echo.Build finished. The epub file is in %BUILDDIR%/epub.
-	exit /b
-
-:run_spelling
-	%SPHINXBUILD% -b spelling %* %ALLSPHINXOPTS% %BUILDDIR%/spelling
-	if errorlevel 1 exit /b 1
-	echo.
-	echo.Check finished. Wrong words can be found in %BUILDDIR%/spelling/output.txt.
-	exit /b
-
-:run_black
-	python blacken-sources.py
-	if errorlevel 1 exit /b 1
-	echo.
-	echo.Code blocks reformatted
-	exit /b
-
-:run_lint
-	python lint.py
-	if errorlevel 1 exit /b 1
-	echo.
-	echo.Documentation lint complete.
-	exit /b
-
-:run_check
-	set CHECK_FAILED=
-	call :run_lint
-	if errorlevel 1 set CHECK_FAILED=1
-	call :run_black
-	if errorlevel 1 set CHECK_FAILED=1
-	call :run_spelling -q -W
-	if errorlevel 1 set CHECK_FAILED=1
-	echo.
-	if defined CHECK_FAILED (
-		echo.Some checks failed.
-		exit /b 1
-	)
-	echo.All style and spelling checks passed.
-	exit /b
 
 :end
