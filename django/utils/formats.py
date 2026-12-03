@@ -124,19 +124,21 @@ def get_format(format_type, lang=None, use_l10n=None):
     # there or if l10n is disabled, fall back to the project settings.
     val = None
     if use_l10n:
+        # Convert format_type to string to handle lazy strings
+        format_type_str = str(format_type)
         for module in get_format_modules(lang):
-            val = getattr(module, format_type, None)
+            val = getattr(module, format_type_str, None)
             if val is not None:
                 break
     if val is None:
-        if format_type not in FORMAT_SETTINGS:
+        if format_type_str not in FORMAT_SETTINGS:
             return format_type
-        val = getattr(settings, format_type)
-    elif format_type in ISO_INPUT_FORMATS:
+        val = getattr(settings, format_type_str)
+    elif format_type_str in ISO_INPUT_FORMATS:
         # If a list of input formats from one of the format_modules was
         # retrieved, make sure the ISO_INPUT_FORMATS are in this list.
         val = list(val)
-        for iso_input in ISO_INPUT_FORMATS.get(format_type, ()):
+        for iso_input in ISO_INPUT_FORMATS.get(format_type_str, ()):
             if iso_input not in val:
                 val.append(iso_input)
     _format_cache[cache_key] = val
